@@ -83,31 +83,6 @@ impl Commands for CliCommands {
         }
     }
 
-    async fn before_bash(&mut self, command: &str, cwd: &str) -> Option<BashRun> {
-        let finished = tokio::process::Command::new("sh")
-            .args(["-c", command])
-            .current_dir(cwd)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .await;
-
-        let (output, failed) = match finished {
-            Ok(result) => {
-                let mut text = String::from_utf8_lossy(&result.stdout).into_owned();
-                let errors = String::from_utf8_lossy(&result.stderr);
-                if !errors.is_empty() {
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(&errors);
-                }
-                (text.trim_end().to_string(), !result.status.success())
-            }
-            Err(error) => (format!("cannot run the command: {error}"), true),
-        };
-        Some(BashRun { output, failed })
-    }
-
     /// What a submitted line means, in the order the names are claimed.
     fn begin_model_refresh(&mut self) -> Option<tokio::sync::oneshot::Receiver<Listings>> {
         let (sender, receiver) = tokio::sync::oneshot::channel();

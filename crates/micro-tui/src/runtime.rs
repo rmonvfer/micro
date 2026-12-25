@@ -367,15 +367,7 @@ async fn submit(
             Some(private) => (private, false),
             None => (rest, true),
         };
-        return run_bash(
-            turn.screen,
-            turn.app,
-            turn.agent,
-            turn.commands.as_deref_mut(),
-            command.trim(),
-            shared,
-        )
-        .await;
+        return run_bash(turn.screen, turn.app, turn.agent, command.trim(), shared).await;
     }
 
     if turn.commands.is_none() {
@@ -424,12 +416,37 @@ async fn submit(
     }
 }
 
+/// What a shell command run in `workspace` printed, its errors after its output, and whether it
+/// failed. It has no input to read, since the terminal belongs to the interface.
+pub(crate) async fn run_in_shell(command: &str, workspace: &Path) -> (String, bool) {
+    let finished = tokio::process::Command::new("sh")
+        .args(["-c", command])
+        .current_dir(workspace)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await;
+
+    match finished {
+        Ok(result) => {
+            let mut text = String::from_utf8_lossy(&result.stdout).into_owned();
+            let errors = String::from_utf8_lossy(&result.stderr);
+            if !errors.is_empty() {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&errors);
+            }
+            (text.trim_end().to_string(), !result.status.success())
+        }
+        Err(error) => (format!("cannot run the command: {error}"), true),
+    }
+}
+
 /// Run a shell command on the user's behalf and put what it printed into the conversation.
 async fn run_bash(
     screen: &mut Screen,
     app: &mut App,
     agent: &mut Agent,
-    commands: Option<&mut (dyn Commands + 'static)>,
     command: &str,
     shared: bool,
 ) -> Result<()> {
@@ -441,41 +458,7 @@ async fn run_bash(
     app.busy("running");
     screen.render(app)?;
 
-    let overridden = match commands {
-        Some(commands) => {
-            commands
-                .before_bash(command, &app.workspace.display().to_string())
-                .await
-        }
-        None => None,
-    };
-
-    let (output, failed) = match overridden {
-        Some(run) => (run.output, run.failed),
-        None => {
-            let finished = tokio::process::Command::new("sh")
-                .args(["-c", command])
-                .current_dir(&app.workspace)
-                .stdin(std::process::Stdio::null())
-                .output()
-                .await;
-
-            match finished {
-                Ok(result) => {
-                    let mut text = String::from_utf8_lossy(&result.stdout).into_owned();
-                    let errors = String::from_utf8_lossy(&result.stderr);
-                    if !errors.is_empty() {
-                        if !text.is_empty() && !text.ends_with('\n') {
-                            text.push('\n');
-                        }
-                        text.push_str(&errors);
-                    }
-                    (text.trim_end().to_string(), !result.status.success())
-                }
-                Err(error) => (format!("cannot run the command: {error}"), true),
-            }
-        }
-    };
+    let (output, failed) = run_in_shell(command, &app.workspace).await;
     app.idle();
 
     let shown = match output.is_empty() {

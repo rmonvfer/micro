@@ -96,13 +96,6 @@ impl Applied {
     }
 }
 
-/// What running a `!` command amounted to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BashRun {
-    pub output: String,
-    pub failed: bool,
-}
-
 /// What asking every provider what it serves came back with.
 #[derive(Debug, Default)]
 pub struct Listings {
@@ -126,14 +119,8 @@ pub trait Commands: Send {
         None
     }
 
-    /// Run what the user typed with `!`, or return `None` to leave the run to the interface.
-    async fn before_bash(&mut self, command: &str, cwd: &str) -> Option<BashRun> {
-        let _ = (command, cwd);
-        None
-    }
-
-    /// Tell whatever is listening that the reasoning effort changed, and whether it is to be the
-    /// default for later sessions too.
+    /// Take in the reasoning effort the user chose, and with `save` make it the default for later
+    /// sessions too.
     async fn thinking_changed(&mut self, level: micro_types::ThinkingLevel, save: bool) {
         let _ = (level, save);
     }

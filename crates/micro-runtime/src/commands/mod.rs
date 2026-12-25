@@ -3,7 +3,6 @@
 use async_trait::async_trait;
 use micro_auth::AuthStore;
 use micro_commands::host::Applied;
-use micro_commands::host::BashRun;
 use micro_commands::host::Commands;
 use micro_commands::host::ConversationState;
 use micro_commands::host::Listings;

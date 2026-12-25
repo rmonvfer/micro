@@ -845,16 +845,3 @@ async fn signing_out_takes_effect_immediately() {
     assert!(!outcome.is_error(), "{outcome:?}");
     assert!(host.auth.get("openrouter").is_none());
 }
-
-#[tokio::test]
-async fn a_bang_command_runs_in_the_shell() {
-    let (mut host, root) = host("bang-bash").await;
-    let workspace = root.join("workspace").display().to_string();
-    assert_eq!(
-        host.before_bash("echo ok", &workspace).await,
-        Some(BashRun {
-            output: "ok".into(),
-            failed: false,
-        })
-    );
-}

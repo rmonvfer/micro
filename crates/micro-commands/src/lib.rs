@@ -30,7 +30,6 @@ pub use bill::TurnBill;
 pub use bill::UnknownAttempt;
 pub use bug::ISSUES_URL;
 pub use host::Applied;
-pub use host::BashRun;
 pub use host::Commands;
 pub use host::ConversationState;
 pub use host::Listings;

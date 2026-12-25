@@ -20,6 +20,23 @@ fn the_terminal_title_names_the_workspace() {
     assert_eq!(workspace_title(Path::new("/")), "micro — workspace");
 }
 
+#[tokio::test]
+async fn a_bang_command_runs_in_the_shell() {
+    let workspace = std::env::temp_dir().canonicalize().unwrap();
+    let run = |command: &'static str| run_in_shell(command, &workspace);
+
+    assert_eq!(run("echo ok").await, ("ok".to_string(), false));
+    assert_eq!(
+        run("pwd -P").await,
+        (workspace.display().to_string(), false)
+    );
+    assert_eq!(run("cat").await, (String::new(), false));
+    assert_eq!(
+        run("echo bad >&2; printf out; exit 3").await,
+        ("out\nbad".to_string(), true)
+    );
+}
+
 #[test]
 fn the_configured_editor_comes_before_the_environment() {
     let environment = |name: &str| match name {

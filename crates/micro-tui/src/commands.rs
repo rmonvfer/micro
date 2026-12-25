@@ -3,7 +3,7 @@
 //! Host-facing command traits and results live in `micro-commands::host`; this module keeps
 //! terminal-specific preferences alongside re-exports for compatibility.
 
-pub use micro_commands::host::{Applied, BashRun, Commands, ConversationState, Listings};
+pub use micro_commands::host::{Applied, Commands, ConversationState, Listings};
 
 /// What a second escape does when the prompt is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -38,7 +38,6 @@ pub use app::ResourceSection;
 pub use app::Resources;
 pub use app::TuiOptions;
 pub use commands::Applied;
-pub use commands::BashRun;
 pub use commands::Commands;
 pub use commands::ConversationState;
 pub use commands::DoubleEscape;
