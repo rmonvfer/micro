@@ -9,10 +9,7 @@ mod chosen_model {
         Selection {
             model: Some(model.to_string()),
             provider: provider.map(str::to_string),
-            thinking: micro_types::ThinkingLevel::Off,
-            tools: Vec::new(),
-            exclude_tools: Vec::new(),
-            resources: Resources::default(),
+            ..Selection::default()
         }
     }
 
@@ -53,6 +50,48 @@ mod chosen_model {
         assert_eq!(
             assumed_model(&catalog, &selection).map(|model| model.qualified_id()),
             Some("openrouter/moonshotai/kimi-k3-turbo".to_string())
+        );
+    }
+
+    /// A session may have been held with a model released after this build, so only a provider that
+    /// is gone, or a model nothing here can converse with, keeps it from being restored.
+    #[test]
+    fn a_session_model_is_restored_while_its_provider_can_be_reached() {
+        let mut catalog = Catalog::bundled();
+        assert!(can_restore(&catalog, "anthropic/claude-opus-5", false));
+        assert!(can_restore(&catalog, "anthropic/released-tomorrow", false));
+        assert!(!can_restore(&catalog, "router/auto", false));
+        assert!(!can_restore(&catalog, "no-provider", false));
+
+        catalog.retain_providers(&[]);
+        assert!(can_restore(&catalog, "openai-codex/gpt-5", false));
+    }
+
+    #[test]
+    fn a_saved_model_gives_way_to_the_one_the_settings_name() {
+        let catalog = Catalog::bundled();
+        let settings = |model: Option<&str>, provider: Option<&str>| micro_config::Settings {
+            model: model.map(str::to_string),
+            provider: provider.map(str::to_string),
+            ..Default::default()
+        };
+
+        let named = settings(Some("anthropic/claude-opus-5"), Some("anthropic"));
+        let model = model_without_saved(&catalog, &named, false).unwrap();
+        assert_eq!(model.qualified_id(), "anthropic/claude-opus-5");
+
+        let gone = settings(Some("router/auto"), Some("anthropic"));
+        let model = model_without_saved(&catalog, &gone, false).unwrap();
+        assert_eq!(model.provider, "anthropic");
+
+        let unreachable = settings(Some("router/auto"), Some("router"));
+        assert_eq!(
+            model_without_saved(&catalog, &unreachable, false).unwrap(),
+            default_model(&catalog, None).unwrap()
+        );
+        assert_eq!(
+            could_not_restore("router/auto", "anthropic/claude-opus-5"),
+            "Could not restore model router/auto. Using anthropic/claude-opus-5."
         );
     }
 }

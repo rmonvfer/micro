@@ -39,7 +39,7 @@ use micro_runtime::{
     browser_tool::{BrowserChannel, BrowserRequest},
     commands::CliCommands,
 };
-use micro_runtime::{extensions, model_registry, runtime, sandbox};
+use micro_runtime::{extensions, model_registry, remote, runtime, sandbox};
 use micro_session::{Session, SessionStore};
 use micro_types::{
     AgentEvent, CompactionActivity, CompactionReason, CompactionStatus, ContentBlock, Message,
@@ -561,6 +561,7 @@ fn model_selection(
         model: selected
             .map(|(provider, id)| format!("{provider}/{id}"))
             .or_else(|| settings.model.clone()),
+        model_is_saved: true,
         provider: selected
             .map(|(provider, _)| provider.clone())
             .or_else(|| settings.provider.clone()),
@@ -990,6 +991,7 @@ async fn run_session(
         writer,
         forwarder,
         extensions,
+        model_notice,
     } = booted?;
 
     let saved = live.session.lock().await.is_saved();
@@ -1000,6 +1002,9 @@ async fn run_session(
             saved,
         })
         .await;
+    if let Some(text) = model_notice {
+        notice(&events, text).await;
+    }
     report_cost(&mut live, &events).await;
 
     let mut queued = VecDeque::new();
@@ -1843,6 +1848,8 @@ struct Booted {
     writer: runtime::Persistence,
     forwarder: tokio::task::JoinHandle<()>,
     extensions: Option<Arc<micro_extensions::Host>>,
+    /// Why the session is on the default model, when its saved one could not be used.
+    model_notice: Option<String>,
 }
 
 async fn saved_session_id(
@@ -1866,10 +1873,8 @@ async fn boot(
     events: &async_channel::Sender<EngineEvent>,
 ) -> Result<Booted> {
     let root = runtime::workspace(&config.cwd)?;
-    let mut settings = settings();
+    let settings = settings();
     let selection = model_selection(&settings, config.model.as_ref(), config.thinking);
-    settings.provider = selection.provider.clone();
-    settings.model = selection.model.clone();
     let thinking = selection.thinking;
     let session_id = saved_session_id(&sessions, config.resume.as_deref()).await?;
     let (browser, mut browser_requests) = BrowserChannel::new();
@@ -1979,11 +1984,16 @@ async fn boot(
             Arc::clone(&built.session),
         ));
     }
-    tokio::spawn(extensions::follow_selection(
+    let (onward, selections) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(remote::follow_selection(
         built.selections,
+        Arc::clone(&built.snapshot),
+        onward,
+    ));
+    tokio::spawn(extensions::follow_selection(
+        selections,
         extensions.clone(),
         extension_state,
-        Arc::clone(&built.snapshot),
     ));
 
     if !built.theme_paths.is_empty() {
@@ -2024,6 +2034,7 @@ async fn boot(
         writer,
         forwarder: built.forwarder,
         extensions,
+        model_notice: built.model_notice,
     })
 }
 

@@ -39,8 +39,12 @@ Graphical terminals draw pictures: reading an image file puts it on the user's s
 in front of you, so read one to show it to them";
 
 /// How the user asked for a model and provider before anything was resolved.
+#[derive(Debug, Clone, Default)]
 pub struct Selection {
     pub model: Option<String>,
+    /// Whether `model` was saved earlier rather than named for this run. A saved model that can no
+    /// longer be used gives way to the default; one named for this run is an error.
+    pub model_is_saved: bool,
     pub provider: Option<String>,
     pub thinking: ThinkingLevel,
     /// When this names anything, only these tools are offered to the model.
@@ -193,6 +197,8 @@ pub struct Runtime {
     pub theme_paths: Vec<PathBuf>,
 
     pub notice: Option<String>,
+    /// Why the run is on the default model, when the saved one could not be used.
+    pub model_notice: Option<String>,
     /// Things that went wrong but did not stop the run, such as a configured MCP server that would
     /// not start.
     pub warnings: Vec<String>,
@@ -338,6 +344,57 @@ fn assumed_model(catalog: &Catalog, selection: &Selection) -> Option<ModelDef> {
     catalog.assume(micro_auth::canonical_provider(provider), id)
 }
 
+/// Whether a conversation can be held with `model`: it is a chat model, and something here speaks
+/// for it. Only an extension host speaks for a virtual model.
+fn can_converse(model: &ModelDef, has_extensions: bool) -> bool {
+    model.kind() == micro_models::ModelType::Chat
+        && (model.api != micro_models::WireApi::Virtual || has_extensions)
+}
+
+/// Whether the model a session was held with, by its qualified id, belongs to a provider that can
+/// still be reached.
+fn can_restore(catalog: &Catalog, model_id: &str, has_extensions: bool) -> bool {
+    let Some((provider, id)) = model_id.split_once('/') else {
+        return false;
+    };
+    let provider = micro_auth::canonical_provider(provider);
+    match catalog.get(provider, id) {
+        Some(model) => can_converse(model, has_extensions),
+        None => {
+            micro_auth::providers().contains(&provider)
+                || catalog.by_provider(provider).next().is_some()
+        }
+    }
+}
+
+/// The model a run uses when the saved one cannot be used: the one the settings name, or the first
+/// one there is a credential for.
+fn model_without_saved(
+    catalog: &Catalog,
+    settings: &micro_config::Settings,
+    has_extensions: bool,
+) -> Result<ModelDef> {
+    let configured = Selection {
+        model: settings.model.clone(),
+        provider: settings.provider.clone(),
+        ..Selection::default()
+    };
+    let model = pick_model(catalog, &configured)
+        .ok()
+        .or_else(|| assumed_model(catalog, &configured))
+        .filter(|model| can_converse(model, has_extensions));
+    match model {
+        Some(model) => Ok(model),
+        None => default_model(catalog, settings.provider.as_deref())
+            .or_else(|_| default_model(catalog, None)),
+    }
+}
+
+/// What is said when a saved model gives way to the one that is running.
+pub(crate) fn could_not_restore(saved: &str, running: &str) -> String {
+    format!("Could not restore model {saved}. Using {running}.")
+}
+
 /// The first model of the requested provider, or of any provider that has a credential.
 fn default_model(catalog: &Catalog, provider: Option<&str>) -> Result<ModelDef> {
     let wanted = provider.map(micro_auth::canonical_provider);
@@ -469,8 +526,8 @@ pub async fn build(
     // to use it. When neither the catalog on hand nor the provider's own listing has heard of the
     // name, the name is still taken at its word rather than kept from starting.
     let mut taken_at_its_word = None;
-    let model = match pick_model(&catalog, selection) {
-        Ok(model) => model,
+    let picked = match pick_model(&catalog, selection) {
+        Ok(model) => Ok(model),
 
         Err(unknown) => {
             if !settings.live_models && !codex_selected {
@@ -481,7 +538,7 @@ pub async fn build(
                 crate::virtual_models::add_to_catalog(&mut catalog, extensions.as_deref());
             }
             match pick_model(&catalog, selection) {
-                Ok(model) => model,
+                Ok(model) => Ok(model),
                 Err(_) => match assumed_model(&catalog, selection) {
                     Some(model) => {
                         taken_at_its_word = Some(format!(
@@ -490,17 +547,34 @@ pub async fn build(
                             model.qualified_id(),
                             model.provider
                         ));
-                        model
+                        Ok(model)
                     }
-                    None => return Err(unknown),
+                    None => Err(unknown),
                 },
             }
+        }
+    };
+    let saved = selection
+        .model
+        .as_deref()
+        .filter(|_| selection.model_is_saved);
+    let mut model_notice = None;
+    let model = match (picked, saved) {
+        (Ok(model), None) => model,
+        (Ok(model), Some(_)) if can_converse(&model, extensions.is_some()) => model,
+        (Err(unknown), None) => return Err(unknown),
+        (_, Some(saved)) => {
+            taken_at_its_word = None;
+            let model = model_without_saved(&catalog, settings, extensions.is_some())?;
+            model_notice = Some(could_not_restore(saved, &model.qualified_id()));
+            model
         }
     };
 
     let provider_name = selection
         .provider
         .clone()
+        .filter(|_| model_notice.is_none())
         .unwrap_or_else(|| model.provider.clone());
     let recorded_model_cost = taken_at_its_word.is_none().then(|| model.cost.clone());
 
@@ -588,6 +662,21 @@ pub async fn build(
             .await
             .context("cannot name the session")?;
     }
+    // The session moves to the model that answers in place of the one it was held with, so this is
+    // said once.
+    let held_with = session.meta().model_id.clone();
+    if resumed
+        && selection.model_is_saved
+        && !held_with.is_empty()
+        && !can_restore(&catalog, &held_with, extensions.is_some())
+    {
+        let running = model.qualified_id();
+        model_notice = Some(could_not_restore(&held_with, &running));
+        session
+            .set_model_id(running)
+            .await
+            .context("cannot record the session's model")?;
+    }
     let session_id = session.id().to_string();
     // A host shared with other sessions knows this one by the name it was attached under, until
     // it is told which session that is.
@@ -641,6 +730,7 @@ pub async fn build(
             tools.push(Arc::new(micro_extensions::ExtensionTool::new(
                 tool,
                 Arc::clone(host),
+                crate::remote::events::content_json,
             )));
         }
     }
@@ -906,6 +996,7 @@ pub async fn build(
         theme_paths,
         tool_definitions,
         notice,
+        model_notice,
         warnings,
         extensions,
         broker: Some(broker),

@@ -557,6 +557,101 @@ fn an_ambiguous_model_reports_the_candidates_rather_than_guessing() {
     assert_eq!(api.request_count(), 0, "no request should go out");
 }
 
+/// A saved model may belong to a provider that is gone. The run opens on the model it would use with
+/// nothing saved, and says so.
+#[test]
+fn a_saved_model_that_is_gone_gives_way_to_the_default_with_a_notice() {
+    let api = FakeApi::start([Reply::text("still answering")]);
+    let fixture = Fixture::new(&api);
+    std::fs::write(
+        fixture.home().join("config.json"),
+        json!({
+            "default_project_trust": "always",
+            "model": "router/auto",
+            "provider": "local",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.home().join("auth.json"),
+        json!({ "local": { "type": "api_key", "key": "test-key" } }).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.home().join("models.json"),
+        json!({
+            "providers": {
+                "local": {
+                    "base_url": api.base_url(),
+                    "api": "openai-completions",
+                    "models": [{
+                        "id": "test-model",
+                        "name": "Test Model",
+                        "context_window": 200000,
+                        "max_output_tokens": 4096,
+                    }],
+                },
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let output = fixture.print(&["hello"]);
+
+    output.expect_success("micro --print with a saved model that is gone");
+    assert!(
+        output
+            .stderr
+            .contains("Could not restore model router/auto. Using local/test-model."),
+        "{:?}",
+        output.stderr
+    );
+    assert_eq!(api.request(0)["model"], "test-model");
+
+    let asked = fixture.print(&["-m", "router/auto", "hello"]);
+    asked.expect_failure("micro --print with a model that is gone, named for this run");
+    assert!(asked.stderr.contains("`router/auto` matches"));
+    assert_eq!(api.request_count(), 1, "no request should go out");
+}
+
+/// The model a session was held with is looked for when the session is carried on, and the session
+/// moves to the one that answers in its place.
+#[test]
+fn a_session_held_with_a_model_that_is_gone_carries_on_with_the_default() {
+    let api = FakeApi::start([
+        Reply::text("first answer"),
+        Reply::text("second answer"),
+        Reply::text("third answer"),
+    ]);
+    let fixture = Fixture::new(&api);
+    std::fs::write(
+        fixture.home().join("config.json"),
+        json!({ "default_project_trust": "always", "model": "openai/test-model" }).to_string(),
+    )
+    .unwrap();
+    fixture
+        .print(&["--session-id", "routed", "the original question"])
+        .expect_success("the first run");
+    let meta = fixture.home().join("sessions/routed.meta.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&meta).unwrap()).unwrap();
+    assert_eq!(saved["model_id"], "openai/test-model");
+    saved["model_id"] = json!("router/auto");
+    std::fs::write(&meta, saved.to_string()).unwrap();
+
+    let notice = "Could not restore model router/auto. Using openai/test-model.";
+    let resumed = fixture.print(&["--resume", "routed", "a follow-up"]);
+    resumed.expect_success("the resumed run");
+    assert!(resumed.stderr.contains(notice), "{:?}", resumed.stderr);
+    assert!(transcript(&api.request(1)).contains("the original question"));
+
+    let again = fixture.print(&["--resume", "routed", "another follow-up"]);
+    again.expect_success("the run after that");
+    assert!(!again.stderr.contains(notice), "{:?}", again.stderr);
+}
+
 #[test]
 fn resume_reopens_a_session_by_id() {
     let api = FakeApi::start([Reply::text("first answer"), Reply::text("second answer")]);

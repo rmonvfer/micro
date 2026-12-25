@@ -1,5 +1,7 @@
 //! Handing this session to a phone.
 
+pub(crate) mod events;
+
 use micro_remote::AvailableModel;
 use micro_remote::Bridge;
 use micro_remote::MachinePayload;
@@ -90,6 +92,19 @@ impl Snapshot {
             micro_agent::SelectionChange::Thinking { level } => *level,
         };
         self.thinking = level.as_str().to_string();
+    }
+}
+
+/// Keep what a paired phone is told about the model and reasoning level in step with the agent, for
+/// as long as the agent can be set, and pass each change on to `onward`.
+pub async fn follow_selection(
+    mut changes: UnboundedReceiver<micro_agent::SelectionChange>,
+    snapshot: Arc<Mutex<Snapshot>>,
+    onward: UnboundedSender<micro_agent::SelectionChange>,
+) {
+    while let Some(change) = changes.recv().await {
+        snapshot.lock().await.select(&change);
+        let _ = onward.send(change);
     }
 }
 
@@ -203,7 +218,7 @@ impl RemoteSessionAccess for PhoneView {
                 serde_json::json!({
                     "type": "message",
                     "id": format!("entry-{index}"),
-                    "message": micro_extensions::message_json(message),
+                    "message": events::message_json(message),
                 })
             })
             .collect()
@@ -434,6 +449,36 @@ mod tests {
         })
         .await
         .expect("the stopped state arrived");
+    }
+
+    #[tokio::test]
+    async fn the_phone_is_told_the_model_and_level_the_agent_was_set_to() {
+        let (changed, changes) = tokio::sync::mpsc::unbounded_channel();
+        let (onward, mut passed_on) = tokio::sync::mpsc::unbounded_channel();
+        let snapshot = Arc::new(Mutex::new(Snapshot::default()));
+        let switched = micro_agent::SelectionChange::Model {
+            model: micro_types::Model::anthropic("claude-opus-5")
+                .with_thinking(micro_types::ThinkingLevel::High),
+            name: "Claude Opus 5".into(),
+            context_window: 200_000,
+            source: micro_agent::ModelSource::Set,
+        };
+        let lowered = micro_agent::SelectionChange::Thinking {
+            level: micro_types::ThinkingLevel::Low,
+        };
+        changed.send(switched.clone()).unwrap();
+        changed.send(lowered.clone()).unwrap();
+        drop(changed);
+
+        follow_selection(changes, Arc::clone(&snapshot), onward).await;
+
+        let phone = snapshot.lock().await.clone();
+        assert_eq!(phone.model, "anthropic/claude-opus-5");
+        assert_eq!(phone.provider, "anthropic");
+        assert_eq!(phone.thinking, "low");
+        assert_eq!(passed_on.recv().await, Some(switched));
+        assert_eq!(passed_on.recv().await, Some(lowered));
+        assert_eq!(passed_on.recv().await, None);
     }
 
     #[test]

@@ -843,7 +843,7 @@ async fn apply_outcome(
                 apply_applied(app, agent, applied);
                 if reloading {
                     if let Some(menu) = commands.command_menu() {
-                        app.replace_extension_commands(menu);
+                        app.replace_command_menu(menu);
                     }
                 }
                 if switched {

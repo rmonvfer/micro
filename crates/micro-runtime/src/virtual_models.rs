@@ -307,7 +307,12 @@ impl Inner {
             .map(|prompt| json!({ "role": "system", "content": prompt }));
         system
             .into_iter()
-            .chain(context.messages.iter().map(micro_extensions::message_json))
+            .chain(
+                context
+                    .messages
+                    .iter()
+                    .map(crate::remote::events::message_json),
+            )
             .collect()
     }
 

@@ -1,5 +1,6 @@
 //! An extension's tool, as the model sees it.
 
+use crate::host::ContentJson;
 use crate::host::Host;
 use crate::host::RegisteredTool;
 use micro_tools::Progress;
@@ -26,11 +27,13 @@ pub struct ExtensionTool {
     annotations: Option<ToolAnnotations>,
     output_schema: Option<Value>,
     host: Arc<Host>,
+    /// How a content block is written for the extension to read.
+    content_json: ContentJson,
 }
 
 impl ExtensionTool {
     /// The tool as the host described its registration on the wire.
-    pub fn new(registered: RegisteredTool, host: Arc<Host>) -> Self {
+    pub fn new(registered: RegisteredTool, host: Arc<Host>, content_json: ContentJson) -> Self {
         ExtensionTool {
             definition: definition_for(
                 registered.name,
@@ -50,6 +53,7 @@ impl ExtensionTool {
                 .output_schema
                 .filter(|schema| schema.is_object() || schema.is_boolean()),
             host,
+            content_json,
         }
     }
 }
@@ -137,13 +141,18 @@ impl Tool for ExtensionTool {
         progress: &Progress,
     ) -> Result<Vec<ContentBlock>, String> {
         self.host
-            .call_tool(&self.definition.name, arguments, progress)
+            .call_tool(
+                &self.definition.name,
+                arguments,
+                progress,
+                self.content_json,
+            )
             .await
     }
 
     async fn call(&self, arguments: &Value, context: &ToolContext<'_>) -> ToolOutput {
         self.host
-            .run_tool(&self.definition.name, arguments, context)
+            .run_tool(&self.definition.name, arguments, context, self.content_json)
             .await
     }
 }

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- A saved model whose provider is gone gives way to the default model with the notice `/resume` gives, at launch and in the desktop app, instead of stopping the session from opening. A model named with `--model`, `-c model=` or `MICRO_MODEL` still has to resolve.
+- The desktop app skips a saved panel tab of a kind it does not know and restores the rest of its state.
+
 ### Removed
 
 - Remove parallel attempts and the compare page from the desktop app. Threads created as attempts stay as worktree threads.

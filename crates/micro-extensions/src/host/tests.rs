@@ -93,6 +93,11 @@ fn what_the_host_registered_is_read_back() {
     assert_eq!(described.errors[0].path, "/x/broken.ts");
 }
 
+/// How these tests write a content block down.
+fn block_json(block: &micro_types::ContentBlock) -> serde_json::Value {
+    serde_json::json!(block)
+}
+
 /// The text a call_tool answer carries, joined the way the model would read it.
 fn as_text(blocks: &[micro_types::ContentBlock]) -> String {
     blocks
@@ -186,6 +191,7 @@ micro.on("session_start", () => {});
             "greet",
             &serde_json::json!({ "who": "world" }),
             &micro_tools::Progress::default(),
+            block_json,
         )
         .await
         .expect("the tool answers");
@@ -508,6 +514,7 @@ micro.registerTool({
             "explode",
             &serde_json::json!({}),
             &micro_tools::Progress::default(),
+            block_json,
         )
         .await
         .expect_err("it throws");
@@ -518,6 +525,7 @@ micro.registerTool({
             "fine",
             &serde_json::json!({}),
             &micro_tools::Progress::default(),
+            block_json,
         )
         .await
         .unwrap();
@@ -936,6 +944,7 @@ async fn a_tool_nobody_registered_is_answered_with_a_reason() {
             "nothing-like-this",
             &serde_json::json!({}),
             &micro_tools::Progress::default(),
+            block_json,
         )
         .await
         .expect_err("nobody registered it");
@@ -983,7 +992,7 @@ micro.registerTool({
     let progress = micro_tools::Progress::new(reporting);
 
     let answer = host
-        .call_tool("narrate", &serde_json::json!({}), &progress)
+        .call_tool("narrate", &serde_json::json!({}), &progress, block_json)
         .await
         .expect("the tool answers");
     assert_eq!(as_text(&answer), "done");
@@ -1051,6 +1060,7 @@ micro.registerTool({
                     "wait_forever",
                     &serde_json::json!({}),
                     &micro_tools::Progress::default(),
+                    block_json,
                 )
                 .await;
         })
@@ -1067,6 +1077,7 @@ micro.registerTool({
                 "was_aborted",
                 &serde_json::json!({}),
                 &micro_tools::Progress::default(),
+                block_json,
             )
             .await
             .expect("the status tool answers");

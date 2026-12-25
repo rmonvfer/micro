@@ -677,7 +677,7 @@ impl CliCommands {
         entries
             .into_iter()
             .map(|(_, entry)| {
-                serde_json::json!({ "id": entry.id, "message": micro_extensions::message_json(&entry.message) })
+                serde_json::json!({ "id": entry.id, "message": crate::remote::events::message_json(&entry.message) })
             })
             .collect()
     }
@@ -792,7 +792,10 @@ impl CliCommands {
         let Some(found) = found else {
             return (
                 None,
-                format!("Resumed session\nCould not restore model {model_id}. Using {running}."),
+                format!(
+                    "Resumed session\n{}",
+                    crate::runtime::could_not_restore(model_id, &running)
+                ),
             );
         };
         match self.swap_to(&found, false).await {
@@ -801,7 +804,10 @@ impl CliCommands {
             }
             _ => (
                 None,
-                format!("Resumed session\nCould not restore model {model_id}. Using {running}."),
+                format!(
+                    "Resumed session\n{}",
+                    crate::runtime::could_not_restore(model_id, &running)
+                ),
             ),
         }
     }

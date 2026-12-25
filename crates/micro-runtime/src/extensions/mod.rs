@@ -1,14 +1,14 @@
 use crate::extension_broker::action_needs;
 use crate::extension_broker::request_needs;
 pub use crate::extension_broker::Broker;
+use crate::remote::events::message_json;
+use crate::remote::events::Translator;
 use micro_agent::Hooks;
 use micro_agent::ToolDecision;
 use micro_extensions::message_from_json;
-use micro_extensions::message_json;
 use micro_extensions::Capability;
 use micro_extensions::FromHost;
 use micro_extensions::Host;
-use micro_extensions::Translator;
 use serde_json::json;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -683,17 +683,14 @@ impl State {
     }
 }
 
-/// Keep what extensions and a paired phone are told about the model and reasoning level in step
-/// with the agent, and tell the extensions each time either changes, for as long as the agent can
-/// be set.
+/// Keep what extensions are told about the model and reasoning level in step with the agent, and
+/// tell them each time either changes, for as long as the agent can be set.
 pub async fn follow_selection(
     mut changes: tokio::sync::mpsc::UnboundedReceiver<micro_agent::SelectionChange>,
     host: Option<Arc<Host>>,
     state: Option<Arc<tokio::sync::RwLock<State>>>,
-    snapshot: Arc<Mutex<crate::remote::Snapshot>>,
 ) {
     while let Some(change) = changes.recv().await {
-        snapshot.lock().await.select(&change);
         let Some(state) = state.as_ref() else {
             continue;
         };

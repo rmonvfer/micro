@@ -151,7 +151,7 @@ impl Hooks for ExtensionHooks {
                 content
                     .iter()
                     .filter(|block| matches!(block, micro_types::ContentBlock::Image { .. }))
-                    .map(micro_extensions::content_json)
+                    .map(crate::remote::events::content_json)
                     .collect::<Vec<_>>(),
             ),
             _ => (String::new(), Vec::new()),
@@ -210,7 +210,7 @@ impl Hooks for ExtensionHooks {
             .ask_event_attributed(
                 "context",
                 json!({
-                    "messages": context.messages.iter().map(micro_extensions::message_json).collect::<Vec<_>>(),
+                    "messages": context.messages.iter().map(message_json).collect::<Vec<_>>(),
                 }),
             )
             .await;
@@ -246,7 +246,7 @@ impl Hooks for ExtensionHooks {
                 "before_provider_request",
                 json!({ "payload": {
                     "systemPrompt": context.system_prompt,
-                    "messages": context.messages.iter().map(micro_extensions::message_json).collect::<Vec<_>>(),
+                    "messages": context.messages.iter().map(message_json).collect::<Vec<_>>(),
                 } }),
             )
             .await;

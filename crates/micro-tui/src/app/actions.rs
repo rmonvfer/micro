@@ -434,7 +434,7 @@ impl App {
         let line = self.editor.lines().get(row).cloned().unwrap_or_default();
 
         if row == 0 {
-            if let Some(menu) = Menu::open_for(&line, column, &self.extension_commands) {
+            if let Some(menu) = Menu::open_for(&line, column, &self.command_menu) {
                 self.menu = Some(menu);
                 return;
             }

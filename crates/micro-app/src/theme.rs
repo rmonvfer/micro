@@ -383,7 +383,7 @@ pub fn add_package_themes(paths: &[PathBuf], cx: &mut App) {
         .iter()
         .filter_map(|path| {
             let contents = fs::read_to_string(path).ok()?;
-            parse_pi_theme(&contents, ThemeSource::User)
+            parse_terminal_theme(&contents, ThemeSource::User)
                 .ok()
                 .map(Arc::new)
         })
@@ -464,7 +464,7 @@ fn load_all_themes() -> Vec<Arc<Theme>> {
     ) {
         for file in micro_extensions::package_resources(&root.join(package)).themes {
             if let Ok(contents) = fs::read_to_string(&file) {
-                match parse_pi_theme(&contents, ThemeSource::User) {
+                match parse_terminal_theme(&contents, ThemeSource::User) {
                     Ok(theme) => push(theme),
                     Err(error) => log::warn!("skipping theme {}: {error:#}", file.display()),
                 }
@@ -503,8 +503,9 @@ pub fn user_theme_dir() -> PathBuf {
     SettingsStore::config_dir().join("themes")
 }
 
-/// Load a directory of theme files: `.json` files in Zed's format and any
-/// other file in Ghostty's `key = value` format, named after the file.
+/// Load a directory of theme files: `.json` files in Zed's format or the
+/// terminal interface's, and any other file in Ghostty's `key = value` format,
+/// named after the file.
 fn load_theme_dir(dir: &Path, source: ThemeSource) -> Vec<Theme> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -527,8 +528,9 @@ fn load_theme_dir(dir: &Path, source: ThemeSource) -> Vec<Theme> {
                     if serde_json::from_str::<ThemeDocument>(&contents).is_ok() {
                         return Ok(Vec::new());
                     }
-                    parse_zed_theme_family(&contents, source)
-                        .or_else(|_| parse_pi_theme(&contents, source).map(|theme| vec![theme]))
+                    parse_zed_theme_family(&contents, source).or_else(|_| {
+                        parse_terminal_theme(&contents, source).map(|theme| vec![theme])
+                    })
                 } else {
                     let name = path
                         .file_name()
@@ -561,7 +563,9 @@ const ANSI_NAMES: [&str; 8] = [
     "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
 ];
 
-fn parse_pi_theme(json: &str, source: ThemeSource) -> Result<Theme> {
+/// Read a theme written for the terminal interface, in the schema `micro_theme::Theme::from_json`
+/// takes, into the native palette.
+fn parse_terminal_theme(json: &str, source: ThemeSource) -> Result<Theme> {
     let name = micro_theme::Theme::user_theme_name(json).map_err(anyhow::Error::msg)?;
     let palette = micro_theme::Theme::from_json(json).map_err(anyhow::Error::msg)?;
     let light = palette.appearance == micro_theme::TerminalTheme::Light;
@@ -901,7 +905,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pi_theme_colors_are_mapped_into_the_native_palette() {
+    fn terminal_theme_colors_are_mapped_into_the_native_palette() {
         let colors: serde_json::Map<String, serde_json::Value> = micro_theme::Theme::TOKEN_NAMES
             .iter()
             .map(|name| (name.to_string(), serde_json::json!("#c4cbd4")))
@@ -912,7 +916,7 @@ mod tests {
             "colors": colors,
             "export": { "pageBg": "#101214", "cardBg": "#202224" }
         });
-        let theme = parse_pi_theme(&data.to_string(), ThemeSource::User).unwrap();
+        let theme = parse_terminal_theme(&data.to_string(), ThemeSource::User).unwrap();
         assert_eq!(theme.name.as_ref(), "Package Test");
         assert_eq!(
             to_rgb(theme.surface),

@@ -434,7 +434,7 @@ pub fn import(path: &Path, cx: &mut App) -> Result<()> {
         .context("Invalid filename")?;
     let family = if path.extension().is_some_and(|ext| ext == "json") {
         parse_zed_theme_family(&contents, ThemeSource::User)
-            .or_else(|_| parse_pi_theme(&contents, ThemeSource::User).map(|t| vec![t]))?
+            .or_else(|_| parse_terminal_theme(&contents, ThemeSource::User).map(|t| vec![t]))?
     } else {
         vec![parse_ghostty_theme(filename, &contents, ThemeSource::User)?]
     };

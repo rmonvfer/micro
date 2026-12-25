@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use micro_types::ThinkingLevel;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     git::Worktree,
@@ -43,7 +43,9 @@ pub struct AppState {
     pub terminal_width: f32,
     pub terminal_dock: TerminalDock,
     pub panel_display: PanelDisplay,
+    #[serde(deserialize_with = "known_surfaces")]
     pub panel_tabs: Vec<SavedSurface>,
+    #[serde(deserialize_with = "known_surface")]
     pub selected_surface: Option<SavedSurface>,
     pub panel_maximized: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -115,7 +117,9 @@ impl AppState {
 #[serde(default)]
 pub struct ThreadPanelState {
     pub display: PanelDisplay,
+    #[serde(deserialize_with = "known_surfaces")]
     pub tabs: Vec<SavedSurface>,
+    #[serde(deserialize_with = "known_surface")]
     pub selected: Option<SavedSurface>,
     pub maximized: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -187,6 +191,26 @@ pub enum SavedSurface {
     File(PathBuf),
     SideChat { parent: String, thread: String },
     Plugin { id: String },
+}
+
+/// The saved tabs this build can open. One of a kind it does not know is left out, so it does not
+/// take the rest of the saved state with it.
+fn known_surfaces<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<SavedSurface>, D::Error> {
+    let saved = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(saved
+        .into_iter()
+        .filter_map(|surface| serde_json::from_value(surface).ok())
+        .collect())
+}
+
+/// The saved selection, or none when it is of a kind this build does not know.
+fn known_surface<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SavedSurface>, D::Error> {
+    let saved = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(saved).ok())
 }
 
 /// How freely the agent may act, backed by `micro_sandbox::SandboxPolicy`.
@@ -485,6 +509,44 @@ mod tests {
             state: ThreadState::new(title, None),
             style,
         }
+    }
+
+    #[test]
+    fn a_saved_tab_of_an_unknown_kind_is_skipped_and_the_rest_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = micro_session::SessionStore::new(directory.path());
+        let unknown = serde_json::json!({ "no_such_surface": { "id": 7 } });
+        let saved = serde_json::json!({
+            "active_thread": "example",
+            "sidebar_width": 264.0,
+            "panel_tabs": ["terminal", unknown, { "file": "/tmp/repo/mod.rs" }],
+            "selected_surface": unknown,
+            "thread_panels": {
+                "example": { "tabs": [unknown, "files"], "selected": unknown, "maximized": true },
+                "other": { "tabs": ["files"], "selected": "files" },
+            },
+        });
+        fs::write(state_path(&store).unwrap(), saved.to_string()).unwrap();
+
+        let state = load(&store).expect("the state loads");
+        assert_eq!(state.active_thread.as_deref(), Some("example"));
+        assert_eq!(state.sidebar_width, 264.);
+        assert_eq!(
+            state.panel_tabs,
+            [
+                SavedSurface::Terminal,
+                SavedSurface::File("/tmp/repo/mod.rs".into())
+            ]
+        );
+        assert_eq!(state.selected_surface, None);
+        let panel = &state.thread_panels["example"];
+        assert_eq!(panel.tabs, [SavedSurface::Files]);
+        assert_eq!(panel.selected, None);
+        assert!(panel.maximized);
+        assert_eq!(
+            state.thread_panels["other"].selected,
+            Some(SavedSurface::Files)
+        );
     }
 
     #[test]

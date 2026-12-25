@@ -689,9 +689,9 @@ pub(super) async fn forward_events(
     session_id: String,
     project_root: String,
 ) {
-    let mut translator = micro_extensions::Translator::new();
+    let mut translator = crate::remote::events::Translator::new();
     while let Some(event) = watched.recv().await {
-        let Some(name) = micro_extensions::name_of(&event) else {
+        let Some(name) = crate::remote::events::name_of(&event) else {
             continue;
         };
         let payload = translator.payload_of(&event);

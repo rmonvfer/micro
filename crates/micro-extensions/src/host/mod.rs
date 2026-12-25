@@ -9,6 +9,7 @@ mod tests;
 
 pub use process::install_host;
 pub use process::which_bun;
+pub use types::ContentJson;
 pub use types::FromHost;
 pub use types::LoadFailure;
 pub use types::Loaded;

@@ -465,7 +465,6 @@ fn a_selection_is_told_as_pis_events_only_when_something_changed() {
 #[tokio::test]
 async fn what_an_extension_reads_follows_the_agent_through_a_clamping_switch() {
     let state = Arc::new(tokio::sync::RwLock::new(opus_state()));
-    let snapshot = Arc::new(Mutex::new(crate::remote::Snapshot::default()));
     let (watch, watched) = tokio::sync::mpsc::unbounded_channel();
     let mut agent = micro_agent::Agent::new(
         Arc::new(
@@ -486,13 +485,7 @@ async fn what_an_extension_reads_follows_the_agent_through_a_clamping_switch() {
     agent.set_thinking(micro_types::ThinkingLevel::Medium);
     agent.set_model(plain_swap());
     drop(agent);
-    follow_selection(
-        watched,
-        None,
-        Some(Arc::clone(&state)),
-        Arc::clone(&snapshot),
-    )
-    .await;
+    follow_selection(watched, None, Some(Arc::clone(&state))).await;
 
     let session = scratch_session().await;
     let workspace = std::env::temp_dir();
@@ -525,10 +518,6 @@ async fn what_an_extension_reads_follows_the_agent_through_a_clamping_switch() {
     )
     .await;
     assert_eq!(thinking["level"], "off");
-
-    let phone = snapshot.lock().await.clone();
-    assert_eq!(phone.model, "openrouter/plain");
-    assert_eq!(phone.thinking, "off");
 }
 
 #[tokio::test]
@@ -581,7 +570,6 @@ micro.registerCommand("heard", { handler: async () => JSON.stringify(heard) });
         watched,
         Some(Arc::clone(&host)),
         Some(Arc::clone(&state)),
-        Arc::default(),
     ));
 
     let mut agent = micro_agent::Agent::new(
@@ -2031,4 +2019,63 @@ fn model_catalog_answers_from_the_real_bundled_catalog() {
             .any(|p| p == "anthropic"),
         "providers list is unaffected by an unknown filter"
     );
+}
+
+/// A message survives being written out for an extension and read back from what it answers.
+#[test]
+fn a_message_round_trips_through_the_extension_json() {
+    let messages = vec![
+        micro_types::Message::User {
+            content: vec![micro_types::ContentBlock::text("hello")],
+            timestamp: 10,
+        },
+        micro_types::Message::Assistant(micro_types::AssistantMessage {
+            charged: None,
+            content: vec![
+                micro_types::ContentBlock::text("thinking about it"),
+                micro_types::ContentBlock::ToolCall {
+                    id: "call_1".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "a.txt" }),
+                    signature: None,
+                },
+            ],
+            provider: "anthropic".into(),
+            model: "claude-opus-5".into(),
+            usage: micro_types::Usage {
+                input: 4,
+                output: 2,
+                cache_read: 0,
+                cache_write: 0,
+            },
+            stop_reason: micro_types::StopReason::ToolUse,
+            error: None,
+            timestamp: 11,
+        }),
+        micro_types::Message::ToolResult {
+            tool_call_id: "call_1".into(),
+            tool_name: "read".into(),
+            content: vec![micro_types::ContentBlock::text("contents of a.txt")],
+            is_error: false,
+            timestamp: 12,
+            nested_calls: None,
+            usage: None,
+        },
+    ];
+
+    for message in &messages {
+        let json = message_json(message);
+        let parsed = message_from_json(&json).expect("a message an extension wrote back parses");
+        assert_eq!(&parsed, message, "{json}");
+    }
+}
+
+#[test]
+fn redacted_thinking_round_trips_through_the_extension_json() {
+    let block = micro_types::ContentBlock::RedactedThinking {
+        data: "opaque-token".into(),
+    };
+    let json = crate::remote::events::content_json(&block);
+    assert_eq!(json["redacted"], true);
+    assert_eq!(micro_extensions::content_from_json(&json), Some(block));
 }

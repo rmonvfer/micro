@@ -7,6 +7,7 @@ use super::process::resolved;
 use super::process::tool_usage;
 use super::process::CancelOnDrop;
 use super::process::PendingGuard;
+use super::types::ContentJson;
 use super::types::RenderedTool;
 use super::types::ToolRenderFields;
 use super::Host;
@@ -193,12 +194,14 @@ impl Host {
         name: &str,
         arguments: &Value,
         progress: &micro_tools::Progress,
+        content_json: ContentJson,
     ) -> Result<Vec<micro_types::ContentBlock>, String> {
         let output = self
             .run_tool(
                 name,
                 arguments,
                 &micro_tools::ToolContext::new("", progress.clone()),
+                content_json,
             )
             .await;
         match output.is_error {
@@ -209,12 +212,13 @@ impl Host {
 
     /// Run one of their tools with everything the run hands a tool: what it reports goes to the
     /// context's progress, and the calls it makes through `ctx.executeTool()` go to the context's
-    /// tools while it runs.
+    /// tools while it runs. `content_json` writes what those calls returned.
     pub async fn run_tool(
         &self,
         name: &str,
         arguments: &Value,
         context: &micro_tools::ToolContext<'_>,
+        content_json: ContentJson,
     ) -> micro_tools::ToolOutput {
         use futures::StreamExt as _;
 
@@ -274,7 +278,7 @@ impl Host {
                 Some((request, outcome)) = running.next(), if !running.is_empty() => {
                     let _ = self
                         .answer(&request.id, serde_json::json!({
-                            "outcome": outcome_json(&request.name, &request.arguments, &outcome),
+                            "outcome": outcome_json(&request.name, &request.arguments, &outcome, content_json),
                         }))
                         .await;
                 }

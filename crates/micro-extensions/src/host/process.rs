@@ -1,5 +1,6 @@
 //! Process management, Bun host installation, stdout/stderr readers, and RAII guards.
 
+use super::types::ContentJson;
 use super::types::FromHost;
 use super::types::Loaded;
 use super::types::NestedRequest;
@@ -438,13 +439,14 @@ pub(super) fn outcome_json(
     name: &str,
     arguments: &Value,
     outcome: &micro_tools::NestedOutcome,
+    content_json: ContentJson,
 ) -> Value {
     let mut result = serde_json::json!({
         "content": outcome
             .output
             .content
             .iter()
-            .map(crate::events::content_json)
+            .map(content_json)
             .collect::<Vec<_>>(),
         "isError": outcome.output.is_error,
     });

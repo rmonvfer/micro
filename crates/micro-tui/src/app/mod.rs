@@ -95,8 +95,8 @@ pub struct TuiOptions {
     pub host_asker: Option<crate::ui::HostAsker>,
     /// Names of tools whose `render_shell` asked for `"self"`.
     pub self_framed_tools: HashSet<String>,
-    /// Commands supplied by extensions and skills, offered beside the built-in ones.
-    pub extension_commands: Vec<crate::menu::MenuItem>,
+    /// Skills, prompt templates and other commands the host adds, offered beside the built-in ones.
+    pub command_menu: Vec<crate::menu::MenuItem>,
     /// Where a phone reaches this session, once one has been handed it.
     pub remote: Option<crate::remote::Remote>,
 }
@@ -113,7 +113,7 @@ impl Default for TuiOptions {
             terminal_input: None,
             host_asker: None,
             self_framed_tools: HashSet::new(),
-            extension_commands: Vec::new(),
+            command_menu: Vec::new(),
             remote: None,
             notice: None,
             opening_line: None,
@@ -376,7 +376,7 @@ pub struct App {
     /// run.
     self_framed_tools: HashSet<String>,
 
-    extension_commands: Vec<crate::menu::MenuItem>,
+    command_menu: Vec<crate::menu::MenuItem>,
     /// A multi-line editor shown for an extension's `editor()`, holding the keyboard until it
     /// submits or is cancelled.
     extension_editor: Option<ExtensionEditorOverlay>,
@@ -581,12 +581,12 @@ impl App {
         let notice = options.notice;
         let opening_line = options.opening_line;
         let self_framed_tools = options.self_framed_tools;
-        let extension_commands = options.extension_commands;
+        let command_menu = options.command_menu;
         let mut transcript = Transcript::from_messages(history);
         transcript.set_self_framed_tools(self_framed_tools.clone());
         let mut app = App {
             transcript,
-            extension_commands,
+            command_menu,
             editor: Editor::new(),
             theme: options
                 .theme
@@ -876,8 +876,8 @@ impl App {
         &self.placements
     }
 
-    pub fn replace_extension_commands(&mut self, commands: Vec<crate::menu::MenuItem>) {
-        self.extension_commands = commands;
+    pub fn replace_command_menu(&mut self, commands: Vec<crate::menu::MenuItem>) {
+        self.command_menu = commands;
     }
 
     pub fn menu(&self) -> Option<&Menu> {

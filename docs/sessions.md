@@ -26,6 +26,8 @@ micro --continue
 
 `--continue` selects the latest session for the current workspace, and `-r` without an id opens the session selector.
 
+When the saved model belongs to a provider micro can no longer reach, the session opens on the default model and says `Could not restore model <id>. Using <default>.` A model named for the run with `--model`, `-c model=` or `MICRO_MODEL` is an error instead.
+
 A session file is written when the first message is sent, so leaving micro before saying anything leaves nothing behind.
 
 Scripts can pin a session to an id of their choosing. `--session-id` resumes this workspace's session with that exact id, or starts one under it when none exists; an id that belongs to another workspace is refused.

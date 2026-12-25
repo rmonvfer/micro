@@ -2,7 +2,7 @@
 
 use micro_cli::{headless, subcommands, update};
 use micro_runtime::{
-    access, attachments, commands, extensions, mcp, model_registry, runtime, sandbox,
+    access, attachments, commands, extensions, mcp, model_registry, remote, runtime, sandbox,
 };
 
 use anyhow::Result;
@@ -571,6 +571,19 @@ impl std::fmt::Display for ExitWithCode {
 
 impl std::error::Error for ExitWithCode {}
 
+/// Whether the model comes from the command line or the environment, rather than from what was
+/// saved.
+fn names_a_model(cli: &Cli) -> bool {
+    let assigned = cli.config_override.iter().any(|assignment| {
+        assignment
+            .split_once('=')
+            .is_some_and(|(key, _)| key.trim() == "model")
+    });
+    let in_environment =
+        std::env::var(micro_config::MODEL_ENV).is_ok_and(|model| !model.trim().is_empty());
+    cli.model.is_some() || assigned || in_environment
+}
+
 /// What a user settled once and left alone.
 fn settled(cli: &Cli) -> Result<micro_config::Settings> {
     let mut settings =
@@ -930,6 +943,7 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
     let selection = Selection {
         resources: resources.clone(),
         model: settings.model.clone(),
+        model_is_saved: !names_a_model(&cli),
         provider: settings.provider.clone(),
         thinking,
         tools: cli.tools.clone(),
@@ -1103,17 +1117,26 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
             ));
         }
     }
-    tokio::spawn(extensions::follow_selection(
+    let (onward, selections) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(remote::follow_selection(
         built.selections,
+        std::sync::Arc::clone(&built.snapshot),
+        onward,
+    ));
+    tokio::spawn(extensions::follow_selection(
+        selections,
         extensions.clone(),
         extension_state,
-        std::sync::Arc::clone(&built.snapshot),
     ));
 
     let session = std::sync::Arc::clone(&built.session);
     let writer = runtime::persist(built.session, built.recorder);
     built.commands.set_flusher(writer.flusher());
     let forwarder = built.forwarder;
+
+    if !has_ui && let Some(notice) = &built.model_notice {
+        eprintln!("note: {notice}");
+    }
 
     if cli.rpc {
         let catalog = built.commands.catalog().clone();
@@ -1201,6 +1224,12 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
         let initial_observability =
             micro_commands::host::Commands::session_observability(&mut built.commands).await;
         let command_menu = built.commands.command_menu();
+        let said: Vec<String> = built
+            .notice
+            .into_iter()
+            .chain(built.model_notice)
+            .chain(built.warnings)
+            .collect();
         let options = micro_tui::TuiOptions {
             cwd: root.clone(),
             model: built.model.qualified_id(),
@@ -1212,7 +1241,7 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
             host_asker,
             self_framed_tools: built.self_framed_tools.clone(),
 
-            extension_commands: command_menu,
+            command_menu,
 
             remote: Some(built.remote),
 
@@ -1227,11 +1256,7 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
                     (!prompt.trim().is_empty() || !opening_images.is_empty()).then_some(prompt)
                 }),
             opening_images,
-            notice: match (built.notice, built.warnings.join("\n")) {
-                (notice, said) if said.is_empty() => notice,
-                (None, said) => Some(said),
-                (Some(notice), said) => Some(format!("{notice}\n{said}")),
-            },
+            notice: (!said.is_empty()).then(|| said.join("\n")),
             provider: built.model.provider.clone(),
             subscription: built.subscription,
             auto_compact: settings.auto_compact,

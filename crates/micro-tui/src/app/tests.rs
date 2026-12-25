@@ -142,7 +142,7 @@ fn a_loaded_skill_is_offered_by_the_slash_menu() {
     let mut app = App::new(
         &[],
         TuiOptions {
-            extension_commands: vec![crate::menu::MenuItem {
+            command_menu: vec![crate::menu::MenuItem {
                 value: "review-changes".to_string(),
                 description: "skill — Review the current changes.".to_string(),
                 raw: None,

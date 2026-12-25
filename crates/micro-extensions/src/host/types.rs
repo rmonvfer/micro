@@ -7,6 +7,9 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 use tokio::sync::Mutex;
 
+/// Writes a content block as the JSON an extension reads.
+pub type ContentJson = fn(&micro_types::ContentBlock) -> Value;
+
 /// What an extension registered, as the host describes it.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Registered {
