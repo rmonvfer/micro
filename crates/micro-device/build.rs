@@ -6,6 +6,7 @@ use std::{
 
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-check-cfg=cfg(has_simulator_accessibility)");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return Ok(());
     }
@@ -99,7 +100,6 @@ fn main() -> io::Result<()> {
 
 fn build_simulator_accessibility(output_dir: &Path, arch: &str) -> io::Result<()> {
     let source = "assets/app/device-tools/sim-ax-settings.m";
-    println!("cargo:rustc-check-cfg=cfg(has_simulator_accessibility)");
     println!("cargo:rerun-if-changed={source}");
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     println!("cargo:rerun-if-env-changed=SDKROOT");
