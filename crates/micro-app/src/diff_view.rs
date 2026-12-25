@@ -185,7 +185,6 @@ impl DiffColors {
 
 pub struct DiffView {
     dir: PathBuf,
-    base: Option<String>,
     checkpoint: Option<crate::engine::TurnCheckpoint>,
     latest_checkpoint: Option<crate::engine::TurnCheckpoint>,
     comparison: Option<diff::Comparison>,
@@ -246,10 +245,9 @@ impl Focusable for DiffView {
 }
 
 impl DiffView {
-    pub fn new(dir: PathBuf, base: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(dir: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
             dir,
-            base,
             checkpoint: None,
             latest_checkpoint: None,
             comparison: None,
@@ -302,14 +300,13 @@ impl DiffView {
         view
     }
 
-    /// Show the changes of another checkout, or against another base.
-    pub fn set_target(&mut self, dir: PathBuf, base: Option<String>, cx: &mut Context<Self>) {
-        if self.dir == dir && self.base == base {
+    /// Show the changes of another checkout.
+    pub fn set_target(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        if self.dir == dir {
             self.refresh(cx);
             return;
         }
         self.dir = dir;
-        self.base = base;
         self.checkpoint = None;
         self.comparison = None;
         self.reset_target(cx);
@@ -390,7 +387,6 @@ impl DiffView {
         self.loading = true;
         self.reload_pending = false;
         let dir = self.dir.clone();
-        let base = self.base.clone();
         let checkpoint = self.checkpoint.clone();
         let comparison = self.comparison.clone();
         self.load_task = Some(
@@ -404,7 +400,7 @@ impl DiffView {
                         if let Some(comparison) = comparison {
                             return Ok(Some((comparison.preview(&dir)?, HashMap::new())));
                         }
-                        let preview = match diff::preview(&dir, base.as_deref()) {
+                        let preview = match diff::preview(&dir) {
                             Ok(preview) => preview,
                             Err(_)
                                 if dir.is_dir()
@@ -1147,7 +1143,6 @@ impl DiffView {
             cx,
         );
         let dir = self.dir.clone();
-        let base = self.base.clone();
         let path = file.path.clone();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             if answer.await != Ok(0) {
@@ -1156,7 +1151,7 @@ impl DiffView {
             let target = dir.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { diff::revert(&dir, &file, base.as_deref()) })
+                .spawn(async move { diff::revert(&dir, &file) })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if view.dir != target {
@@ -1290,7 +1285,7 @@ mod tests {
             SettingsStore::init_at(directory.path().join("settings.json"), cx);
             theme::init(cx);
         });
-        let (view, cx) = app.add_window_view(|_, cx| DiffView::new(root.clone(), None, cx));
+        let (view, cx) = app.add_window_view(|_, cx| DiffView::new(root.clone(), cx));
         cx.run_until_parked();
         assert!(view.read_with(cx, |diff, _| matches!(diff.state, LoadState::NoRepository)));
         git2::Repository::init(&root).unwrap();
@@ -1578,7 +1573,7 @@ mod tests {
         let theme = test_theme(Appearance::Dark);
 
         let started = Instant::now();
-        let files: Vec<Arc<FileDiff>> = diff::load(std::path::Path::new(&dir), None)
+        let files: Vec<Arc<FileDiff>> = diff::load(std::path::Path::new(&dir))
             .unwrap()
             .into_iter()
             .map(Arc::new)

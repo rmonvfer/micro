@@ -190,10 +190,7 @@ impl DiffView {
                     } else if let Some(comparison) = &self.comparison {
                         comparison.label()
                     } else {
-                        self.base.as_ref().map_or_else(
-                            || "Working tree".to_string(),
-                            |base| format!("Changes since {base}"),
-                        )
+                        "Working tree".to_owned()
                     }),
             )
             .when(files > 0, |header| {

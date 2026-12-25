@@ -405,23 +405,24 @@ fn empty_tree(root: &Path) -> Result<String> {
     Ok(empty_tree.trim().to_string())
 }
 
-/// The checkout root and the tree-ish to compare against, resolved with a
-/// single git call in the common case of a valid base.
-fn resolve_root_and_base(dir: &Path, base: Option<&str>) -> Result<(PathBuf, String)> {
-    let revision = base.unwrap_or("HEAD");
-    let spec = format!("{revision}^{{commit}}");
+/// The checkout root and the tree-ish to compare against, `HEAD` or the empty
+/// tree, resolved with a single git call in a repository with commits.
+fn resolve_root_and_base(dir: &Path) -> Result<(PathBuf, String)> {
     if let Ok(output) = git(
         dir,
-        &["rev-parse", "--show-toplevel", "--verify", "--quiet", &spec],
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--verify",
+            "--quiet",
+            "HEAD^{commit}",
+        ],
     ) && let Some(root) = output.lines().next()
     {
-        return Ok((PathBuf::from(root), revision.to_string()));
+        return Ok((PathBuf::from(root), "HEAD".to_string()));
     }
     let root = toplevel(dir)?;
-    let base = match base {
-        Some(base) => bail!("unknown base revision {base}"),
-        None => empty_tree(&root)?,
-    };
+    let base = empty_tree(&root)?;
     Ok((root, base))
 }
 
@@ -431,20 +432,19 @@ pub struct ChangePreview {
 }
 
 #[cfg(test)]
-pub fn load(dir: &Path, base: Option<&str>) -> Result<Vec<FileDiff>> {
-    let preview = preview(dir, base)?;
+pub fn load(dir: &Path) -> Result<Vec<FileDiff>> {
+    let preview = preview(dir)?;
     match preview.untracked_error {
         Some(error) => Err(error),
         None => Ok(preview.files),
     }
 }
 
-/// Changes in `dir`'s working tree against `base` (a commit-ish; HEAD when
-/// None), including staged, unstaged and untracked files (untracked shown as
-/// Untracked with full content, skipping the content of files over 1 MB or
-/// binary).
-pub fn preview(dir: &Path, base: Option<&str>) -> Result<ChangePreview> {
-    let (root, base) = resolve_root_and_base(dir, base)?;
+/// Changes in `dir`'s working tree against HEAD, including staged, unstaged
+/// and untracked files (untracked shown as Untracked with full content,
+/// skipping the content of files over 1 MB or binary).
+pub fn preview(dir: &Path) -> Result<ChangePreview> {
+    let (root, base) = resolve_root_and_base(dir)?;
     // Both commands only read the checkout, so they run side by side.
     let (unified, untracked) = std::thread::scope(|scope| {
         let untracked =
@@ -678,22 +678,22 @@ fn is_binary(content: &[u8]) -> bool {
     content[..content.len().min(BINARY_SNIFF_BYTES)].contains(&0)
 }
 
-/// Throw away the working-tree changes to one file, restoring it to `base`
-/// (HEAD when None); untracked/added files are deleted.
-pub fn revert(dir: &Path, file: &FileDiff, base: Option<&str>) -> Result<()> {
+/// Throw away the working-tree changes to one file, restoring it to HEAD;
+/// untracked/added files are deleted.
+pub fn revert(dir: &Path, file: &FileDiff) -> Result<()> {
     let root = toplevel(dir)?;
     match file.status {
         FileStatus::Untracked => remove_from_disk(&root, &file.path),
         FileStatus::Added => remove_added(&root, &file.path),
         FileStatus::Renamed => {
-            let base = resolve_base(&root, base)?;
+            let base = resolve_base(&root, None)?;
             if let Some(old_path) = &file.old_path {
                 restore(&root, &base, old_path)?;
             }
             remove_added(&root, &file.path)
         }
         FileStatus::Modified | FileStatus::Deleted => {
-            let base = resolve_base(&root, base)?;
+            let base = resolve_base(&root, None)?;
             restore(&root, &base, &file.path)
         }
     }
@@ -920,7 +920,7 @@ index 3b18e51..a5c1966 100644
             .unwrap();
         assert_eq!(first.files[0].path, "base");
         assert_eq!(first.files.len(), 1);
-        assert_eq!(preview(root, None).unwrap().files[0].path, "unstaged");
+        assert_eq!(preview(root).unwrap().files[0].path, "unstaged");
     }
 
     #[test]
@@ -1125,7 +1125,7 @@ new file mode 100644
         fs::write(dir.path().join("fresh.txt"), "a\nb\n").unwrap();
         fs::write(dir.path().join("blob.bin"), [0u8, 1, 2, 3]).unwrap();
 
-        let files = load(dir.path(), None).unwrap();
+        let files = load(dir.path()).unwrap();
         let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, ["blob.bin", "fresh.txt", "tracked.txt"]);
 
@@ -1149,7 +1149,7 @@ new file mode 100644
         run(dir.path(), &["add", "staged.txt"]);
         fs::write(dir.path().join("loose.txt"), "y\n").unwrap();
 
-        let files = load(dir.path(), None).unwrap();
+        let files = load(dir.path()).unwrap();
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].path, "loose.txt");
         assert_eq!(files[0].status, FileStatus::Untracked);
@@ -1159,30 +1159,21 @@ new file mode 100644
     }
 
     #[test]
-    fn resolves_explicit_and_unknown_bases() {
-        let dir = repo_with_commit();
-        fs::write(dir.path().join("tracked.txt"), "one\n").unwrap();
-        assert_eq!(load(dir.path(), Some("HEAD")).unwrap().len(), 1);
-        let error = load(dir.path(), Some("no-such-branch")).unwrap_err();
-        assert!(format!("{error:#}").contains("unknown base revision no-such-branch"));
-    }
-
-    #[test]
     fn reverts_modified_file() {
         let dir = repo_with_commit();
         fs::write(dir.path().join("tracked.txt"), "changed\n").unwrap();
         run(dir.path(), &["add", "tracked.txt"]);
         fs::write(dir.path().join("tracked.txt"), "changed again\n").unwrap();
 
-        let files = load(dir.path(), None).unwrap();
+        let files = load(dir.path()).unwrap();
         assert_eq!(files.len(), 1);
-        revert(dir.path(), &files[0], None).unwrap();
+        revert(dir.path(), &files[0]).unwrap();
 
         assert_eq!(
             fs::read_to_string(dir.path().join("tracked.txt")).unwrap(),
             "one\ntwo\nthree\n"
         );
-        assert!(load(dir.path(), None).unwrap().is_empty());
+        assert!(load(dir.path()).unwrap().is_empty());
     }
 
     #[test]
@@ -1190,12 +1181,12 @@ new file mode 100644
         let dir = repo_with_commit();
         fs::write(dir.path().join("fresh.txt"), "a\n").unwrap();
 
-        let files = load(dir.path(), None).unwrap();
+        let files = load(dir.path()).unwrap();
         assert_eq!(files.len(), 1);
-        revert(dir.path(), &files[0], None).unwrap();
+        revert(dir.path(), &files[0]).unwrap();
 
         assert!(!dir.path().join("fresh.txt").exists());
-        assert!(load(dir.path(), None).unwrap().is_empty());
+        assert!(load(dir.path()).unwrap().is_empty());
     }
 
     #[test]
@@ -1254,7 +1245,7 @@ new file mode 100644
         let states = stage_states(dir.path()).unwrap();
         assert!(states.values().all(|state| *state == StageState::Unstaged));
         // Unstaging never touches the working tree.
-        assert_eq!(load(dir.path(), None).unwrap().len(), 2);
+        assert_eq!(load(dir.path()).unwrap().len(), 2);
     }
 
     #[test]
@@ -1300,7 +1291,7 @@ new file mode 100644
 
         commit(dir.path(), "  update tracked\n").unwrap();
 
-        let files = load(dir.path(), None).unwrap();
+        let files = load(dir.path()).unwrap();
         let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, ["fresh.txt"]);
         let log = git(dir.path(), &["log", "-1", "--format=%s"]).unwrap();
@@ -1321,11 +1312,11 @@ new file mode 100644
         fs::write(dir.path().join("added.txt"), "a\n").unwrap();
         run(dir.path(), &["add", "added.txt"]);
 
-        let files = load(dir.path(), None).unwrap();
+        let files = load(dir.path()).unwrap();
         assert_eq!(files[0].status, FileStatus::Added);
-        revert(dir.path(), &files[0], None).unwrap();
+        revert(dir.path(), &files[0]).unwrap();
 
         assert!(!dir.path().join("added.txt").exists());
-        assert!(load(dir.path(), None).unwrap().is_empty());
+        assert!(load(dir.path()).unwrap().is_empty());
     }
 }

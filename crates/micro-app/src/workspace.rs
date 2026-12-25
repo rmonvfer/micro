@@ -810,12 +810,12 @@ impl Workspace {
             let latest = thread.read(cx).turn_history.latest_checkpoint.clone();
             match &self.diff {
                 Some(diff) => diff.update(cx, |diff, cx| {
-                    diff.set_target(cwd.clone(), None, cx);
+                    diff.set_target(cwd.clone(), cx);
                     diff.set_latest_checkpoint(latest, cx);
                 }),
                 None => {
                     let diff = cx.new(|cx| {
-                        let mut diff = DiffView::new(cwd.clone(), None, cx);
+                        let mut diff = DiffView::new(cwd.clone(), cx);
                         diff.set_latest_checkpoint(latest, cx);
                         diff
                     });
