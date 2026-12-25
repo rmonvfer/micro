@@ -1,4 +1,9 @@
 use super::*;
+use crate::components::TruncateText;
+use crate::theme::{DynamicSpacing, Elevation, IconSize, LabelSize};
+use gpui::{Animation, AnimationExt};
+
+const RESIZE_HANDLE_WIDTH: Pixels = px(6.);
 
 impl Workspace {
     fn sidebar_layout(&self, viewport: Pixels) -> Option<Pixels> {
@@ -103,29 +108,23 @@ impl Workspace {
         let terminal = terminal.into_view();
         let header = div()
             .id("terminal-header")
+            .debug_selector(|| "terminal-header".into())
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
-            .h(TERMINAL_HEADER_HEIGHT)
-            .pl(px(10.))
-            .pr(px(4.))
-            .bg(theme.title_bar)
+            .gap(DynamicSpacing::Base06.rems(cx))
+            .h(theme::PANEL_HEADER_HEIGHT.rems(cx))
+            .pl(DynamicSpacing::Base08.rems(cx))
+            .pr(DynamicSpacing::Base04.rems(cx))
+            .bg(theme.panel_background)
             .border_b_1()
-            .border_color(theme.hairline())
-            .when(!maximized, |header| {
-                header.cursor(CursorStyle::ResizeUpDown).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.start_resize(Resizing::Terminal, cx)),
-                )
-            })
-            .child(icon("terminal", theme::ICON_XSMALL, theme.text_muted))
+            .border_color(theme.border)
+            .child(icon("terminal", IconSize::XSmall.rems(), theme.text_muted))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(theme::TEXT_SMALL)
+                    .truncate_text()
+                    .text_size(LabelSize::Small.rems())
                     .text_color(theme.text_muted)
                     .child(cwd),
             )
@@ -163,14 +162,14 @@ impl Workspace {
             .relative()
             .flex()
             .flex_col()
-            .bg(theme.terminal_background())
+            .bg(theme.panel_background)
             .child(header)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .px(px(8.))
-                    .pt(px(4.))
+                    .px(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                    .pt(theme.spacing(crate::theme::DynamicSpacing::Base04))
                     .child(terminal),
             );
         if maximized {
@@ -180,58 +179,50 @@ impl Workspace {
                 .flex_none()
                 .h(self.terminal_height)
                 .border_t_1()
-                .border_color(theme.hairline())
-                .child(self.render_resize_handle(Resizing::Terminal, theme, cx))
+                .border_color(theme.border)
                 .into_any_element()
         }
     }
 
-    pub(crate) fn render_resize_handle(
+    fn render_resize_handle(
         &self,
         edge: Resizing,
-        theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let vertical = edge != Resizing::Terminal;
-        let active = self.resizing == Some(edge);
-        let color = theme.text_accent.opacity(0.6);
-        let group = "panel-resize";
+    ) -> gpui::Stateful<gpui::Div> {
+        let id = match edge {
+            Resizing::Diff => "resize-diff",
+            Resizing::TerminalSide => "resize-terminal-side",
+            Resizing::Terminal => "resize-terminal",
+            Resizing::Sidebar { .. } => unreachable!("sidebar rail belongs to the window"),
+        };
         div()
-            .id(match edge {
-                Resizing::Diff => "resize-diff",
-                Resizing::TerminalSide => "resize-terminal-side",
-                Resizing::Terminal => "resize-terminal",
-                Resizing::Sidebar { .. } => unreachable!("sidebar rail belongs to the window"),
-            })
-            .group(group)
+            .id(id)
+            .debug_selector(move || id.into())
+            .occlude()
             .absolute()
-            .when(vertical, |h| {
-                h.top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w(px(4.))
-                    .cursor(CursorStyle::ResizeLeftRight)
-            })
-            .when(!vertical, |h| {
-                h.left_0()
-                    .right_0()
-                    .top_0()
-                    .h(px(4.))
-                    .cursor(CursorStyle::ResizeUpDown)
-            })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.start_resize(edge, cx);
+                    if event.click_count == 2 {
+                        match edge {
+                            Resizing::Diff => {
+                                this.diff_width = DIFF_DEFAULT_WIDTH;
+                                this.terminal_width = DIFF_DEFAULT_WIDTH;
+                            }
+                            Resizing::TerminalSide => {
+                                this.terminal_width = TERMINAL_DEFAULT_WIDTH;
+                                this.diff_width = TERMINAL_DEFAULT_WIDTH;
+                            }
+                            Resizing::Terminal => this.terminal_height = TERMINAL_DEFAULT_HEIGHT,
+                            Resizing::Sidebar { .. } => unreachable!(),
+                        }
+                        this.resizing = None;
+                        this.state_changed(cx);
+                    } else {
+                        this.start_resize(edge, cx);
+                    }
                 }),
-            )
-            .child(
-                div()
-                    .when(vertical, |line| line.w(px(1.)).h_full())
-                    .when(!vertical, |line| line.h(px(1.)).w_full())
-                    .when(active, |line| line.bg(color))
-                    .group_hover(group, move |line| line.bg(color)),
             )
     }
 
@@ -242,18 +233,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let visible = width.is_some();
-        let resizing = matches!(self.resizing, Some(Resizing::Sidebar { .. }));
-        let line = theme.hairline();
-        let hover = theme.control_border();
+        let line = theme.border;
         div()
             .id("resize-sidebar")
+            .debug_selector(|| "resize-sidebar".into())
             .group("sidebar-rail")
             .absolute()
             .occlude()
-            .w(px(16.))
+            .w(RESIZE_HANDLE_WIDTH)
             .cursor(CursorStyle::ResizeLeftRight)
             .when_some(width, |rail, width| {
-                rail.top_0().bottom_0().left(width - px(8.))
+                rail.top_0()
+                    .bottom_0()
+                    .left(width - RESIZE_HANDLE_WIDTH / 2.)
             })
             .when(!visible, |rail| {
                 rail.left(px(8.))
@@ -281,26 +273,17 @@ impl Workspace {
                     }
                 }),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .when(visible, |line_view| {
-                        line_view.left(px(7.)).w(px(1.)).bg(line)
-                    })
-                    .when(!visible, |line_view| {
-                        line_view.left_0().w(px(8.)).rounded(theme::RADIUS_SM)
-                    })
-                    .when(resizing, |line_view| {
-                        line_view
-                            .bg(hover)
-                            .when(visible, |line_view| line_view.w(px(2.)))
-                    })
-                    .group_hover("sidebar-rail", move |line_view| {
-                        line_view.bg(hover).w(if visible { px(2.) } else { px(8.) })
-                    }),
-            )
+            .when(visible, |rail| {
+                rail.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(RESIZE_HANDLE_WIDTH / 2. - px(1.))
+                        .w(px(1.))
+                        .bg(line),
+                )
+            })
     }
 }
 
@@ -316,7 +299,12 @@ impl Render for Workspace {
             SettingsStore::get(cx).panel_animation_duration_ms
         };
         let viewport = window.viewport_size();
-        let sidebar_target = self.sidebar_layout(viewport.width);
+        let title_bar_height = theme::title_bar_height(window);
+        let sidebar_target = if self.focus_mode {
+            None
+        } else {
+            self.sidebar_layout(viewport.width)
+        };
         let sidebar_progress =
             self.sidebar_motion
                 .frame(sidebar_target.is_some(), duration, window, cx);
@@ -346,30 +334,78 @@ impl Render for Workspace {
             .and_then(|id| self.views.get(&id))
             .map(|(view, _)| view.clone());
         let content: AnyElement = match view.clone() {
-            Some(view) => view.into_any_element(),
+            Some(view) => {
+                let ms = SettingsStore::get(cx).panel_animation_duration_ms.min(100);
+                if ms == 0 || cx.reduce_motion() {
+                    view.into_any_element()
+                } else {
+                    let id = ("thread-content", view.entity_id().as_u64());
+                    div()
+                        .size_full()
+                        .child(view)
+                        .with_animation(
+                            id,
+                            Animation::new(Duration::from_millis(ms.into())),
+                            |content, t| content.opacity(1. - 0.16 * (1. - t).powi(3)),
+                        )
+                        .into_any_element()
+                }
+            }
             None => div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(8.))
+                .gap(theme.spacing(crate::theme::DynamicSpacing::Base08))
                 .child(
                     div()
-                        .text_size(px(20.))
+                        .text_size(crate::theme::LabelSize::Large.rems())
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child("Pick a thread to continue"),
                 )
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(crate::theme::LabelSize::Default.rems())
                         .text_color(theme.text_muted)
-                        .child("Select an existing thread or create a new one."),
+                        .child("Resume a conversation or start in a project folder."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap(theme.spacing(DynamicSpacing::Base08))
+                        .child(
+                            crate::components::button(
+                                "empty-add",
+                                Some("plus"),
+                                "Add project",
+                                &theme,
+                            )
+                            .on_click(cx.listener(
+                                |w, _, window, cx| w.add_project(&AddProject, window, cx),
+                            )),
+                        )
+                        .child(
+                            crate::components::button(
+                                "empty-recent",
+                                None,
+                                "Browse sessions",
+                                &theme,
+                            )
+                            .on_click(cx.listener(
+                                |w, _, window, cx| {
+                                    w.open_session_picker(&OpenEarlierSession, window, cx)
+                                },
+                            )),
+                        ),
                 )
                 .into_any_element(),
         };
         let settings_open = self.settings_open();
-        let reduced_motion = cx.reduce_motion();
+        let reduced_motion =
+            cx.reduce_motion() || SettingsStore::get(cx).panel_animation_duration_ms == 0;
         let dialog_progress = self.route_dialog_motion.frame(
             settings_open,
             if reduced_motion { 0 } else { 150 },
@@ -391,8 +427,10 @@ impl Render for Workspace {
             .map(|(page, _)| page.clone())
             .or_else(|| self.closing_settings_page.clone());
         let terminal = active_id.and_then(|id| self.terminal_surface(id, TerminalDock::Bottom));
-        let maximized = self.terminal_open && self.terminal_maximized && terminal.is_some();
-        let bottom_open = self.terminal_open && !maximized && terminal.is_some();
+        let maximized =
+            !self.focus_mode && self.terminal_open && self.terminal_maximized && terminal.is_some();
+        let bottom_open =
+            !self.focus_mode && self.terminal_open && !maximized && terminal.is_some();
         let bottom_progress = self.terminal_motion.frame(
             bottom_open,
             if maximized { 0 } else { duration },
@@ -420,7 +458,7 @@ impl Render for Workspace {
         } else {
             None
         };
-        let panel_open = !maximized && self.panel_visible(cx);
+        let panel_open = !self.focus_mode && !maximized && self.panel_visible(cx);
         if panel_open {
             self.closing_surface_display = self.panel_display;
         }
@@ -443,7 +481,10 @@ impl Render for Workspace {
             cx,
         );
         let panel_limit = if compact_panel {
-            RightPanelSheet::width(viewport.width)
+            RightPanelSheet::width(viewport.width).min(
+                (viewport.width - workspace_header::sidebar_collapsed_chrome_width(cx) - px(64.))
+                    .max(px(0.)),
+            )
         } else if self.surface_tools.maximized && (panel_open || panel_progress > 0.) {
             available_width
         } else {
@@ -470,7 +511,35 @@ impl Render for Workspace {
         };
         let reserve_native_controls = panel_maximized && sidebar_width.is_none();
         self.sync_device_setup(panel_open, window, cx);
-        self.sync_native_surface_visibility(panel_open, cx);
+        let split_conversations = !self.focus_mode && self.conversation_layout(cx).is_some();
+        let main_gallery_open = !maximized
+            && !panel_maximized
+            && view
+                .as_ref()
+                .is_some_and(|view| view.read(cx).image_gallery_open())
+            || (!maximized
+                && !panel_maximized
+                && split_conversations
+                && self.threads.values().any(|thread| {
+                    self.conversation_shown(thread, cx)
+                        && self
+                            .views
+                            .get(&thread.entity_id())
+                            .is_some_and(|(view, _)| view.read(cx).image_gallery_open())
+                }));
+        let side_gallery_open = panel_open
+            && self.panel_display == PanelDisplay::Tabs
+            && matches!(self.surface_tab, SurfaceTab::SideChat(id)
+                if self.side_chat_visible(id, cx)
+                    && self.threads.get(&id)
+                        .and_then(|thread| self.views.get(&thread.entity_id()))
+                        .is_some_and(|(view, _)| view.read(cx).image_gallery_open()));
+        let gallery_open = main_gallery_open || side_gallery_open;
+        let modal_open = painted_settings.is_some()
+            || self.device_setup.is_some()
+            || self.session_picker.is_some()
+            || gallery_open;
+        self.sync_native_surface_visibility(panel_open && !modal_open, cx);
         let side_panel = if !panel_open && panel_progress == 0. {
             self.surface_tools.clear_motion_content();
             None
@@ -479,6 +548,7 @@ impl Render for Workspace {
                 panel_limit,
                 compact_panel,
                 reserve_native_controls,
+                title_bar_height,
                 &theme,
                 cx,
             ))
@@ -526,7 +596,7 @@ impl Render for Workspace {
         } else {
             available_width
         };
-        let viewport_height = window.viewport_size().height - theme::TITLEBAR_HEIGHT;
+        let viewport_height = viewport.height - title_bar_height;
         let chat_height = viewport_height
             - if bottom_terminal.is_some() {
                 self.terminal_height * bottom_progress
@@ -554,15 +624,25 @@ impl Render for Workspace {
             self.settling_canvas_width = None;
             chat_width
         };
+        let sheet_open = panel_open && compact_panel;
+        let header_width = if sheet_open {
+            viewport.width - painted_width
+        } else {
+            viewport.width
+        };
         let details_card_width =
             thread_details_layout::card_width(SettingsStore::get(cx).ui_font_size);
-        self.details_presentation =
-            DetailsPresentation::for_canvas(details_width, chat_height, details_card_width);
+        self.details_presentation = if split_conversations {
+            DetailsPresentation::Popover
+        } else {
+            DetailsPresentation::for_canvas(details_width, chat_height, details_card_width)
+        };
         let details_inline = self.details_presentation == DetailsPresentation::Inline;
         if details_inline || panel_maximized || maximized || settings_open {
             self.details_popover_open = false;
         }
-        let details_open = !settings_open
+        let details_open = !self.focus_mode
+            && !settings_open
             && !maximized
             && !panel_maximized
             && self.active.as_ref().is_some_and(|thread| {
@@ -588,8 +668,8 @@ impl Render for Workspace {
             let card = self.details_card(
                 chat_height,
                 details_card_width,
-                chat_width,
-                if docked_panel.is_some() {
+                if sheet_open { header_width } else { chat_width },
+                if docked_panel.is_some() || sheet_open {
                     painted_width
                 } else {
                     px(0.)
@@ -609,8 +689,15 @@ impl Render for Workspace {
             (None, None)
         };
 
-        if chat_width > px(0.)
-            && let Some(view) = view
+        let content = if split_conversations && chat_width > px(0.) {
+            self.render_conversation_panels(chat_width, &theme, window, cx)
+                .unwrap_or(content)
+        } else {
+            content
+        };
+        if !split_conversations
+            && chat_width > px(0.)
+            && let Some(view) = view.as_ref()
         {
             let mut lane = ChatLane::for_width(chat_width);
             if inline_details.is_some() {
@@ -621,15 +708,29 @@ impl Render for Workspace {
             view.update(cx, |view, cx| view.set_chat_lane(lane, false, cx));
         }
 
+        let backdrop = view
+            .filter(|_| chat_width > px(0.) && !split_conversations)
+            .and_then(|view| view.read(cx).titlebar_layer(&theme));
         let header = WorkspacePageHeader {
+            backdrop,
             workspace: self,
-            sidebar_width,
-            viewport_width: viewport.width,
-            inline_panel: panel_open && !compact_panel,
+            sidebar_width: sidebar_width
+                .filter(|width| !sheet_open || header_width - *width >= px(180.)),
+            viewport_width: header_width,
+            inline_panel: panel_open,
             details_open,
             chat_visible: !panel_maximized,
         }
         .render(&theme, window, cx);
+        let header = if sheet_open {
+            div()
+                .w(header_width)
+                .flex_none()
+                .child(header)
+                .into_any_element()
+        } else {
+            header
+        };
         let (column_header, native_chrome) = if reserve_native_controls {
             // A maximized panel reaches the left edge when the sidebar is collapsed.
             (
@@ -639,7 +740,7 @@ impl Render for Workspace {
                         .absolute()
                         .top_0()
                         .left_0()
-                        .w(theme::TRAFFIC_LIGHT_PADDING + px(44.))
+                        .w(workspace_header::sidebar_collapsed_chrome_width(cx))
                         .child(header),
                 ),
             )
@@ -655,11 +756,11 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.surface)
+            .bg(theme.editor_background)
             .text_color(theme.text)
             .font_family(theme::UI_FONT_FAMILY)
             .on_action(cx.listener(Self::quit))
-            .when(!settings_open, |workspace| {
+            .when(!modal_open, |workspace| {
                 workspace
                     .on_action(
                         cx.listener(|this, _: &surface_panel::ReopenSurface, window, cx| {
@@ -674,6 +775,10 @@ impl Render for Workspace {
                     .on_action(cx.listener(Self::new_worktree_thread))
                     .on_action(cx.listener(Self::add_project))
                     .on_action(cx.listener(Self::toggle_sidebar))
+                    .on_action(cx.listener(Self::toggle_focus_mode))
+                    .on_action(cx.listener(Self::toggle_conversation_split))
+                    .on_action(cx.listener(Self::open_palette))
+                    .on_action(cx.listener(Self::focus_sidebar_filter))
                     .on_action(cx.listener(Self::toggle_diff))
                     .on_action(cx.listener(|this, _: &ToggleRightPanel, window, cx| {
                         this.toggle_surface_panel(window, cx)
@@ -690,18 +795,21 @@ impl Render for Workspace {
                     .on_action(cx.listener(Self::previous_thread))
                     .on_action(cx.listener(Self::open_session_picker))
             })
-            .on_action(cx.listener(|this, _: &OpenProviders, window, cx| {
-                this.open_settings(&OpenSettings, window, cx);
-                if let Some((page, _)) = &this.settings_page {
-                    page.update(cx, |page, cx| page.open_providers(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                match this.settings_page.is_some() {
-                    true => this.close_settings(window, cx),
-                    false => this.open_settings(&OpenSettings, window, cx),
-                }
-            }))
+            .when(!gallery_open, |workspace| {
+                workspace
+                    .on_action(cx.listener(|this, _: &OpenProviders, window, cx| {
+                        this.open_settings(&OpenSettings, window, cx);
+                        if let Some((page, _)) = &this.settings_page {
+                            page.update(cx, |page, cx| page.open_providers(cx));
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                        match this.settings_page.is_some() {
+                            true => this.close_settings(window, cx),
+                            false => this.open_settings(&OpenSettings, window, cx),
+                        }
+                    }))
+            })
             .when_some(self.resizing, |root, edge| {
                 root.cursor(match edge {
                     Resizing::Terminal => CursorStyle::ResizeUpDown,
@@ -776,60 +884,73 @@ impl Render for Workspace {
                     )
                     .children(docked_panel),
             )
-            .child(self.render_sidebar_rail(sidebar_width, &theme, cx))
+            .when(!self.focus_mode, |root| {
+                root.child(self.render_sidebar_rail(sidebar_width, &theme, cx))
+            })
+            .when(panel_open && !compact_panel && !panel_maximized, |root| {
+                let edge = if self.closing_surface_display != PanelDisplay::Launcher
+                    && self.surface_tab == SurfaceTab::Terminal
+                {
+                    Resizing::TerminalSide
+                } else {
+                    Resizing::Diff
+                };
+                root.child(
+                    self.render_resize_handle(edge, cx)
+                        .top_0()
+                        .bottom_0()
+                        .right(painted_width - RESIZE_HANDLE_WIDTH / 2.)
+                        .w(RESIZE_HANDLE_WIDTH)
+                        .cursor(CursorStyle::ResizeLeftRight),
+                )
+            })
+            .when(bottom_open, |root| {
+                root.child(
+                    self.render_resize_handle(Resizing::Terminal, cx)
+                        .left(sidebar_width.unwrap_or_default())
+                        .right(if compact_panel { px(0.) } else { painted_width })
+                        .bottom(self.terminal_height * bottom_progress - RESIZE_HANDLE_WIDTH / 2.)
+                        .h(RESIZE_HANDLE_WIDTH)
+                        .cursor(CursorStyle::ResizeUpDown),
+                )
+            })
             .children(native_chrome)
-            .when(
-                self.active.is_some() && !(compact_panel && panel_open),
-                |root| {
-                    let placement = if panel_open {
-                        HeaderControlsPlacement::Dock {
-                            progress: panel_progress,
-                        }
-                    } else if !compact_panel && !self.surface_tools.maximized && panel_progress > 0.
-                    {
-                        HeaderControlsPlacement::ClosingDock {
-                            painted_width,
-                            remaining: self.surface_motion.remaining_close_fraction(panel_progress),
-                        }
-                    } else {
-                        HeaderControlsPlacement::Closed
-                    };
-                    root.child(self.render_header_controls(placement, details_open, &theme, cx))
-                },
-            )
             .when_some(sheet, |root, panel| {
                 root.child(
                     RightPanelSheet {
                         panel,
                         progress: panel_progress,
                     }
-                    .render(&theme, cx),
+                    .render(&theme, title_bar_height, cx),
                 )
             })
+            .when(self.active.is_some(), |root| {
+                let placement = if panel_open {
+                    HeaderControlsPlacement::Dock {
+                        progress: panel_progress,
+                    }
+                } else if !compact_panel && !self.surface_tools.maximized && panel_progress > 0. {
+                    HeaderControlsPlacement::ClosingDock {
+                        painted_width,
+                        remaining: self.surface_motion.remaining_close_fraction(panel_progress),
+                    }
+                } else {
+                    HeaderControlsPlacement::Closed
+                };
+                root.child(self.render_header_controls(placement, details_open, &theme, cx))
+            })
             .children(popover_details)
-            .when(
-                self.context_menu
-                    .as_ref()
-                    .is_some_and(|menu| matches!(menu.kind, MenuKind::ChildSession(..))),
-                |workspace| {
-                    workspace.capture_key_down(cx.listener(
-                        |workspace, event: &gpui::KeyDownEvent, window, cx| {
-                            if event.keystroke.key == "escape" && !event.is_held {
-                                if let Some(focus) = workspace
-                                    .context_menu
-                                    .as_ref()
-                                    .and_then(|menu| menu.return_focus.as_ref())
-                                {
-                                    window.focus(focus, cx);
-                                }
-                                workspace.close_context_menu(cx);
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            }
-                        },
-                    ))
-                },
-            )
+            .when(self.context_menu.is_some(), |workspace| {
+                workspace.capture_key_down(cx.listener(
+                    |workspace, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" && !event.is_held {
+                            workspace.dismiss_context_menu(window, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+            })
             .when(self.details_popover_open, |workspace| {
                 workspace.on_key_down(cx.listener(
                     |this, event: &gpui::KeyDownEvent, window, cx| {
@@ -843,7 +964,7 @@ impl Render for Workspace {
                 ))
             })
             .when(
-                compact_panel && panel_open && !self.details_popover_open && !settings_open,
+                compact_panel && panel_open && !self.details_popover_open && !modal_open,
                 |workspace| {
                     workspace.on_key_down(cx.listener(
                         |workspace, event: &gpui::KeyDownEvent, window, cx| {
@@ -855,127 +976,152 @@ impl Render for Workspace {
                     ))
                 },
             )
-            .when(settings_open, |workspace| {
-                workspace.child(
-                    div()
-                        .id("modal-titlebar")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(theme::TITLEBAR_HEIGHT)
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.close_settings(window, cx);
-                        })),
-                )
-            })
             .children(painted_settings.map(|page| {
                 let viewport = window.viewport_size();
-                let radius = theme::RADIUS_XL;
+                let radius = theme::sizes::RADIUS_LG.to_pixels(window.rem_size());
                 let inner_radius = radius - px(1.);
                 let inset = if viewport.width >= px(1024.) {
                     px(40.)
                 } else {
                     px(24.)
                 };
-                div()
-                    .id("settings-overlay")
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .top(theme::TITLEBAR_HEIGHT)
-                    .pb(inset)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .occlude()
-                    .bg(theme.surface.opacity(
-                        backdrop_progress
-                            * match theme.appearance {
-                                theme::Appearance::Light => 0.60,
-                                theme::Appearance::Dark => 0.64,
-                            },
-                    ))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.close_settings(window, cx)
-                    }))
-                    .child(
-                        div()
-                            .id("settings-dialog")
-                            .debug_selector(|| "settings-dialog".into())
-                            .opacity(dialog_progress)
-                            .flex()
-                            .flex_col()
-                            .overflow_hidden()
-                            .w((viewport.width - inset * 2.).min(
-                                if page.read(cx).provider_add_only {
-                                    px(768.)
-                                } else {
-                                    px(1280.)
+                let vertical_inset = inset.max(title_bar_height + px(4.));
+                deferred(
+                    div()
+                        .id("settings-overlay")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .occlude()
+                        .bg(theme.surface.opacity(
+                            backdrop_progress
+                                * match theme.appearance {
+                                    theme::Appearance::Light => 0.60,
+                                    theme::Appearance::Dark => 0.64,
                                 },
-                            ) * (0.985 + 0.015 * dialog_progress))
-                            .h((viewport.height - theme::TITLEBAR_HEIGHT - inset).min(
-                                if page.read(cx).provider_add_only {
-                                    px(520.)
-                                } else {
-                                    px(960.)
-                                },
-                            ) * (0.985 + 0.015 * dialog_progress))
-                            .rounded(radius)
-                            .border_1()
-                            .border_color(theme.hairline())
-                            .bg(theme.surface)
-                            .shadow(crate::components::elevated_shadow())
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_h_0()
-                                    // GPUI clips descendant overflow to rectangular bounds. The
-                                    // dialog paints each outer surface with its own corner radii.
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .top_0()
-                                            .bottom_0()
-                                            .left_0()
-                                            .w(crate::settings_page::navigation_width(
-                                                viewport.width,
-                                            ))
-                                            .rounded_tl(inner_radius)
-                                            .rounded_bl(inner_radius)
-                                            .when(
-                                                !page.read(cx).usage_only
-                                                    && !page.read(cx).provider_add_only,
-                                                |rail| rail.bg(theme.title_bar),
-                                            ),
-                                    )
-                                    .child(page.clone()),
-                            ),
-                    )
-                    .when(!settings_open, |overlay| {
-                        overlay.child(div().absolute().inset_0().occlude())
-                    })
+                        ))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.close_settings(window, cx)
+                        }))
+                        .child(
+                            div()
+                                .id("settings-dialog")
+                                .role(gpui::Role::Dialog)
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .debug_selector(|| "settings-dialog".into())
+                                .opacity(dialog_progress)
+                                .flex()
+                                .flex_col()
+                                .overflow_hidden()
+                                .w((viewport.width - inset * 2.).min(
+                                    if page.read(cx).provider_add_only {
+                                        px(768.)
+                                    } else {
+                                        px(1280.)
+                                    },
+                                ) * (0.985 + 0.015 * dialog_progress))
+                                .h((viewport.height - vertical_inset * 2.).min(
+                                    if page.read(cx).provider_add_only {
+                                        px(520.)
+                                    } else {
+                                        px(960.)
+                                    },
+                                ) * (0.985 + 0.015 * dialog_progress))
+                                .rounded(radius)
+                                .border_1()
+                                .border_color(theme.hairline())
+                                .bg(theme.surface)
+                                .shadow(Elevation::ModalSurface.shadow(&theme))
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_1()
+                                        .min_h_0()
+                                        // GPUI clips descendant overflow to rectangular bounds. The
+                                        // dialog paints each outer surface with its own corner radii.
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .bottom_0()
+                                                .left_0()
+                                                .w(page.read(cx).navigation_width(
+                                                    viewport.width,
+                                                    window.rem_size(),
+                                                ))
+                                                .rounded_tl(inner_radius)
+                                                .rounded_bl(inner_radius)
+                                                .when(
+                                                    !page.read(cx).usage_only
+                                                        && !page.read(cx).provider_add_only,
+                                                    |rail| rail.bg(theme.panel_background),
+                                                ),
+                                        )
+                                        .child(page.clone()),
+                                ),
+                        )
+                        .when(!settings_open, |overlay| {
+                            overlay.child(div().absolute().inset_0().occlude())
+                        }),
+                )
+                .with_priority(crate::components::MODAL_LAYER)
             }))
-            .children(self.device_setup.as_ref().map(|setup| setup.wizard.clone()))
+            .children(self.device_setup.as_ref().map(|setup| {
+                deferred(setup.wizard.clone()).with_priority(crate::components::MODAL_LAYER)
+            }))
             .children(crate::toast::viewport(window, &theme, cx))
-            .children(self.render_context_menu(window.viewport_size().height, &theme, cx))
+            .children(self.render_context_menu(viewport_height, &theme, cx))
             .children(self.session_picker.as_ref().map(|(picker, _)| {
                 deferred(
                     div()
+                        .id("session-picker-overlay")
+                        .bg(theme.text.opacity(0.06))
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .absolute()
-                        .top(px(72.))
-                        .left_0()
-                        .right_0()
+                        .inset_0()
+                        .pt(theme::sizes::PICKER_TOP_INSET)
+                        .occlude()
                         .flex()
+                        .items_start()
                         .justify_center()
-                        .child(picker.clone()),
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.session_picker = None;
+                            this.focus_active(window, cx);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .id("session-picker-dialog")
+                                .occlude()
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(crate::components::reveal(
+                                    "picker-appearance",
+                                    crate::picker::surface(&theme, window)
+                                        .max_h(
+                                            (viewport.height
+                                                - (theme::sizes::PICKER_TOP_INSET
+                                                    + theme.spacing(DynamicSpacing::Base08))
+                                                .to_pixels(window.rem_size()))
+                                            .max(px(0.))
+                                            .min(
+                                                theme::sizes::PICKER_MAX_HEIGHT
+                                                    .to_pixels(window.rem_size()),
+                                            ),
+                                        )
+                                        .child(picker.clone()),
+                                    cx,
+                                )),
+                        ),
                 )
-                .with_priority(3)
+                .with_priority(crate::components::MODAL_LAYER)
             }))
     }
 }

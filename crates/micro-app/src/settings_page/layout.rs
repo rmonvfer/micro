@@ -1,13 +1,14 @@
 use super::*;
+use crate::components::UI_LABEL_LINE_HEIGHT;
 
 pub(super) fn group_caption(title: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
     div()
-        .px(px(16.))
-        .min_h(px(28.))
-        .mb(px(10.))
+        .px(theme.spacing(DynamicSpacing::Base16))
+        .min_h(ButtonSize::Medium.rems())
+        .mb(theme.spacing(DynamicSpacing::Base08))
         .flex()
         .items_center()
-        .text_size(px(16.))
+        .text_size(LabelSize::Large.rems())
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.text)
         .child(title.into())
@@ -17,17 +18,17 @@ pub(super) fn card(theme: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
-        .rounded(theme::RADIUS_LG)
+        .rounded(RADIUS_LG)
         .border_1()
-        .border_color(theme.hairline())
-        .bg(theme.card_surface())
+        .border_color(theme.border_variant)
+        .bg(theme.panel_background)
 }
 
 pub(super) struct SettingsGroup;
 
 impl SettingsGroup {
     pub(super) fn render(rows: Vec<AnyElement>, theme: &Theme) -> Div {
-        let separator = theme.hairline();
+        let separator = theme.border_variant;
         card(theme).children(rows.into_iter().enumerate().map(move |(index, row)| {
             div()
                 .when(index > 0, |wrapper| {
@@ -79,30 +80,29 @@ impl SettingsRow {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(32.))
-            .px(px(16.))
-            .py(px(12.))
+            .gap(theme.spacing(DynamicSpacing::Base16))
+            .px(theme.spacing(DynamicSpacing::Base16))
+            .py(theme.spacing(DynamicSpacing::Base12))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(theme.spacing(DynamicSpacing::Base04))
                     .child(
                         div()
-                            .min_h(px(20.))
-                            .text_size(px(14.))
-                            .line_height(px(20.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_size(LabelSize::Default.rems())
+                            .line_height(UI_LABEL_LINE_HEIGHT)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child(label.into()),
                     )
                     .when_some(description, |text, description| {
                         text.child(
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(18.))
+                                .text_size(LabelSize::Small.rems())
+                                .line_height(relative(1.375))
                                 .text_color(theme.text_muted)
                                 .child(description),
                         )

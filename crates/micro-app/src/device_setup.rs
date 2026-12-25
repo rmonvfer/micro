@@ -1,3 +1,4 @@
+use crate::theme::{DynamicSpacing, IconSize, LabelSize};
 use gpui::{
     div, prelude::*, px, AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle,
     Focusable, FontWeight, KeyDownEvent, Render, Subscription, Task, Window,
@@ -5,7 +6,7 @@ use gpui::{
 use micro_device::device::setup::LocalSupport;
 
 use crate::{
-    components::{button, elevated_shadow, icon, outline_button, primary_button, Switch},
+    components::{button, icon, outline_button, primary_button, Switch},
     settings::SettingsStore,
     theme::{self, ActiveThemeExt, Theme},
 };
@@ -145,16 +146,16 @@ impl DeviceSetup {
         let platform_row = |name, ready, message: String| {
             div()
                 .flex()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(theme::RADIUS_LG)
+                .gap(theme.spacing(DynamicSpacing::Base08))
+                .px(theme.spacing(DynamicSpacing::Base12))
+                .py(theme.spacing(DynamicSpacing::Base08))
+                .rounded(theme::sizes::RADIUS_LG)
                 .border_1()
                 .border_color(theme.hairline())
                 .bg(theme.card_surface())
                 .child(icon(
                     if ready { "check" } else { "circle-alert" },
-                    px(16.),
+                    IconSize::Medium.px(theme),
                     if ready {
                         theme.success()
                     } else {
@@ -170,7 +171,7 @@ impl DeviceSetup {
                         .child(name)
                         .child(
                             div()
-                                .text_size(theme::TEXT_SMALL)
+                                .text_size(LabelSize::Small.rems())
                                 .text_color(theme.text_muted)
                                 .child(message),
                         ),
@@ -179,7 +180,7 @@ impl DeviceSetup {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .child(platform_row(
                 "iOS",
                 support.ios && support.ios_count > 0,
@@ -200,74 +201,85 @@ impl DeviceSetup {
     }
 
     fn steps(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        div().flex().gap(px(12.)).children(
-            ["Device hub", "Simulators", "Agent access"]
-                .into_iter()
-                .enumerate()
-                .map(|(index, label)| {
-                    let previous = index < self.step;
-                    let current = index == self.step;
-                    let color = if current {
-                        theme.text_accent
-                    } else {
-                        theme.text_muted
-                    };
-                    div()
-                        .id(("device-setup-step", index))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .size(px(20.))
-                                .rounded(theme::RADIUS_SM)
-                                .border_1()
-                                .border_color(if current || previous {
-                                    theme.text_accent
-                                } else {
-                                    theme.hairline()
-                                })
-                                .bg(if previous {
-                                    theme.text_accent
-                                } else if current {
-                                    theme.surface.blend(theme.text_accent.opacity(0.10))
-                                } else {
-                                    theme.badge_fill()
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(color)
-                                .when(previous, |badge| {
-                                    badge.child(icon("check", px(14.), theme.surface))
-                                })
-                                .when(!previous, |badge| badge.child((index + 1).to_string())),
-                        )
-                        .child(
-                            div()
-                                .text_color(if current {
-                                    theme.text
-                                } else {
-                                    theme.text_muted
-                                })
-                                .child(label),
-                        )
-                        .when(previous && !self.checking, |step| {
-                            step.cursor_pointer()
-                                .on_click(cx.listener(move |setup, _, _, cx| {
-                                    setup.step = index;
-                                    cx.notify();
-                                }))
-                        })
-                }),
-        )
+        div()
+            .flex()
+            .gap(theme.spacing(DynamicSpacing::Base12))
+            .children(
+                ["Device hub", "Simulators", "Agent access"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, label)| {
+                        let previous = index < self.step;
+                        let current = index == self.step;
+                        let color = if current {
+                            theme.text_accent
+                        } else {
+                            theme.text_muted
+                        };
+                        div()
+                            .id(("device-setup-step", index))
+                            .flex()
+                            .items_center()
+                            .gap(theme.spacing(DynamicSpacing::Base06))
+                            .child(
+                                div()
+                                    .size(theme.spacing(DynamicSpacing::Base20))
+                                    .rounded(theme::sizes::RADIUS_SM)
+                                    .border_1()
+                                    .border_color(if current || previous {
+                                        theme.text_accent
+                                    } else {
+                                        theme.hairline()
+                                    })
+                                    .bg(if previous {
+                                        theme.text_accent
+                                    } else if current {
+                                        theme.surface.blend(theme.text_accent.opacity(0.10))
+                                    } else {
+                                        theme.badge_fill()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(color)
+                                    .when(previous, |badge| {
+                                        badge.child(icon(
+                                            "check",
+                                            IconSize::Small.px(theme),
+                                            theme.surface,
+                                        ))
+                                    })
+                                    .when(!previous, |badge| badge.child((index + 1).to_string())),
+                            )
+                            .child(
+                                div()
+                                    .text_color(if current {
+                                        theme.text
+                                    } else {
+                                        theme.text_muted
+                                    })
+                                    .child(label),
+                            )
+                            .when(previous && !self.checking, |step| {
+                                step.cursor_pointer().on_click(cx.listener(
+                                    move |setup, _, _, cx| {
+                                        setup.step = index;
+                                        cx.notify();
+                                    },
+                                ))
+                            })
+                    }),
+            )
     }
 
     fn body(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = SettingsStore::get(cx);
         let enabled = settings.device_support;
         let agent = settings.device_agent_access;
-        let mut section = div().flex().flex_col().gap(px(12.));
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(theme.spacing(DynamicSpacing::Base12));
         if self.step != 1 {
             let hub = self.step == 0;
             let (id, title, description, checked) = if hub {
@@ -314,7 +326,7 @@ impl DeviceSetup {
                         .flex()
                         .items_start()
                         .justify_between()
-                        .gap(px(16.))
+                        .gap(theme.spacing(DynamicSpacing::Base16))
                         .child(
                             div()
                                 .flex_1()
@@ -325,7 +337,7 @@ impl DeviceSetup {
                 )
                 .children(note.map(|text| {
                     div()
-                        .text_size(theme::TEXT_SMALL)
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .child(text)
                 }));
@@ -348,7 +360,7 @@ impl DeviceSetup {
             section = section
                 .child(div().font_weight(FontWeight::MEDIUM).child("Check simulator support"))
                 .child(self.devices(theme))
-                .child(div().text_size(theme::TEXT_SMALL).text_color(theme.text_muted)
+                .child(div().text_size(LabelSize::Small.rems()).text_color(theme.text_muted)
                     .child("You can use either platform. Fixing a missing platform does not block the other one."))
                 .child(div().child(check));
         }
@@ -370,14 +382,14 @@ impl Render for DeviceSetup {
         let ready = SettingsStore::get(cx).device_support && !self.checking;
         let header = div()
             .flex_none()
-            .px(px(24.))
-            .py(px(20.))
+            .px(theme.spacing(DynamicSpacing::Base24))
+            .py(theme.spacing(DynamicSpacing::Base20))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .child(
                 div()
-                    .text_size(px(18.))
+                    .text_size(LabelSize::Large.rems())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Set up devices"),
             )
@@ -391,8 +403,8 @@ impl Render for DeviceSetup {
             .overflow_y_scroll()
             .border_y_1()
             .border_color(theme.hairline())
-            .px(px(24.))
-            .py(px(20.))
+            .px(theme.spacing(DynamicSpacing::Base24))
+            .py(theme.spacing(DynamicSpacing::Base20))
             .child(self.body(&theme, cx));
         let back = outline_button("device-setup-back", &theme)
             .child(if self.step == 0 { "Cancel" } else { "Back" })
@@ -410,14 +422,16 @@ impl Render for DeviceSetup {
             .flex_none()
             .flex()
             .justify_end()
-            .px(px(24.))
-            .py(px(16.))
-            .gap(px(8.))
+            .px(theme.spacing(DynamicSpacing::Base24))
+            .py(theme.spacing(DynamicSpacing::Base16))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .child(back)
             .child(next);
-        let height =
-            (window.viewport_size().height - theme::TITLEBAR_HEIGHT - px(24.)).max(px(100.));
-        let dialog = div()
+        let height = (window.viewport_size().height
+            - theme::title_bar_height_at_rem(theme.ui_rem_size)
+            - px(24.))
+        .max(px(100.));
+        let dialog = theme::elevated(theme::Elevation::ModalSurface, &theme)
             .id("device-setup-dialog")
             .debug_selector(|| "device-setup-dialog".into())
             .role(gpui::Role::Dialog)
@@ -438,26 +452,19 @@ impl Render for DeviceSetup {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(theme.surface)
-            .shadow(elevated_shadow())
-            .rounded(theme::RADIUS_XL)
-            .border_1()
-            .border_color(theme.hairline())
             .text_color(theme.text)
-            .text_size(px(14.))
+            .text_size(LabelSize::Default.rems())
             .child(header)
             .child(body)
             .child(footer);
         div()
             .id("device-setup-backdrop")
             .absolute()
-            .top(theme::TITLEBAR_HEIGHT)
-            .bottom_0()
-            .left_0()
-            .right_0()
+            .inset_0()
             .occlude()
             .bg(theme.surface.opacity(0.60))
-            .p(px(12.))
+            .p(theme.spacing(DynamicSpacing::Base12))
+            .pt(theme::title_bar_height_at_rem(theme.ui_rem_size) + DynamicSpacing::Base12.px(cx))
             .flex()
             .items_center()
             .justify_center()

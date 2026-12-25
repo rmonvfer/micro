@@ -8,8 +8,10 @@ use std::{
 };
 
 use gpui::{App, Context, EventEmitter, Task};
+use micro_session::SessionStore;
 use micro_types::{
-    clamp_thinking_level, AgentEvent, CompactionStatus, Message, StopReason, ThinkingLevel,
+    clamp_thinking_level, AgentEvent, CompactionStatus, ContentBlock, Message, StopReason,
+    ThinkingLevel,
 };
 
 use crate::{
@@ -18,7 +20,7 @@ use crate::{
         SessionHandle, SessionInfo, SteeringMessage,
     },
     store::{now_ms, ThreadState},
-    transcript::{Entry, NoticeKind, Transcript},
+    transcript::{Block, Entry, NoticeKind, ToolCall, ToolStatus, Transcript},
 };
 
 /// Title a thread carries until its first prompt names it.
@@ -104,6 +106,7 @@ pub struct Thread {
     session: Option<SessionHandle>,
     session_saved: bool,
     closing_session: Option<tokio::task::JoinHandle<()>>,
+    stream_refresh: Option<Task<()>>,
     _events: Option<Task<()>>,
 }
 
@@ -122,6 +125,22 @@ use follow_ups::FollowUps;
 impl EventEmitter<ThreadEvent> for Thread {}
 
 impl Thread {
+    pub(crate) fn full_prompt_title(&self) -> Option<&str> {
+        let title = &self.state.title;
+        if !title.ends_with('…') {
+            return None;
+        }
+        self.transcript
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::User { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .chain(self.dispatching.iter().map(|prompt| prompt.text.as_str()))
+            .find_map(|prompt| expand_prompt_title(title, prompt))
+    }
+
     pub fn new(project: PathBuf, state: ThreadState) -> Self {
         Self {
             state,
@@ -149,6 +168,7 @@ impl Thread {
             session: None,
             session_saved: false,
             closing_session: None,
+            stream_refresh: None,
             _events: None,
         }
     }
@@ -157,6 +177,9 @@ impl Thread {
     pub fn cwd(&self) -> PathBuf {
         if let Some(origin) = &self.state.side_chat {
             return origin.cwd.clone();
+        }
+        if let Some(checkout) = &self.state.fork_checkout {
+            return checkout.clone();
         }
         self.state
             .worktree
@@ -170,6 +193,49 @@ impl Thread {
         self.editing_history
             || self.status == ThreadStatus::Running
             || (self.status == ThreadStatus::Starting && self.prompt_waiting)
+    }
+
+    /// Only describe activity from the current prompt, even when a prior turn was interrupted.
+    pub(crate) fn activity(&self) -> (&'static str, Option<&ToolCall>) {
+        if self.needs_answer() {
+            return ("Waiting for your input", None);
+        }
+        if self.status == ThreadStatus::Starting {
+            return ("Starting session", None);
+        }
+        if self.transcript.retry.is_some() {
+            return ("Retrying provider", None);
+        }
+        for entry in self.transcript.entries.iter().rev() {
+            match entry {
+                Entry::User { .. } | Entry::Interrupted { .. } | Entry::Worked { .. } => break,
+                Entry::Tool(call) if call.status == ToolStatus::Running => {
+                    let mut active = call;
+                    while let Some(inner) = active
+                        .nested
+                        .iter()
+                        .rev()
+                        .find(|call| call.status == ToolStatus::Running)
+                    {
+                        active = inner;
+                    }
+                    return ("Running tools", Some(active));
+                }
+                Entry::CompactionActivity(activity)
+                    if activity.status == CompactionStatus::Running =>
+                {
+                    return ("Compacting context", None)
+                }
+                Entry::Assistant { streaming, .. } => match streaming.values().next_back() {
+                    Some(Block::Text(_)) => return ("Writing response", None),
+                    Some(Block::Thinking(_)) => return ("Thinking", None),
+                    Some(Block::Image(_)) => return ("Generating image", None),
+                    None => continue,
+                },
+                _ => {}
+            }
+        }
+        ("Waiting for model", None)
     }
 
     pub fn needs_answer(&self) -> bool {
@@ -417,7 +483,9 @@ impl Thread {
                     this.draft.metadata_request = None;
                     if this.state.model == request {
                         this.draft.default_thinking = Some(metadata.default_thinking);
-                        this.draft.model = metadata.model;
+                        if metadata.model.is_some() || this.selected_draft().is_none() {
+                            this.draft.model = metadata.model;
+                        }
                         cx.emit(ThreadEvent::Updated);
                         cx.notify();
                     }
@@ -504,13 +572,21 @@ impl Thread {
             .filter(|m| self.model_identity() == Some((&m.provider, &m.id)))
     }
 
-    pub fn model_label(&self) -> &str {
-        self.selected_info()
-            .map(|i| i.model_name.as_str())
-            .or_else(|| self.selected_draft().map(|m| m.name.as_str()))
-            .or(self.state.model_name.as_deref())
-            .or_else(|| self.model_identity().map(|(_, id)| id))
-            .unwrap_or("Model")
+    pub fn model_label(&self) -> String {
+        let Some((provider, id)) = self.model_identity() else {
+            return "Model".to_string();
+        };
+        [
+            self.selected_info().map(|info| info.model_name.as_str()),
+            self.selected_draft().map(|model| model.name.as_str()),
+            self.state.model_name.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|name| engine::friendly_model_name(name, id))
+        .map(str::to_owned)
+        .or_else(|| engine::known_model_name(provider, id))
+        .unwrap_or_else(|| id.to_owned())
     }
 
     pub fn thinking_levels(&self) -> Vec<ThinkingLevel> {
@@ -530,9 +606,11 @@ impl Thread {
         clamp_thinking_level(&self.thinking_levels(), desired)
     }
 
-    pub fn set_model(&mut self, provider: String, id: String, cx: &mut Context<Self>) {
+    pub fn set_model(&mut self, model: &engine::ModelChoice, cx: &mut Context<Self>) {
+        let (provider, id) = (model.provider.clone(), model.id.clone());
         self.state.model = Some((provider.clone(), id.clone()));
-        self.state.model_name = None;
+        self.state.model_name = engine::friendly_model_name(&model.name, &id).map(str::to_owned);
+        self.draft.model = Some(engine::DraftModel::from(model));
         self.refresh_model_metadata(cx);
         if self.session.is_some()
             && self.status == ThreadStatus::Idle
@@ -577,8 +655,15 @@ impl Thread {
 
     fn receive_model(&mut self, info: SessionInfo) {
         if self.pending_model.is_none() {
+            let previous_name = self
+                .model_identity()
+                .filter(|(provider, id)| *provider == info.provider && *id == info.model_id)
+                .map(|_| self.model_label())
+                .filter(|name| engine::friendly_model_name(name, &info.model_id).is_some());
             self.state.model = Some((info.provider.clone(), info.model_id.clone()));
-            self.state.model_name = Some(info.model_name.clone());
+            self.state.model_name = engine::friendly_model_name(&info.model_name, &info.model_id)
+                .map(str::to_owned)
+                .or(previous_name);
         }
         self.info = Some(info);
     }
@@ -670,9 +755,22 @@ impl Thread {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.stream_refresh = None;
         self.revision += 1;
         cx.emit(ThreadEvent::Updated);
         cx.notify();
+    }
+
+    fn refresh_stream(&mut self, cx: &mut Context<Self>) {
+        if self.stream_refresh.is_some() {
+            return;
+        }
+        self.stream_refresh = Some(cx.spawn(async move |thread, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let _ = thread.update(cx, |thread, cx| thread.changed(cx));
+        }));
     }
 
     fn record_outcome(&mut self, reason: StopReason, error: Option<&str>) {
@@ -769,6 +867,12 @@ impl Thread {
             EngineEvent::Agent(event) => {
                 self.status = ThreadStatus::Running;
                 self.turn_started.get_or_insert_with(Instant::now);
+                let streaming = matches!(
+                    &event,
+                    AgentEvent::MessageDelta { .. }
+                        | AgentEvent::ToolUpdate { .. }
+                        | AgentEvent::NestedToolUpdate { .. }
+                );
                 let ended = matches!(
                     &event,
                     AgentEvent::MessageEnd {
@@ -795,7 +899,11 @@ impl Thread {
                 if ended && self.turn_outcome == TurnOutcome::Failed {
                     self.index_failure_notice();
                 }
-                self.changed(cx);
+                if streaming {
+                    self.refresh_stream(cx);
+                } else {
+                    self.changed(cx);
+                }
             }
             EngineEvent::BrowserRequest(request) => cx.emit(ThreadEvent::BrowserRequest(
                 std::cell::RefCell::new(Some(request)),
@@ -972,12 +1080,63 @@ impl Thread {
 
 /// A short title from the first line of a prompt.
 fn title_from(prompt: &str) -> String {
-    let line = prompt.lines().next().unwrap_or_default().trim();
+    let line = prompt_title_line(prompt);
     let mut title: String = line.chars().take(TITLE_LENGTH).collect();
     if line.chars().count() > TITLE_LENGTH {
         title.push('…');
     }
     title
+}
+
+fn prompt_title_line(prompt: &str) -> &str {
+    prompt.trim().lines().next().unwrap_or_default().trim()
+}
+
+fn expand_prompt_title<'a>(title: &str, prompt: &'a str) -> Option<&'a str> {
+    let prefix = title.strip_suffix('…')?;
+    let line = prompt_title_line(prompt);
+    (prefix.chars().count() == TITLE_LENGTH
+        && line.starts_with(prefix)
+        && line.len() > prefix.len())
+    .then_some(line)
+}
+
+pub(crate) async fn saved_prompt_title(
+    store: &SessionStore,
+    session_id: &str,
+    title: &str,
+) -> Option<String> {
+    let prefix = title.strip_suffix('…')?;
+    let meta = store.meta(session_id).await.ok();
+    let matches_session_title = meta.as_ref().is_some_and(|meta| meta.title == title);
+    if matches_session_title && meta.is_some_and(|meta| meta.named) {
+        return None;
+    }
+
+    let tree = store.read_tree(session_id).await.ok()?;
+    tree.entries().iter().find_map(|entry| {
+        let Message::User { content, .. } = &entry.message else {
+            return None;
+        };
+        let exact = content.iter().find_map(|block| match block {
+            ContentBlock::Text { text } => expand_prompt_title(title, text).map(str::to_owned),
+            _ => None,
+        });
+        exact.or_else(|| {
+            if !matches_session_title {
+                return None;
+            }
+            let full = content
+                .iter()
+                .map(ContentBlock::as_text)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            (full.len() > prefix.len() && full.starts_with(prefix)).then_some(full)
+        })
+    })
 }
 
 #[cfg(test)]
@@ -1013,6 +1172,7 @@ mod tests {
                             model_id: "writer".into(),
                             model_name: "Writer".into(),
                             context_window: 128_000,
+                            auto_compact_at: None,
                             thinking: ThinkingLevel::Off,
                             thinking_levels: vec![ThinkingLevel::Off],
                             commands: Vec::new(),
@@ -1023,7 +1183,17 @@ mod tests {
                     cx,
                 );
                 assert_eq!(thread.status, ThreadStatus::Idle);
-                thread.set_model("test".into(), "editor".into(), cx);
+                thread.set_model(
+                    &engine::ModelChoice {
+                        provider: "test".into(),
+                        provider_name: "Test".into(),
+                        id: "editor".into(),
+                        name: "editor".into(),
+                        context_window: 128_000,
+                        levels: Vec::new(),
+                    },
+                    cx,
+                );
                 assert_eq!(thread.status, ThreadStatus::Dormant);
                 assert!(thread.session.is_none());
                 assert!(thread.state.session_id.is_none());
@@ -1158,7 +1328,8 @@ mod tests {
             let thread =
                 cx.new(|_| Thread::new(folder.path().to_owned(), ThreadState::new(UNTITLED, None)));
             thread.update(cx, |t, cx| {
-                t.set_model(model.provider.clone(), model.id.clone(), cx);
+                t.set_model(&engine::ModelChoice::from(model), cx);
+                assert_eq!(t.model_label(), model.display_name());
                 t.refresh_model_metadata(cx);
             });
             thread
@@ -1193,6 +1364,7 @@ mod tests {
             model_id: "older".into(),
             model_name: "Earlier model".into(),
             context_window: 128,
+            auto_compact_at: None,
             thinking: ThinkingLevel::Off,
             thinking_levels: vec![ThinkingLevel::Off],
             commands: vec![],
@@ -1204,9 +1376,64 @@ mod tests {
     }
 
     #[test]
+    fn a_raw_session_acknowledgement_preserves_the_picked_model_name() {
+        let mut thread = Thread::new(PathBuf::new(), ThreadState::new(UNTITLED, None));
+        thread.state.model = Some(("provider".into(), "custom-id".into()));
+        thread.state.model_name = Some("Provider: Custom Model".into());
+        let mut info = SessionInfo {
+            id: "session".into(),
+            provider: "provider".into(),
+            model_id: "custom-id".into(),
+            model_name: "custom-id".into(),
+            context_window: 128,
+            auto_compact_at: None,
+            thinking: ThinkingLevel::Off,
+            thinking_levels: vec![ThinkingLevel::Off],
+            commands: vec![],
+        };
+        thread.receive_model(info.clone());
+        assert_eq!(thread.model_label(), "Provider: Custom Model");
+        info.model_id = "other-id".into();
+        info.model_name = " ".into();
+        thread.receive_model(info);
+        assert_eq!(thread.model_label(), "other-id");
+    }
+
+    #[test]
     fn titles_come_from_the_first_line() {
         assert_eq!(title_from("Fix the build\nmore detail"), "Fix the build");
         let long = "x".repeat(80);
         assert_eq!(title_from(&long).chars().count(), TITLE_LENGTH + 1);
+        assert_eq!(
+            expand_prompt_title(&title_from(&long), &format!("\n{long}\nAnother line")),
+            Some(long.as_str()),
+        );
+        assert_eq!(expand_prompt_title("Custom title…", &long), None);
+    }
+
+    #[tokio::test]
+    async fn saved_prompt_titles_expand_for_both_app_and_session_titles() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(directory.path().join("sessions"));
+        let full = "Investigate the provider configuration and verify the resulting authentication flow in every workspace";
+        let mut session = store.create(directory.path(), "model").await.unwrap();
+        session.append(&Message::user(full)).await.unwrap();
+        session.save().await.unwrap();
+        let automatic = title_from(full);
+        let session_title = store.meta(session.id()).await.unwrap().title;
+        assert_ne!(session_title, automatic);
+        for title in [&automatic, &session_title] {
+            assert_eq!(
+                saved_prompt_title(&store, session.id(), title)
+                    .await
+                    .as_deref(),
+                Some(full),
+            );
+        }
+        session.rename(&automatic).await.unwrap();
+        assert_eq!(
+            saved_prompt_title(&store, session.id(), &automatic).await,
+            None
+        );
     }
 }

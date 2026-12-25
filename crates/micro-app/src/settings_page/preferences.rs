@@ -139,7 +139,7 @@ impl WorktreesSettings {
                         div()
                             .flex()
                             .flex_none()
-                            .gap(px(8.))
+                            .gap(theme.spacing(DynamicSpacing::Base08))
                             .child(
                                 button("reveal-worktree-folder", Some("folder"), "Reveal", theme)
                                     .on_click(move |_: &ClickEvent, _, cx| {
@@ -264,14 +264,16 @@ impl ChatSettingsPanel {
                 "Activity",
                 vec![
                     page.setting_row(
-                        "Tool calls in chat",
-                        "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Questions and errors always show.",
+                        "Transcript mode",
+                        "Verbose expands every step. Auto folds completed work. Zen keeps final answers. Grouped keeps tool summaries in the transcript.",
                         theme,
                     )
                     .child(page.select_preference(
                         "tool-call-visibility",
                         &[
-                            (crate::settings::ToolCallVisibility::ShowAll, "Show all"),
+                            (crate::settings::ToolCallVisibility::Verbose, "Verbose"),
+                            (crate::settings::ToolCallVisibility::Auto, "Auto"),
+                            (crate::settings::ToolCallVisibility::ShowAll, "Grouped"),
                             (crate::settings::ToolCallVisibility::HideSuccessful, "Hide successful"),
                             (crate::settings::ToolCallVisibility::HideAll, "Hide all"),
                             (crate::settings::ToolCallVisibility::Zen, "Zen"),

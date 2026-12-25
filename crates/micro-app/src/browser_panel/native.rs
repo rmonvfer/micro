@@ -220,7 +220,7 @@ impl NativeBrowser {
     }
 
     pub(super) fn hide(&self) {
-        self.view.setHidden(true);
+        crate::native_view::hide_native_view(&self.view);
     }
 
     pub(super) fn navigate(&self, url: &Url) -> bool {

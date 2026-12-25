@@ -291,10 +291,7 @@ fn side_chat_state(parent: &Thread) -> ThreadState {
             .as_ref()
             .map(|info| (info.provider.clone(), info.model_id.clone()))
     });
-    state.model_name = state
-        .model
-        .as_ref()
-        .map(|_| parent.model_label().to_owned());
+    state.model_name = state.model.as_ref().map(|_| parent.model_label());
     state.thinking = parent
         .state
         .thinking

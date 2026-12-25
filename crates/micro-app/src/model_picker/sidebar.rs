@@ -1,16 +1,16 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, ClickEvent, Context, DismissEvent, FocusHandle, Focusable,
+    div, prelude::*, AnyElement, ClickEvent, Context, DismissEvent, FocusHandle, Focusable,
     KeyDownEvent, MouseButton, ScrollHandle, Window,
 };
 
-use super::{ModelPickerDelegate, ModelTab, MENU_RADIUS};
+use super::{ModelPickerDelegate, ModelTab};
 use crate::{
-    components::{icon, tooltip, ProviderInstanceIcon},
+    components::{icon, tooltip, Divider, ProviderInstanceIcon},
     engine::ModelChoice,
     picker::Picker,
-    theme::{self, ActiveThemeExt},
+    theme::{sizes::RADIUS_SM, ActiveThemeExt, ButtonSize, DynamicSpacing, IconSize},
 };
 
 pub(super) struct ModelPickerSidebar {
@@ -161,9 +161,8 @@ impl ModelPickerSidebar {
                       cx: &mut Context<Picker<ModelPickerDelegate>>| {
             let cursor_focused = focused && self.cursor == index;
             let selected_row = active || cursor_focused;
-            let hover_fill = theme.control_hover();
-            let active_fill = theme.control_active();
-            let hairline = theme.hairline();
+            let hover_fill = theme.ghost_hover;
+            let active_fill = theme.ghost_element_active;
             div()
                 .id(if index > self.providers.len() {
                     gpui::ElementId::from("model-picker-settings")
@@ -178,13 +177,11 @@ impl ModelPickerSidebar {
                 .relative()
                 .flex()
                 .flex_none()
-                .size(px(36.))
-                .rounded(theme::RADIUS_MD)
+                .size(ButtonSize::Medium.rems())
+                .rounded(RADIUS_SM)
                 .border_1()
                 .border_color(if cursor_focused {
-                    theme.text_accent
-                } else if active {
-                    hairline
+                    theme.border_focused
                 } else {
                     gpui::transparent_black()
                 })
@@ -204,17 +201,6 @@ impl ModelPickerSidebar {
                     Self::activate(index, picker, window, cx);
                 }))
                 .child(mark)
-                .when(active, |row| {
-                    row.child(
-                        div()
-                            .absolute()
-                            .right_0()
-                            .w(px(2.))
-                            .h(px(16.))
-                            .rounded(theme::RADIUS_SM)
-                            .bg(theme.controls.primary),
-                    )
-                })
         };
         let providers = self
             .providers
@@ -227,7 +213,8 @@ impl ModelPickerSidebar {
                     index + 1,
                     active,
                     name.clone(),
-                    ProviderInstanceIcon::provider(id, name).render(px(20.), &theme),
+                    ProviderInstanceIcon::provider(id, name)
+                        .render(IconSize::Medium.px(&theme), &theme),
                     cx,
                 )
             })
@@ -236,14 +223,14 @@ impl ModelPickerSidebar {
             0,
             *selected == ModelTab::Favorites,
             "Favorites".into(),
-            icon("star-filled", px(20.), theme.controls.ink).into_any_element(),
+            icon("star-filled", IconSize::Medium.rems(), theme.text_muted).into_any_element(),
             cx,
         );
         let add_provider = button(
             self.providers.len() + 1,
             false,
             "Add provider".into(),
-            icon("plus", px(20.), theme.controls.ink).into_any_element(),
+            icon("plus", IconSize::Medium.rems(), theme.text_muted).into_any_element(),
             cx,
         );
         div()
@@ -256,13 +243,10 @@ impl ModelPickerSidebar {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(45.))
+            .w(ButtonSize::Medium.rems() + theme.spacing(DynamicSpacing::Base04) * 2.)
             .border_r_1()
-            .border_color(theme.hairline())
-            .rounded_l(px(MENU_RADIUS - 1.))
-            .bg(theme
-                .menu_surface()
-                .blend(theme.muted_surface().opacity(0.3)))
+            .border_color(theme.border_variant)
+            .bg(theme.panel_background)
             .child(
                 div()
                     .id("model-providers")
@@ -272,13 +256,18 @@ impl ModelPickerSidebar {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .p(px(4.))
-                    .gap(px(4.))
+                    .p(theme.spacing(DynamicSpacing::Base04))
+                    .gap(theme.spacing(DynamicSpacing::Base04))
                     .child(favorites)
-                    .child(div().h(px(1.)).bg(theme.hairline()).flex_none())
+                    .child(Divider::horizontal().muted(true).render(&theme))
                     .children(providers),
             )
-            .child(div().px(px(4.)).pb(px(4.)).child(add_provider))
+            .child(
+                div()
+                    .px(theme.spacing(DynamicSpacing::Base04))
+                    .pb(theme.spacing(DynamicSpacing::Base04))
+                    .child(add_provider),
+            )
             .into_any_element()
     }
 }

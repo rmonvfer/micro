@@ -305,8 +305,12 @@ impl ProviderSignIn {
             .flex()
             .flex_col()
             .items_start()
-            .gap(px(8.))
-            .child(div().text_size(px(13.)).child(label.to_owned()))
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .child(
+                div()
+                    .text_size(LabelSize::Default.rems())
+                    .child(label.to_owned()),
+            )
             .child(
                 field_frame(self.input.focus_handle(cx).is_focused(window), theme)
                     .debug_selector(|| "provider-login-input".into())
@@ -334,7 +338,7 @@ impl Render for ProviderSignIn {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(px(8.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .child(title.clone())
                     .children(methods.iter().map(|method| {
                         let id = method.id.clone();
@@ -358,7 +362,7 @@ impl Render for ProviderSignIn {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(px(8.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .child("Enter this code on the sign-in page.")
                     .child(super::super::oauth_flow::device_code_chip(
                         "copy-provider-code",
@@ -382,7 +386,7 @@ impl Render for ProviderSignIn {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(px(8.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .child(instructions.clone())
                     .children(note.clone())
                     .child(self.link_controls(url, &theme, cx))
@@ -401,8 +405,12 @@ impl Render for ProviderSignIn {
                     .debug_selector(|| "provider-sign-in-finished".into())
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .child(icon("circle-check", px(16.), theme.success()))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
+                    .child(icon(
+                        "circle-check",
+                        IconSize::Medium.rems(),
+                        theme.success(),
+                    ))
                     .child("Authenticated")
                     .into_any_element(),
             };
@@ -411,8 +419,8 @@ impl Render for ProviderSignIn {
             .flex_col()
             .items_start()
             .min_w_0()
-            .gap(px(8.))
-            .text_size(px(13.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .text_size(LabelSize::Default.rems())
             .child(content)
             .when_some(self.error.as_deref(), |panel, message| {
                 panel.child(inline_failure("provider-login-error", message, &theme))

@@ -1,12 +1,17 @@
+use crate::theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize};
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, relative, AnyElement, App, ClipboardItem, ElementId, SharedString,
+    div, prelude::*, px, relative, AnyElement, App, ClipboardItem, ElementId, Pixels, SharedString,
     StyledText, Task, Window,
 };
 
 use crate::{
-    components::{file_icon, has_language_icon, language_icon, toolbar_button, tooltip},
+    components::{
+        file_icon, has_language_icon, language_icon, toolbar_button, tooltip, TruncateText,
+        UI_LABEL_LINE_HEIGHT,
+    },
+    composer_glass::ComposerGlass,
     settings::SettingsStore,
     theme::{self, Theme},
 };
@@ -62,40 +67,44 @@ pub(super) struct MarkdownCodeBlock {
     pub title: Option<String>,
     pub code: SharedString,
     pub matches: super::TextMatches,
+    pub capture: Option<ComposerGlass>,
     pub font: SharedString,
+    pub text_size: Pixels,
     pub theme: Theme,
 }
 
 impl MarkdownCodeBlock {
     fn title(&self) -> AnyElement {
         let theme = &self.theme;
-        let label = div().text_ellipsis().whitespace_nowrap().overflow_hidden();
-        let container = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .min_w_0()
-            .font_family(self.font.clone())
-            .text_size(px(11.))
-            .line_height(px(16.))
-            .text_color(theme.code_foreground().opacity(0.72));
-        if let Some(title) = &self.title {
-            container
-                .child(file_icon(title, px(14.), theme))
-                .child(label.child(title.clone()))
-                .into_any_element()
+        let title = self.title.as_deref().unwrap_or(&self.language);
+        let glyph = if self.title.is_some() {
+            Some(file_icon(title, IconSize::Small.px(theme), theme))
         } else if has_language_icon(&self.language) {
-            container
-                .id("language")
-                .aria_label(format!("Language: {}", self.language))
-                .tooltip(tooltip(self.language.clone()))
-                .child(language_icon(&self.language, px(14.), theme))
-                .into_any_element()
+            Some(language_icon(
+                &self.language,
+                IconSize::Small.px(theme),
+                theme,
+            ))
         } else {
-            container
-                .child(label.child(self.language.clone()))
-                .into_any_element()
-        }
+            None
+        };
+        let index = self.index;
+        div()
+            .id("code-title")
+            .debug_selector(move || format!("markdown-code-title-{index}"))
+            .flex()
+            .flex_1()
+            .items_center()
+            .gap(theme.spacing(DynamicSpacing::Base06))
+            .min_w_0()
+            .font_family(theme::UI_FONT_FAMILY)
+            .text_size(LabelSize::Small.rems())
+            .line_height(UI_LABEL_LINE_HEIGHT)
+            .text_color(theme.text_muted)
+            .tooltip(tooltip(title.to_owned()))
+            .children(glyph.map(|glyph| div().flex_none().child(glyph)))
+            .child(div().min_w_0().truncate_text().child(title.to_owned()))
+            .into_any_element()
     }
 }
 
@@ -110,9 +119,9 @@ impl RenderOnce for MarkdownCodeBlock {
         let theme = &self.theme;
         let title = self.title();
         let size = if window.viewport_size().width < px(640.) {
-            px(28.)
+            ButtonSize::Medium.rems()
         } else {
-            px(24.)
+            ButtonSize::Default.rems()
         };
         let index = self.index;
 
@@ -123,23 +132,30 @@ impl RenderOnce for MarkdownCodeBlock {
         };
         let scroll = state.read(cx).scroll.clone();
         let wrap_state = state.clone();
-        let wrap = toolbar_button("wrap", "text-wrap", size, px(12.), Some(wrapped), theme)
-            .aria_label(wrap_label)
-            .debug_selector(move || format!("markdown-code-wrap-{index}"))
-            .tooltip(tooltip(wrap_label))
-            .on_click(move |_, _, cx| {
-                wrap_state.update(cx, |state, cx| {
-                    state.wrap_override = Some(!wrapped);
-                    cx.notify();
-                });
+        let wrap = toolbar_button(
+            "wrap",
+            "text-wrap",
+            size,
+            IconSize::XSmall.rems(),
+            Some(wrapped),
+            theme,
+        )
+        .aria_label(wrap_label)
+        .debug_selector(move || format!("markdown-code-wrap-{index}"))
+        .tooltip(tooltip(wrap_label))
+        .on_click(move |_, _, cx| {
+            wrap_state.update(cx, |state, cx| {
+                state.wrap_override = Some(!wrapped);
+                cx.notify();
             });
+        });
         let (glyph, copy_label) = if copied {
             ("check", "Copied")
         } else {
             ("copy", "Copy code")
         };
         let source = self.code.clone();
-        let copy = toolbar_button("copy", glyph, size, px(12.), None, theme)
+        let copy = toolbar_button("copy", glyph, size, IconSize::XSmall.rems(), None, theme)
             .aria_label(copy_label)
             .debug_selector(move || format!("markdown-code-copy-{index}"))
             .tooltip(tooltip(copy_label))
@@ -163,16 +179,19 @@ impl RenderOnce for MarkdownCodeBlock {
             .matches
             .reveal
             .map(|reveal| reveal.overlay(&text, (!wrapped).then(|| scroll.clone())));
+        let capture = self.capture.as_ref().map(|capture| capture.capture(&text));
         let code = div()
+            .debug_selector(move || format!("markdown-code-text-{index}"))
             .relative()
             .when(wrapped, |code| code.w_full().min_w_0().whitespace_normal())
             .when(!wrapped, |code| code.flex_none().whitespace_nowrap())
             .font_family(self.font)
-            .text_size(px(13.))
-            .line_height(relative(1.375))
+            .text_size(self.text_size)
+            .line_height(relative(1.45))
             .text_color(theme.code_foreground())
             .child(text)
-            .children(overlay);
+            .children(overlay)
+            .children(capture);
 
         div()
             .id(self.id)
@@ -182,7 +201,7 @@ impl RenderOnce for MarkdownCodeBlock {
             .w_full()
             .min_w_0()
             .flex_none()
-            .rounded(theme::RADIUS_LG)
+            .rounded(theme::sizes::RADIUS_LG)
             .border_1()
             .border_color(theme.hairline())
             .bg(theme.code_background())
@@ -192,10 +211,10 @@ impl RenderOnce for MarkdownCodeBlock {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
-                    .py(px(6.))
-                    .pr(px(6.))
-                    .pl(px(12.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
+                    .py(theme.spacing(DynamicSpacing::Base06))
+                    .pr(theme.spacing(DynamicSpacing::Base06))
+                    .pl(theme.spacing(DynamicSpacing::Base12))
                     .border_b_1()
                     .border_color(theme.hairline())
                     .child(title)
@@ -207,7 +226,7 @@ impl RenderOnce for MarkdownCodeBlock {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .gap(px(2.))
+                            .gap(theme.spacing(DynamicSpacing::Base02))
                             .child(wrap)
                             .child(copy),
                     ),
@@ -224,8 +243,8 @@ impl RenderOnce for MarkdownCodeBlock {
                             .restrict_scroll_to_axis()
                             .track_scroll(&scroll)
                     })
-                    .px(px(14.4))
-                    .py(px(12.8))
+                    .px(theme.spacing(DynamicSpacing::Base12))
+                    .py(theme.spacing(DynamicSpacing::Base08))
                     .child(code),
             )
     }
@@ -258,13 +277,22 @@ mod tests {
     }
 
     #[cfg(feature = "dev-control")]
-    struct CodeSamples(Markdown);
+    struct CodeSamples {
+        markdown: Markdown,
+        text_size: Pixels,
+    }
 
     #[cfg(feature = "dev-control")]
     impl Render for CodeSamples {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            self.0
-                .render("samples", cx.theme(), &MarkdownStyle::default())
+            self.markdown.render(
+                "samples",
+                cx.theme(),
+                &MarkdownStyle {
+                    text_size: self.text_size,
+                    ..MarkdownStyle::default()
+                },
+            )
         }
     }
 
@@ -278,14 +306,23 @@ mod tests {
             theme::install_test_theme(cx);
         });
         let long = "long_identifier".repeat(12);
-        let source = format!("~~~rs title=src/sample.rs\n{long}\n~~~\n\n~~~text\n{long}\n~~~");
-        let (samples, cx) = app.add_window_view(|_, _| CodeSamples(Markdown::new(&source)));
+        let source = format!(
+            "~~~rs title=src/a-long-filename-for-the-narrow-code-toolbar.rs\n{long}\n~~~\n\n~~~rust\n{long}\n~~~"
+        );
+        let (samples, cx) = app.add_window_view(|_, _| CodeSamples {
+            markdown: Markdown::new(&source),
+            text_size: px(16.),
+        });
         cx.simulate_resize(size(px(340.), px(760.)));
         cx.run_until_parked();
         let first = cx.debug_bounds("markdown-code-block-1").unwrap();
         let second = cx.debug_bounds("markdown-code-block-2").unwrap();
         assert_eq!(first.size.height, second.size.height);
         let wrap = cx.debug_bounds("markdown-code-wrap-1").unwrap();
+        let title = cx.debug_bounds("markdown-code-title-1").unwrap();
+        let copy = cx.debug_bounds("markdown-code-copy-1").unwrap();
+        assert!(title.right() < wrap.left() && wrap.right() < copy.left());
+        assert!(copy.right() < first.right());
         cx.simulate_click(wrap.center(), Modifiers::default());
         let unwrapped = cx.debug_bounds("markdown-code-block-1").unwrap();
         assert!(
@@ -307,7 +344,7 @@ mod tests {
         );
         cx.update(|_, cx| {
             samples.update(cx, |samples, cx| {
-                samples.0 = Markdown::new(&format!("{source}\n\nStreaming a reply"));
+                samples.markdown = Markdown::new(&format!("{source}\n\nStreaming a reply"));
                 cx.notify();
             })
         });
@@ -347,5 +384,14 @@ mod tests {
                 .height,
             unwrapped.size.height
         );
+
+        let before = cx.debug_bounds("markdown-code-text-2").unwrap();
+        samples.update(cx, |samples, cx| {
+            samples.text_size = px(20.);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let larger = cx.debug_bounds("markdown-code-text-2").unwrap();
+        assert!(larger.size.height > before.size.height);
     }
 }

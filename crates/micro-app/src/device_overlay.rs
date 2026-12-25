@@ -1,3 +1,4 @@
+use crate::theme::{DynamicSpacing, LabelSize};
 use std::time::Duration;
 
 use gpui::{div, prelude::*, px, Context, Render, Task, Window};
@@ -211,14 +212,14 @@ impl Render for DeviceOverlay {
                         .bottom(px(6.))
                         .left(px(6.))
                         .right(px(6.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(theme::RADIUS_MD)
+                        .px(theme.spacing(DynamicSpacing::Base08))
+                        .py(theme.spacing(DynamicSpacing::Base04))
+                        .rounded(theme::sizes::RADIUS_MD)
                         .border_1()
                         .border_color(theme.hairline())
                         .bg(theme.error_surface())
                         .text_color(theme.error())
-                        .text_size(px(11.))
+                        .text_size(LabelSize::Small.rems())
                         .child(error),
                 )
             })

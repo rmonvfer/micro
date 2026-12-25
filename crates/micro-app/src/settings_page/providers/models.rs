@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::TruncateText;
 
 pub(super) struct ProviderModelsSection;
 
@@ -52,7 +53,15 @@ impl ProviderModelsSection {
                     || model.id.to_lowercase().contains(&query)
                     || model.name.to_lowercase().contains(&query)
             })
-            .map(|model| Self::row(page, model, theme, cx))
+            .map(|model| {
+                Self::row(
+                    page,
+                    model,
+                    model.display_qualifier(catalog.iter().copied()),
+                    theme,
+                    cx,
+                )
+            })
             .collect::<Vec<_>>();
         let count = rows.len();
         if catalog.len() > 1 {
@@ -61,8 +70,8 @@ impl ProviderModelsSection {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
-                    .px(px(16.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
+                    .px(theme.spacing(DynamicSpacing::Base16))
                     .child(
                         field_frame(
                             page.provider_model_filter
@@ -76,18 +85,24 @@ impl ProviderModelsSection {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(LabelSize::Small.rems())
                             .text_color(theme.text_muted)
                             .child(format!("{count} models")),
                     ),
             );
         }
-        section.child(div().px(px(8.)).py(px(8.)).children(rows))
+        section.child(
+            div()
+                .px(theme.spacing(DynamicSpacing::Base08))
+                .py(theme.spacing(DynamicSpacing::Base08))
+                .children(rows),
+        )
     }
 
     fn row(
         page: &SettingsPage,
         model: &ModelChoice,
+        qualifier: Option<String>,
         theme: &Theme,
         cx: &mut Context<SettingsPage>,
     ) -> AnyElement {
@@ -107,10 +122,10 @@ impl ProviderModelsSection {
         div()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(6.))
-            .min_h(px(32.))
-            .rounded(theme::RADIUS_MD)
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .px(theme.spacing(DynamicSpacing::Base06))
+            .min_h(theme.spacing(DynamicSpacing::Base32))
+            .rounded(RADIUS_MD)
             .hover(move |row| row.bg(hover))
             .child(
                 icon_button(
@@ -136,11 +151,28 @@ impl ProviderModelsSection {
             )
             .child(
                 div()
+                    .id(format!("provider-model-name-{}", model.id))
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .child(model.name.clone()),
+                    .flex()
+                    .items_center()
+                    .gap(theme.spacing(DynamicSpacing::Base06))
+                    .tooltip(tooltip(format!("{}/{}", model.provider, model.id)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate_text()
+                            .text_size(LabelSize::Default.rems())
+                            .child(model.name.clone()),
+                    )
+                    .children(qualifier.map(|qualifier| {
+                        div()
+                            .min_w_0()
+                            .truncate_text()
+                            .text_size(LabelSize::Small.rems())
+                            .text_color(theme.text_muted)
+                            .child(qualifier)
+                    })),
             )
             .child(page.toggle(
                 format!("Show {} in the model picker", model.name),

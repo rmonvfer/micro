@@ -4,7 +4,7 @@
 //! bold/italic styles are taken from the syntect theme; backgrounds and the
 //! default text color come from the app theme so highlighted code blends in.
 
-use std::{ops::Range, path::Path, sync::OnceLock};
+use std::{cell::RefCell, collections::VecDeque, ops::Range, path::Path, sync::OnceLock};
 
 use gpui::{FontStyle, FontWeight, HighlightStyle, Rgba};
 use syntect::{
@@ -60,6 +60,27 @@ fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
         .or_else(|| syntaxes.find_syntax_by_token(language))
 }
 
+type Spans = Vec<(Range<usize>, HighlightStyle)>;
+
+struct HighlightedBlock {
+    code: Box<str>,
+    syntax: &'static SyntaxReference,
+    appearance: Appearance,
+    spans: Spans,
+}
+
+impl HighlightedBlock {
+    fn bytes(&self) -> usize {
+        self.code.len() + std::mem::size_of_val(self.spans.as_slice())
+    }
+}
+
+// Scrolling and editing the composer redraw the same code blocks each frame.
+// Bound both source and span storage, and never lock a background highlighter.
+thread_local! {
+    static BLOCKS: RefCell<VecDeque<HighlightedBlock>> = const { RefCell::new(VecDeque::new()) };
+}
+
 /// Highlight `code` written in `language` (a fence token, file extension, or
 /// grammar name). Returns sorted, non-overlapping byte ranges into `code`;
 /// unknown languages yield no highlights.
@@ -71,6 +92,43 @@ pub fn highlight(
     let Some(syntax) = language.and_then(find_syntax) else {
         return Vec::new();
     };
+    const BUDGET: usize = 2 * 1024 * 1024;
+    if let Some(spans) = BLOCKS.with_borrow_mut(|blocks| {
+        let index = blocks.iter().position(|block| {
+            std::ptr::eq(block.syntax, syntax)
+                && block.appearance == theme.appearance
+                && block.code.as_ref() == code
+        })?;
+        let block = blocks.remove(index)?;
+        let spans = block.spans.clone();
+        blocks.push_front(block);
+        Some(spans)
+    }) {
+        return spans;
+    }
+    let spans = highlight_block(code, syntax, theme);
+    let bytes = code.len() + std::mem::size_of_val(spans.as_slice());
+    if bytes <= BUDGET / 4 {
+        BLOCKS.with_borrow_mut(|blocks| {
+            let mut used = blocks.iter().map(HighlightedBlock::bytes).sum::<usize>();
+            while blocks.len() >= 128 || used + bytes > BUDGET {
+                let Some(oldest) = blocks.pop_back() else {
+                    break;
+                };
+                used -= oldest.bytes();
+            }
+            blocks.push_front(HighlightedBlock {
+                syntax,
+                appearance: theme.appearance,
+                code: code.into(),
+                spans: spans.clone(),
+            });
+        });
+    }
+    spans
+}
+
+fn highlight_block(code: &str, syntax: &SyntaxReference, theme: &Theme) -> Spans {
     let theme_name = match theme.appearance {
         Appearance::Dark => DARK_THEME,
         Appearance::Light => LIGHT_THEME,
@@ -192,7 +250,7 @@ pub(super) fn split_by_line(
 mod tests {
     use super::*;
     use crate::theme::{StatusColors, TerminalColors, ThemeSource};
-    use gpui::hsla;
+    use gpui::{hsla, px};
     use libghostty_vt::style::RgbColor;
 
     fn test_theme(appearance: Appearance) -> Theme {
@@ -202,16 +260,25 @@ mod tests {
             name: "Test".into(),
             appearance,
             source: ThemeSource::Bundled,
+            ui_density: Default::default(),
+            ui_rem_size: px(16.),
             surface: color,
             elevated_surface: color,
             glass_opacity: 80,
             title_bar: color,
             status_bar: color,
+            panel_background: color,
+            tab_bar_background: color,
+            tab_active_background: color,
+            tab_inactive_background: color,
             border: color,
             border_variant: color,
+            border_focused: color,
             element_background: color,
             ghost_hover: color,
+            ghost_element_active: color,
             ghost_selected: color,
+            scrollbar_thumb: color,
             controls: crate::theme::ControlColors::new(color, color, color, color),
             content: None,
             text: color,
@@ -231,6 +298,33 @@ mod tests {
                 ansi: [black; 16],
             },
         }
+    }
+
+    #[test]
+    fn cached_blocks_follow_source_grammar_and_appearance() {
+        let code = "fn main() { let n = 123; }";
+        for appearance in [Appearance::Dark, Appearance::Light, Appearance::Dark] {
+            let theme = test_theme(appearance);
+            for (text, language) in [
+                (code, "rust"),
+                (code, "js"),
+                ("fn foo() {}", "rust"),
+                (code, "rust"),
+            ] {
+                assert_eq!(
+                    highlight(text, Some(language), &theme),
+                    highlight_block(text, find_syntax(language).unwrap(), &theme)
+                );
+            }
+        }
+        for index in 0..150 {
+            highlight(
+                &format!("let item = {index};"),
+                Some("rust"),
+                &test_theme(Appearance::Light),
+            );
+        }
+        BLOCKS.with_borrow(|blocks| assert!(blocks.len() <= 128));
     }
 
     #[test]

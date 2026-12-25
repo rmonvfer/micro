@@ -1,10 +1,2 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">
-<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
-      <path d="M14 2v5a1 1 0 0 0 1 1h5" />
-      <path d="M8 13h2" />
-      <path d="M14 13h2" />
-      <path d="M8 17h2" />
-      <path d="M14 17h2" />
-    </g>
-</svg>
+<!-- Blueprint icon "table" - Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M14 1.749a.75.75 0 0 1 .75.75v10a1.75 1.75 0 0 1-1.75 1.75H5.52l-.02.001-.02-.001H3a1.75 1.75 0 0 1-1.75-1.75v-10a.75.75 0 0 1 .75-.75zm-7.75 11H13a.25.25 0 0 0 .25-.25V10.75h-7zm-3.5-.25c0 .138.112.25.25.25h1.75V10.75h-2zm3.5-3.249h7V7.249h-7zm-3.5 0h2V7.249h-2zm0-3.501h10.5v-2.5H2.75z"/></svg>

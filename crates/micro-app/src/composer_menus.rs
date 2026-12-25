@@ -2,27 +2,23 @@
 //! palette, lists micro offers, and the effort popover. Holds their shared
 //! look and the matching, labels and mentions behind them.
 
+use crate::components::TruncateText;
 use std::{ops::Range, path::Path, rc::Rc};
 
 use gpui::{
-    div, prelude::*, px, App, Div, ElementId, FontWeight, HighlightStyle, Pixels, ScrollHandle,
-    SharedString, StyledText, Window,
+    div, prelude::*, rems, App, Div, ElementId, HighlightStyle, Pixels, ScrollHandle, SharedString,
+    StyledText, Window,
 };
 use micro_types::ThinkingLevel;
 
 use crate::{
-    components::{icon, RowIcon},
+    components::{icon, ContextMenu, ListItemSpacing, ListSubHeader, RowIcon},
     engine::{CommandSource, SlashCommand},
     fuzzy::{match_strings, StringMatchCandidate},
-    theme::{self, Theme},
+    settings::UiDensity,
+    theme::{DynamicSpacing, IconSize, LabelSize, Theme},
 };
 
-/// Height of one row in a composer menu.
-pub const ROW_HEIGHT: Pixels = px(30.);
-/// Text size of a menu row's title and description.
-pub const ROW_TEXT: Pixels = px(13.);
-/// Tallest a composer menu grows before it scrolls.
-pub const PANEL_MAX_HEIGHT: Pixels = px(360.);
 const MAX_MATCHES: usize = 500;
 
 /// How a reasoning effort reads in the interface.
@@ -199,30 +195,9 @@ pub fn with_mentions(text: &str, mentions: &[String]) -> String {
     result
 }
 
-/// The card a composer menu or popover sits on.
-pub fn popover(_radius: Pixels, theme: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .rounded(theme::RADIUS_LG)
-        .border_1()
-        .border_color(theme.hairline())
-        .bg(theme.menu_surface())
-        .shadow(crate::components::elevated_shadow())
-        .font_family(theme::UI_FONT_FAMILY)
-        .overflow_hidden()
-}
-
-/// A muted line naming what follows.
-fn caption(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .h(px(24.))
-        .px(px(14.))
-        .text_size(px(11.5))
-        .text_color(theme.text_placeholder)
-        .child(text.into())
+/// The elevated card containing a composer menu.
+pub fn popover(theme: &Theme) -> Div {
+    ContextMenu::surface(theme).overflow_hidden()
 }
 
 /// One row of a composer menu.
@@ -273,6 +248,8 @@ pub struct MenuList {
     pub sections: Vec<MenuSection>,
     pub selected: usize,
     pub reveal: bool,
+    pub compact: bool,
+    pub max_height: Pixels,
     pub on_click: RowHandler,
     pub on_hover: RowHandler,
 }
@@ -283,14 +260,19 @@ impl MenuList {
             scroll.scroll_to_item(child_index(&self.sections, self.selected));
         }
         let mut children = Vec::new();
+        let reserve_check = self
+            .sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .any(|row| row.checked);
         let mut index = 0;
         for section in std::mem::take(&mut self.sections) {
             if let Some(text) = section.caption {
-                children.push(caption(text, theme).into_any_element());
+                children.push(ListSubHeader::new(text).render(theme).into_any_element());
             }
             for row in section.rows {
                 children.push(
-                    self.render_row(index, row, index == self.selected, theme)
+                    self.render_row(index, row, index == self.selected, reserve_check, theme)
                         .into_any_element(),
                 );
                 index += 1;
@@ -300,8 +282,7 @@ impl MenuList {
             .id(self.id)
             .flex()
             .flex_col()
-            .max_h(PANEL_MAX_HEIGHT)
-            .py(px(4.))
+            .max_h(self.max_height)
             .overflow_y_scroll()
             .track_scroll(scroll)
             .children(children)
@@ -312,12 +293,13 @@ impl MenuList {
         index: usize,
         row: MenuRow,
         selected: bool,
+        reserve_check: bool,
         theme: &Theme,
     ) -> impl IntoElement {
         let on_click = self.on_click.clone();
         let on_hover = self.on_hover.clone();
         let highlight = HighlightStyle {
-            font_weight: Some(FontWeight::SEMIBOLD),
+            color: Some(theme.text_accent),
             ..Default::default()
         };
         let highlights: Vec<_> = row
@@ -325,67 +307,77 @@ impl MenuList {
             .iter()
             .map(|range| (range.clone(), highlight))
             .collect();
-        let hover_fill = theme.control_hover();
-        let active_fill = theme.control_active();
-        let hairline = theme.hairline();
-        div()
-            .id(ElementId::NamedInteger(self.id.into(), index as u64))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .h(ROW_HEIGHT)
-            .mx(px(4.))
-            .px(px(10.))
-            .rounded(theme::RADIUS_MD)
-            .border_1()
-            .border_color(if selected {
-                hairline
-            } else {
-                gpui::transparent_black()
-            })
-            .cursor_pointer()
-            .when(selected, |row| row.bg(hover_fill))
-            .hover(move |row| row.bg(hover_fill).border_color(hairline))
-            .active(move |row| row.bg(active_fill).border_color(hairline))
-            .on_click(move |_, window, cx| on_click(index, window, cx))
-            .on_hover(move |hovered, window, cx| {
-                if *hovered {
-                    on_hover(index, window, cx)
-                }
-            })
-            .children(
-                row.icon
-                    .map(|icon| icon.render(px(16.), theme.text_muted, theme)),
-            )
-            .child(
+        let icon_size = IconSize::Small.px(theme);
+        let id = ElementId::NamedInteger(self.id.into(), index as u64);
+        let spacing = if theme.ui_density == UiDensity::Compact {
+            ListItemSpacing::ExtraDense
+        } else {
+            ListItemSpacing::Dense
+        };
+        let item = ContextMenu::list_row(id)
+            .spacing(spacing)
+            .selected(selected);
+        let item = if reserve_check || row.icon.is_some() {
+            item.start_slot(
                 div()
                     .flex()
-                    .flex_1()
-                    .min_w_0()
                     .items_center()
-                    .gap(px(8.))
-                    .text_size(ROW_TEXT)
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(260.))
-                            .truncate()
-                            .text_color(theme.text)
-                            .child(StyledText::new(row.title).with_highlights(highlights)),
-                    )
-                    .children(row.detail.map(|detail| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.text_placeholder)
-                            .child(detail)
-                    })),
+                    .gap(theme.spacing(DynamicSpacing::Base06))
+                    .when(reserve_check, |slot| {
+                        slot.child(
+                            div()
+                                .when(!row.checked, |check| check.invisible())
+                                .child(icon("check", IconSize::XSmall.rems(), theme.text_accent)),
+                        )
+                    })
+                    .children(
+                        row.icon
+                            .map(|icon| icon.render(icon_size, theme.text_muted, theme)),
+                    ),
             )
-            .when(row.checked, |line| {
-                line.child(icon("check", theme::ICON_XSMALL, theme.text))
-            })
+        } else {
+            item
+        };
+        let detail = row.detail.clone();
+        item.content(
+            div()
+                .flex()
+                .min_w_0()
+                .gap(theme.spacing(DynamicSpacing::Base06))
+                .when(self.compact, |content| {
+                    content
+                        .flex_col()
+                        .gap(theme.spacing(DynamicSpacing::Base02))
+                })
+                .when(!self.compact, |content| content.items_center())
+                .child(
+                    div()
+                        .max_w(rems(16.25))
+                        .truncate_text()
+                        .child(StyledText::new(row.title.clone()).with_highlights(highlights)),
+                )
+                .children(row.detail.map(|detail| {
+                    div()
+                        .flex_1()
+                        .truncate_text()
+                        .debug_selector(move || format!("composer-suggestion-detail-{index}"))
+                        .text_size(LabelSize::Small.rems())
+                        .text_color(theme.text_muted)
+                        .child(detail)
+                })),
+        )
+        .render(theme)
+        .role(gpui::Role::MenuItem)
+        .aria_label(row.title)
+        .when_some(detail, |item, detail| item.aria_description(detail))
+        .aria_selected(selected)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| on_click(index, window, cx))
+        .on_hover(move |hovered, window, cx| {
+            if *hovered {
+                on_hover(index, window, cx);
+            }
+        })
     }
 }
 

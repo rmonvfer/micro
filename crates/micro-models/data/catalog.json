@@ -24,6 +24,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -49,6 +53,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -74,6 +82,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -127,6 +139,18 @@
 						"output": 0.5,
 						"cache_read": 0.01,
 						"cache_write": 0.125
+					},
+					"compat": {
+						"forceAdaptiveThinking": true
+					},
+					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": "max"
 					}
 				},
 				{
@@ -183,6 +207,12 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": null,
 						"max": "max"
 					}
 				},
@@ -207,6 +237,11 @@
 						"supportsTemperature": false
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -232,6 +267,11 @@
 						"supportsTemperature": false
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -252,7 +292,15 @@
 						"cache_read": 0.5,
 						"cache_write": 6.25
 					},
+					"compat": {
+						"forceAdaptiveThinking": true
+					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -273,7 +321,15 @@
 						"cache_read": 0.2,
 						"cache_write": 5
 					},
+					"compat": {
+						"forceAdaptiveThinking": true
+					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -298,6 +354,12 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": null,
 						"max": "max"
 					}
 				},
@@ -321,6 +383,11 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -345,6 +412,11 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4490,7 +4562,13 @@
 						"cache_write": 0
 					},
 					"thinking": {
-						"off": null
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": null,
+						"max": null
 					}
 				},
 				{
@@ -4511,7 +4589,12 @@
 					},
 					"thinking": {
 						"off": null,
-						"xhigh": "xhigh"
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -4532,7 +4615,12 @@
 					},
 					"thinking": {
 						"off": null,
-						"xhigh": "xhigh"
+						"minimal": null,
+						"low": null,
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -4553,7 +4641,12 @@
 					},
 					"thinking": {
 						"off": null,
-						"xhigh": "xhigh"
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -4574,7 +4667,12 @@
 					},
 					"thinking": {
 						"off": null,
-						"xhigh": "xhigh"
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -4595,7 +4693,12 @@
 					},
 					"thinking": {
 						"off": null,
-						"xhigh": "xhigh"
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -4616,7 +4719,12 @@
 					},
 					"thinking": {
 						"off": null,
-						"xhigh": "xhigh"
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -4637,7 +4745,12 @@
 					},
 					"thinking": {
 						"off": null,
-						"xhigh": "xhigh"
+						"minimal": null,
+						"low": null,
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -4658,7 +4771,12 @@
 					},
 					"thinking": {
 						"off": null,
-						"xhigh": "xhigh"
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -4679,9 +4797,12 @@
 					},
 					"thinking": {
 						"off": null,
-						"xhigh": "xhigh",
 						"minimal": null,
-						"low": null
+						"low": null,
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -4702,6 +4823,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4724,6 +4849,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4746,6 +4875,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4767,6 +4900,11 @@
 						"cache_write": 12.5
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4788,6 +4926,11 @@
 						"cache_write": 0
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4809,6 +4952,11 @@
 						"cache_write": 0.125
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4830,6 +4978,11 @@
 						"cache_write": 2.5
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4851,6 +5004,11 @@
 						"cache_write": 2.5
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4872,6 +5030,11 @@
 						"cache_write": 0
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4893,6 +5056,11 @@
 						"cache_write": 1.25
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4914,6 +5082,11 @@
 						"cache_write": 10
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4935,6 +5108,11 @@
 						"cache_write": 10
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4956,6 +5134,11 @@
 						"cache_write": 2.5
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4977,6 +5160,11 @@
 						"cache_write": 2.5
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -4996,6 +5184,15 @@
 						"output": 30,
 						"cache_read": 0.5,
 						"cache_write": 6.25
+					},
+					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": "max"
 					}
 				},
 				{
@@ -5013,6 +5210,15 @@
 						"output": 75,
 						"cache_read": 1.25,
 						"cache_write": 15.625
+					},
+					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": "max"
 					}
 				},
 				{
@@ -7750,10 +7956,14 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -7783,10 +7993,14 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -7840,6 +8054,18 @@
 						"Editor-Version": "vscode/1.107.0",
 						"Editor-Plugin-Version": "copilot-chat/0.35.0",
 						"Copilot-Integration-Id": "vscode-chat"
+					},
+					"compat": {
+						"forceAdaptiveThinking": true
+					},
+					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": "max"
 					}
 				},
 				{
@@ -7870,9 +8096,13 @@
 						"supportsTemperature": false
 					},
 					"thinking": {
+						"off": null,
+						"minimal": "low",
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
-						"max": "max",
-						"minimal": "low"
+						"max": "max"
 					}
 				},
 				{
@@ -7898,7 +8128,15 @@
 						"Editor-Plugin-Version": "copilot-chat/0.35.0",
 						"Copilot-Integration-Id": "vscode-chat"
 					},
+					"compat": {
+						"forceAdaptiveThinking": true
+					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -7930,8 +8168,13 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
-						"max": "max",
-						"minimal": "low"
+						"off": null,
+						"minimal": "low",
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": null,
+						"max": "max"
 					}
 				},
 				{
@@ -7961,6 +8204,11 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -7992,6 +8240,11 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -8077,7 +8330,16 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
+					},
+					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": null,
+						"max": null
 					}
 				},
 				{
@@ -8105,7 +8367,16 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
+					},
+					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -8133,7 +8404,16 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
+					},
+					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -8293,9 +8573,14 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -8325,9 +8610,14 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -8357,9 +8647,14 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -8389,9 +8684,14 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -8421,9 +8721,14 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -8453,9 +8758,14 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -8485,9 +8795,14 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -8517,7 +8832,16 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
+					},
+					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": null,
+						"max": null
 					}
 				},
 				{
@@ -8573,7 +8897,16 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
+					},
+					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -9001,7 +9334,7 @@
 					},
 					"thinking": {
 						"off": null,
-						"minimal": null,
+						"minimal": "minimal",
 						"low": "low",
 						"medium": "medium",
 						"high": "high",
@@ -22018,6 +22351,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -22046,6 +22383,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -22074,6 +22415,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -22119,7 +22464,17 @@
 					"api": "anthropic-messages",
 					"base_url": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
 					"compat": {
-						"sendSessionAffinityHeaders": true
+						"sendSessionAffinityHeaders": true,
+						"forceAdaptiveThinking": true
+					},
+					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": "max"
 					}
 				},
 				{
@@ -22167,6 +22522,12 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": null,
 						"max": "max"
 					}
 				},
@@ -22194,6 +22555,11 @@
 						"supportsTemperature": false
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -22222,6 +22588,11 @@
 						"supportsTemperature": false
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -22245,9 +22616,15 @@
 					"api": "anthropic-messages",
 					"base_url": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
 					"compat": {
-						"sendSessionAffinityHeaders": true
+						"sendSessionAffinityHeaders": true,
+						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -22271,9 +22648,15 @@
 					"api": "anthropic-messages",
 					"base_url": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
 					"compat": {
-						"sendSessionAffinityHeaders": true
+						"sendSessionAffinityHeaders": true,
+						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -22323,6 +22706,12 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": null,
 						"max": "max"
 					}
 				},
@@ -22349,6 +22738,11 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -22376,6 +22770,11 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -22898,7 +23297,7 @@
 						"cache_write": 2.5
 					},
 					"thinking": {
-						"off": "none",
+						"off": null,
 						"minimal": null,
 						"low": "low",
 						"medium": "medium",
@@ -22950,7 +23349,7 @@
 						"cache_write": 10
 					},
 					"thinking": {
-						"off": "none",
+						"off": null,
 						"minimal": null,
 						"low": "low",
 						"medium": "medium",
@@ -22976,7 +23375,7 @@
 						"cache_write": 2.5
 					},
 					"thinking": {
-						"off": "none",
+						"off": null,
 						"minimal": null,
 						"low": "low",
 						"medium": "medium",
@@ -27757,6 +28156,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -27784,6 +28187,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -27811,6 +28218,10 @@
 					},
 					"thinking": {
 						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -27851,7 +28262,19 @@
 						"cache_write": 0.125
 					},
 					"api": "anthropic-messages",
-					"base_url": "https://opencode.ai/zen"
+					"base_url": "https://opencode.ai/zen",
+					"compat": {
+						"forceAdaptiveThinking": true
+					},
+					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": "max"
+					}
 				},
 				{
 					"id": "claude-opus-4-5",
@@ -27894,6 +28317,12 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": null,
 						"max": "max"
 					}
 				},
@@ -27920,6 +28349,11 @@
 						"supportsTemperature": false
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -27947,6 +28381,11 @@
 						"supportsTemperature": false
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -27969,7 +28408,15 @@
 					},
 					"api": "anthropic-messages",
 					"base_url": "https://opencode.ai/zen",
+					"compat": {
+						"forceAdaptiveThinking": true
+					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -27992,7 +28439,15 @@
 					},
 					"api": "anthropic-messages",
 					"base_url": "https://opencode.ai/zen",
+					"compat": {
+						"forceAdaptiveThinking": true
+					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -28019,6 +28474,12 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": null,
 						"max": "max"
 					}
 				},
@@ -28044,6 +28505,11 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -28070,6 +28536,11 @@
 						"forceAdaptiveThinking": true
 					},
 					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
 						"xhigh": "xhigh",
 						"max": "max"
 					}
@@ -30138,7 +30609,19 @@
 						"cache_write": 0.125
 					},
 					"api": "anthropic-messages",
-					"base_url": "https://opencode.ai/zen/go"
+					"base_url": "https://opencode.ai/zen/go",
+					"compat": {
+						"forceAdaptiveThinking": true
+					},
+					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": "max"
+					}
 				},
 				{
 					"id": "deepseek-v4-pro",
@@ -30888,6 +31371,15 @@
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
 						"maxTokensField": "max_tokens"
+					},
+					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": "max"
 					}
 				},
 				{
@@ -37340,7 +37832,16 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
+					},
+					"thinking": {
+						"off": "none",
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": null,
+						"xhigh": null,
+						"max": null
 					}
 				},
 				{
@@ -37362,7 +37863,16 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
+					},
+					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": null,
+						"max": null
 					}
 				},
 				{
@@ -37384,7 +37894,16 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
+					},
+					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{
@@ -37406,7 +37925,16 @@
 					"compat": {
 						"supportsStore": false,
 						"supportsDeveloperRole": false,
-						"supportsReasoningEffort": false
+						"supportsReasoningEffort": true
+					},
+					"thinking": {
+						"off": null,
+						"minimal": null,
+						"low": "low",
+						"medium": "medium",
+						"high": "high",
+						"xhigh": "xhigh",
+						"max": null
 					}
 				},
 				{

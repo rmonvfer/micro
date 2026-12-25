@@ -62,8 +62,8 @@ impl IntegrationSettings {
         }
         servers.extend(self.errors.iter().map(|error| {
             div()
-                .p(px(12.))
-                .text_size(theme::TEXT_SMALL)
+                .p(theme.spacing(DynamicSpacing::Base12))
+                .text_size(LabelSize::Small.rems())
                 .text_color(theme.error_foreground())
                 .child(error.clone())
                 .into_any_element()

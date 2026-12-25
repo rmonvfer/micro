@@ -35,8 +35,8 @@ pub(crate) fn panel_key_bindings() -> Vec<gpui::KeyBinding> {
     ]
 }
 
-struct DraggedSurface {
-    tab: SurfaceTab,
+pub(super) struct DraggedSurface {
+    pub(super) tab: SurfaceTab,
     title: gpui::SharedString,
     icon: RowIcon,
 }
@@ -50,10 +50,7 @@ use gpui::{
     Window,
 };
 
-use super::{
-    workspace_header::{titlebar_region, HeaderControlsPlacement},
-    Resizing, Workspace,
-};
+use super::{workspace_header::titlebar_region, Workspace};
 use crate::{
     browser_panel::{BrowserEvent, BrowserExecution, BrowserPanel},
     components::{icon, icon_button, tooltip, RowIcon},
@@ -63,7 +60,7 @@ use crate::{
     settings::SettingsStore,
     store::{PanelDisplay, SavedDevice, SavedSurface, TerminalDock, ThreadPanelState},
     text_input::{TextInput, TextInputEvent},
-    theme::{self, Theme},
+    theme::{self, elevated, ActiveThemeExt as _, DynamicSpacing, Elevation, LabelSize, Theme},
     thread::Thread,
 };
 
@@ -206,22 +203,16 @@ struct DeviceTabTooltip {
 
 impl gpui::Render for DeviceTabTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        use crate::theme::ActiveThemeExt as _;
         let theme = cx.theme();
-        div()
+        elevated(Elevation::ElevatedSurface, theme)
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .max_w(px(320.))
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(theme::RADIUS_MD)
-            .border_1()
-            .border_color(theme.hairline())
-            .bg(theme.menu_surface())
-            .shadow(crate::components::elevated_shadow())
+            .gap(theme.spacing(DynamicSpacing::Base02))
+            .max_w(gpui::rems(18.))
+            .px(theme.spacing(DynamicSpacing::Base08))
+            .py(theme.spacing(DynamicSpacing::Base04))
             .font_family(theme::UI_FONT_FAMILY)
-            .text_size(theme::TEXT_SMALL)
+            .text_size(LabelSize::Small.rems())
             .text_color(theme.text)
             .child(self.title.clone())
             .child(
@@ -235,7 +226,7 @@ impl gpui::Render for DeviceTabTooltip {
 #[derive(Default)]
 pub(super) struct SurfaceTools {
     files_open: bool,
-    motion_content: Option<(RightPanelTabs, gpui::AnyView)>,
+    motion_content: Option<(RightPanelTabs, Option<gpui::AnyView>)>,
     side_chats: SideChats,
     files: Option<(Entity<FilesSurface>, gpui::Subscription)>,
     browsers: BrowserTabs,
@@ -897,6 +888,7 @@ impl Workspace {
             selected: RightPanelTabs::new(tabs.clone(), self.surface_tab)
                 .and_then(|tabs| self.saved_surface(tabs.active, cx)),
             maximized: self.surface_tools.maximized,
+            bottom_terminal_open: self.terminal_open,
             tabs: tabs
                 .into_iter()
                 .filter_map(|tab| self.saved_surface(tab, cx))
@@ -953,6 +945,8 @@ impl Workspace {
         self.panel_display = panel.display;
         self.diff_open = false;
         self.panel_terminal_open = false;
+        self.terminal_open = panel.bottom_terminal_open;
+        self.terminal_maximized = false;
         let mut selected = None;
         for saved in panel.tabs {
             let tab = match &saved {
@@ -1015,7 +1009,7 @@ impl Workspace {
     }
 
     pub(super) fn focus_restored_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.surface_tools.maximized && self.panel_visible(cx) {
+        if !self.focus_mode && self.surface_tools.maximized && self.panel_visible(cx) {
             match self.panel_display {
                 PanelDisplay::Launcher => window.focus(&self.launcher_focus, cx),
                 PanelDisplay::Tabs => self.focus_surface(self.surface_tab, window, cx),
@@ -1087,7 +1081,11 @@ impl Workspace {
         self.select_surface(SurfaceTab::File(id), window, cx);
     }
 
-    fn install_preview(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Option<SurfaceTab> {
+    pub(super) fn install_preview(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Option<SurfaceTab> {
         let root = self.surface_tools.root.clone()?;
         if !path.starts_with(&root) {
             return None;
@@ -1163,7 +1161,7 @@ impl Workspace {
         if self.active.is_none() {
             return;
         }
-        if self.panel_visible(cx) {
+        if !std::mem::take(&mut self.focus_mode) && self.panel_visible(cx) {
             self.panel_display = PanelDisplay::Hidden;
             self.surface_tools.menu = None;
             self.focus_active(window, cx);
@@ -1179,6 +1177,7 @@ impl Workspace {
         if self.active.is_none() {
             return;
         }
+        self.focus_mode = false;
         if !self.panel_visible(cx) {
             self.surface_tools.maximized = true;
             self.toggle_surface_panel(window, cx);
@@ -1201,6 +1200,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focus_mode = false;
         if tab == SurfaceTab::NewSideChat {
             self.start_side_chat(window, cx);
             return;
@@ -1452,9 +1452,250 @@ mod tests {
         automations, engine,
         settings::SettingsStore,
         store::{self, AppState, EntryState, SavedThread, ThreadState},
+        thread::ThreadEvent,
+        transcript::{decode_image, Entry},
         workspace::tab_id,
     };
     use gpui::{Modifiers, Render, TestAppContext};
+
+    #[test]
+    fn image_gallery_suspends_selected_native_panel_until_dismissed() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            SettingsStore::update(cx, |settings| {
+                settings.device_support = true;
+                settings.device_onboarding_completed = true;
+            });
+            theme::init(cx);
+            automations::init(cx);
+            engine::init(micro_session::SessionStore::in_memory(), cx);
+            crate::bind_keys(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (owner, cx) = app.add_window_view(Workspace::new);
+        cx.simulate_resize(gpui::size(px(1400.), px(780.)));
+        let image = decode_image(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+2gAAAABJRU5ErkJggg==",
+            "image/png",
+        )
+        .unwrap();
+        let (browser, device) = owner.update_in(cx, |workspace, window, cx| {
+            workspace.push_thread(
+                directory.path().to_owned(),
+                ThreadState::new("Attachments", None),
+                window,
+                cx,
+            );
+            workspace.active.as_ref().unwrap().update(cx, |thread, cx| {
+                thread.transcript.entries.push(Entry::User {
+                    timestamp: 0,
+                    text: String::new(),
+                    images: vec![image],
+                    files: Vec::new(),
+                });
+                cx.emit(ThreadEvent::Updated);
+            });
+            let browser = workspace.install_browser(1, None, cx);
+            workspace.install_browser(2, None, cx);
+            let device = workspace.install_device(1, None, cx);
+            (browser, device)
+        });
+        let native_visibility = |cx: &gpui::VisualTestContext| {
+            owner.read_with(cx, |workspace, cx| {
+                (
+                    workspace.surface_tools.browsers[&1].0.read(cx).is_visible(),
+                    workspace.surface_tools.browsers[&2].0.read(cx).is_visible(),
+                    workspace.surface_tools.devices[&1].0.read(cx).is_visible(),
+                )
+            })
+        };
+
+        for (tab, expected) in [
+            (browser, (true, false, false)),
+            (device, (false, false, true)),
+        ] {
+            owner.update_in(cx, |workspace, window, cx| {
+                workspace.select_surface(tab, window, cx)
+            });
+            cx.run_until_parked();
+            assert_eq!(native_visibility(cx), expected);
+
+            let image = cx.debug_bounds("user-image-0-0").unwrap();
+            cx.simulate_click(image.center(), Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("image-gallery").is_some());
+            assert_eq!(native_visibility(cx), (false, false, false));
+            cx.simulate_keystrokes("cmd-alt-b");
+            let toggle = cx.debug_bounds("toggle-panel").unwrap();
+            cx.simulate_click(toggle.center(), Modifiers::default());
+            assert!(owner.read_with(cx, |workspace, _| {
+                workspace.panel_display == PanelDisplay::Tabs && workspace.surface_tab == tab
+            }));
+
+            cx.simulate_keystrokes("escape");
+            assert!(cx.debug_bounds("image-gallery").is_none());
+            assert_eq!(native_visibility(cx), expected);
+        }
+    }
+
+    #[test]
+    fn surface_headers_share_the_workspace_baseline_and_leave_file_rows_visible() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("a.txt"), "first").unwrap();
+        for index in 0..30 {
+            std::fs::write(project.join(format!("file-{index}.txt")), "body").unwrap();
+        }
+        std::fs::write(project.join("z.txt"), "last").unwrap();
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::init(cx);
+            automations::init(cx);
+            engine::init(micro_session::SessionStore::in_memory(), cx);
+        });
+        let (owner, cx) = app.add_window_view(Workspace::new);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.simulate_resize(gpui::size(px(1320.), px(720.)));
+        owner.update_in(cx, |workspace, window, cx| {
+            workspace.push_thread(project.clone(), ThreadState::new("Files", None), window, cx);
+            workspace.toggle_surface_panel(window, cx);
+        });
+        let title = cx.debug_bounds("chat-header").unwrap();
+        let launcher = cx.debug_bounds("surface-launcher-header").unwrap();
+        assert_eq!(title.bottom(), launcher.bottom());
+
+        owner.update_in(cx, |workspace, window, cx| {
+            workspace.select_surface(SurfaceTab::Files, window, cx);
+        });
+        cx.run_until_parked();
+        let header = cx.debug_bounds("surface-tabbar").unwrap();
+        let tab = cx.debug_bounds("active-surface-tab").unwrap();
+        assert_eq!(header.size.height, px(34.));
+        assert_eq!(title.bottom(), header.bottom());
+        assert_eq!(tab.top(), header.top());
+        assert_eq!(tab.left(), header.left());
+        assert_eq!(tab.bottom(), header.bottom());
+
+        let search = cx.debug_bounds("files-search-toolbar").unwrap();
+        let sidebar = cx.debug_bounds("sidebar-header").unwrap();
+        assert_eq!(search.size.height, px(34.));
+        assert_eq!(search.top(), sidebar.top());
+        assert_eq!(search.bottom(), sidebar.bottom());
+        let first = cx.debug_bounds("files-first-row").unwrap();
+        let search_field = cx.debug_bounds("files-search-field").unwrap();
+        let refresh = cx.debug_bounds("files-refresh-button").unwrap();
+        assert_eq!(search_field.size.height, px(28.));
+        assert_eq!(refresh.top(), search_field.top());
+        assert_eq!(refresh.bottom(), search_field.bottom());
+        assert!(refresh.top() >= search.top() && refresh.bottom() <= search.bottom());
+        assert_eq!(first.left(), search_field.left());
+        assert_eq!(first.left() - search.left(), px(6.));
+        assert_eq!(first.size.height, px(32.));
+        assert!(first.top() >= search.bottom());
+        assert!(cx.debug_bounds("files-last-row").is_none());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: first.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))),
+            modifiers: Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        let last = cx.debug_bounds("files-last-row").unwrap();
+        assert_eq!(last.size.height, first.size.height);
+        assert!(last.bottom() <= px(720.));
+
+        owner.update_in(cx, |workspace, window, cx| {
+            workspace.select_surface(SurfaceTab::Diff, window, cx);
+        });
+        let diff = cx.debug_bounds("diff-toolbar").unwrap();
+        assert_eq!(diff.top(), search.top());
+        assert_eq!(diff.bottom(), search.bottom());
+        owner.update_in(cx, |workspace, window, cx| {
+            workspace.select_surface(SurfaceTab::Files, window, cx);
+        });
+
+        for (size, density, toolbar_height) in [
+            (14., crate::settings::UiDensity::Compact, 32.),
+            (14., crate::settings::UiDensity::Comfortable, 36.),
+            (12., crate::settings::UiDensity::Compact, 32.),
+            (18., crate::settings::UiDensity::Comfortable, 36.),
+        ] {
+            cx.update(|_, cx| {
+                SettingsStore::update(cx, |settings| {
+                    settings.ui_font_size = size;
+                    settings.density = density;
+                });
+            });
+            cx.run_until_parked();
+            let title = cx.debug_bounds("chat-header").unwrap();
+            let header = cx.debug_bounds("surface-tabbar").unwrap();
+            let tab = cx.debug_bounds("active-surface-tab").unwrap();
+            assert_eq!(title.bottom(), header.bottom());
+            assert_eq!(tab.bottom(), header.bottom());
+
+            let search = cx.debug_bounds("files-search-toolbar").unwrap();
+            let sidebar = cx.debug_bounds("sidebar-header").unwrap();
+            let control = cx.debug_bounds("files-search-field").unwrap();
+            let refresh = cx.debug_bounds("files-refresh-button").unwrap();
+            let rem = cx.update(|window, _| window.rem_size());
+            assert!((search.size.height - rem * (toolbar_height / 16.)).abs() <= px(0.5));
+            assert!((control.size.height - rem * (28. / 16.)).abs() <= px(0.5));
+            assert_eq!(search.top(), sidebar.top());
+            assert_eq!(search.bottom(), sidebar.bottom());
+            assert_eq!(control.top(), refresh.top());
+            assert_eq!(control.bottom(), refresh.bottom());
+            assert!(refresh.top() >= search.top() && refresh.bottom() <= search.bottom());
+        }
+
+        owner.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_sidebar(&crate::workspace::ToggleSidebar, window, cx);
+        });
+        let title = cx.debug_bounds("chat-header").unwrap();
+        assert_eq!(
+            cx.debug_bounds("sidebar-titlebar").unwrap().bottom(),
+            title.bottom()
+        );
+        assert_eq!(
+            cx.debug_bounds("surface-tabbar").unwrap().bottom(),
+            title.bottom()
+        );
+
+        for width in [981., 980., 900., 760., 640., 620.] {
+            cx.simulate_resize(gpui::size(px(width), px(720.)));
+            let title = cx.debug_bounds("chat-header").unwrap();
+            let header = cx.debug_bounds("surface-tabbar").unwrap();
+            assert_eq!(title.top(), header.top());
+            let drawer = cx.debug_bounds("surface-drawer").unwrap();
+            assert_eq!(title.right(), drawer.left());
+            assert_eq!(header.left(), drawer.left() + px(1.));
+            let details = cx.debug_bounds("toggle-thread-details").unwrap();
+            assert_eq!(details.right(), drawer.left() - px(12.));
+            assert_eq!(
+                details.top(),
+                cx.debug_bounds("toggle-panel").unwrap().top()
+            );
+            assert_eq!(header.size.height, title.size.height);
+            assert_eq!(
+                cx.debug_bounds("active-surface-tab").unwrap().bottom(),
+                header.bottom()
+            );
+        }
+        owner.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_surface_maximized(window, cx);
+        });
+        assert!(cx.debug_bounds("chat-header").is_none());
+        let native_chrome = cx.debug_bounds("sidebar-titlebar").unwrap();
+        let header = cx.debug_bounds("surface-tabbar").unwrap();
+        assert_eq!(header.bottom(), native_chrome.bottom());
+        assert_eq!(
+            cx.debug_bounds("active-surface-tab").unwrap().bottom(),
+            header.bottom()
+        );
+    }
 
     #[test]
     fn first_device_tab_opens_only_after_setup_completes() {
@@ -1550,6 +1791,7 @@ mod tests {
         });
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
+        crate::panel_motion::settle_panels(cx);
         let click_twice = |cx: &mut gpui::VisualTestContext, modifiers| {
             let position = cx.debug_bounds("device-tab-title").unwrap().center();
             cx.simulate_event(gpui::MouseDownEvent {
@@ -1936,12 +2178,12 @@ mod tests {
         });
     }
 
-    const TABS: [SurfaceTab; 5] = [
-        SurfaceTab::Terminal,
-        SurfaceTab::Files,
-        SurfaceTab::Diff,
-        SurfaceTab::File(71),
-        SurfaceTab::SideChat(TabId::new(73)),
+    const TABS: [(SurfaceTab, &str); 5] = [
+        (SurfaceTab::Terminal, "probe-terminal"),
+        (SurfaceTab::Files, "probe-files"),
+        (SurfaceTab::Diff, "probe-diff"),
+        (SurfaceTab::File(71), "probe-file"),
+        (SurfaceTab::SideChat(TabId::new(73)), "probe-side-chat"),
     ];
 
     #[derive(Default)]
@@ -1952,33 +2194,33 @@ mod tests {
 
     impl Render for TabProbe {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let theme = theme::ActiveThemeExt::theme(&**cx).clone();
-            div().flex().w_full().children(TABS.map(|tab| {
-                let glyph = match tab {
-                    SurfaceTab::File(_) => RowIcon::File("src/main.rs".into()),
-                    _ => tab.icon().into(),
-                };
-                div()
-                    .id(tab.label())
-                    .group(tab.hover_group())
-                    .flex()
-                    .items_center()
-                    .w(px(100.))
-                    .h(px(24.))
-                    .child(
-                        PanelTabCloseButton {
-                            tab,
-                            title: tab.label().into(),
-                            glyph: glyph.render(px(12.), theme.text, &theme),
-                            tint: gpui::white(),
-                            hover: gpui::black(),
-                        }
-                        .render(cx.listener(|this, tab: &SurfaceTab, _, _| this.closed.push(*tab)))
-                        .debug_selector(move || tab.label().into()),
-                    )
-                    .child(tab.label())
-                    .on_click(cx.listener(|this, _, _, _| this.activations += 1))
-            }))
+            let theme = cx.theme().clone();
+            div()
+                .flex()
+                .w_full()
+                .children(
+                    TABS.into_iter()
+                        .enumerate()
+                        .map(|(index, (tab, selector))| {
+                            let close = PanelTabCloseButton {
+                                tab,
+                                title: tab.label().into(),
+                            }
+                            .render(
+                                &theme,
+                                cx.listener(|this, tab: &SurfaceTab, _, _| this.closed.push(*tab)),
+                            )
+                            .debug_selector(move || tab.label().into());
+                            crate::components::Tab::new(tab.label(), index, 0)
+                                .group(tab.hover_group())
+                                .end_slot(close)
+                                .render(&theme)
+                                .debug_selector(move || selector.into())
+                                .w(px(100.))
+                                .child(tab.label())
+                                .on_click(cx.listener(|this, _, _, _| this.activations += 1))
+                        }),
+                )
         }
     }
 
@@ -1987,14 +2229,19 @@ mod tests {
         let mut app = TestAppContext::single();
         app.update(theme::install_test_theme);
         let (probe, cx) = app.add_window_view(|_, _| TabProbe::default());
-        for tab in TABS {
-            let close = cx.debug_bounds(tab.label()).unwrap();
+        for (tab, selector) in TABS {
+            let center = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_mouse_move(center, None, Modifiers::default());
+            cx.update(|window, app| window.simulate_next_frame(app));
+            cx.run_until_parked();
+            let close = cx
+                .debug_bounds(tab.label())
+                .unwrap_or_else(|| panic!("missing close button for {}", tab.label()));
             assert_eq!(close.size, gpui::size(px(16.), px(16.)));
-            cx.simulate_mouse_move(close.center(), None, Modifiers::default());
             cx.simulate_click(close.center(), Modifiers::default());
         }
         probe.read_with(cx, |probe, _| {
-            assert_eq!(probe.closed, TABS);
+            assert_eq!(probe.closed, TABS.map(|(tab, _)| tab));
             assert_eq!(probe.activations, 0);
         });
     }

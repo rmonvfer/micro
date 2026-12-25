@@ -2,6 +2,7 @@
 
 mod source;
 
+use crate::components::FadeText;
 use std::{
     cell::Cell,
     collections::{BTreeMap, HashSet},
@@ -22,13 +23,20 @@ use gpui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    components::{button, icon, icon_button, toolbar_button, tooltip, tree_row_icon},
-    composer::{Composer, ComposerEvent},
+    components::{
+        button, icon, icon_button, tooltip, tree_row_icon, DragPreview, IconButton, ListItem,
+        RowIcon,
+    },
+    composer::{Composer, ComposerEvent, ProjectFileDrag},
     markdown::{Markdown, MarkdownStyle, TextMatches},
     mentions::{FileIndex, IndexEntry},
     settings::SettingsStore,
+    sidebar::navigation_selection,
     text_input::{TextInput, TextInputEvent},
-    theme::{self, ActiveThemeExt as _, Theme},
+    theme::{
+        self, sizes::LIST_INDENT, ActiveThemeExt as _, ButtonSize, DynamicSpacing, IconSize,
+        LabelSize, Theme,
+    },
 };
 
 const MAX_TEXT_BYTES: u64 = 512 * 1024;
@@ -135,32 +143,65 @@ impl FilesSurface {
         let folder = entry.is_dir;
         let expanded = self.expanded.contains(&path) || !self.query.is_empty();
         let selected = self.selected.as_ref() == Some(&path);
-        let hover = theme.control_hover();
-        let active = theme.control_active();
-        div()
-            .id(("project-file", index))
-            .flex()
-            .items_center()
-            .h(px(26.))
-            .pl(px(8. + 14. * *depth as f32))
-            .pr(px(8.))
-            .gap(px(5.))
+        let indent_padding = DynamicSpacing::Base06.rems(cx);
+        let drag_label: SharedString = entry.name().to_owned().into();
+        let drag_icon = if folder {
+            RowIcon::Directory
+        } else {
+            RowIcon::File(path.clone().into())
+        };
+        let row_background = if selected {
+            navigation_selection(theme)
+        } else {
+            theme.tab_active_background
+        };
+        ListItem::new(("project-file", index))
+            .selected(selected)
+            .indent(*depth)
+            .render(theme)
+            .when(index == 0, |row| {
+                row.debug_selector(|| "files-first-row".into())
+            })
+            .when(index + 1 == self.visible.len(), |row| {
+                row.debug_selector(|| "files-last-row".into())
+            })
+            .h(theme::PANEL_HEADER_HEIGHT.rems(cx))
+            .when(selected, |row| row.bg(row_background))
             .cursor_pointer()
-            .rounded(theme::RADIUS_MD)
-            .border_1()
-            .border_color(if selected {
-                theme.hairline()
-            } else {
-                gpui::transparent_black()
-            })
-            .when(selected, |row| row.bg(active))
-            .when(!selected, |row| {
-                row.hover(move |row| row.bg(hover))
-                    .active(move |row| row.bg(active))
-            })
+            .aria_label(entry.name().to_owned())
+            .text_size(LabelSize::Default.rems())
+            .children((0..*depth).map(|level| {
+                div()
+                    .absolute()
+                    .left(indent_padding + LIST_INDENT * level as f32)
+                    .top_0()
+                    .bottom_0()
+                    .w(px(1.))
+                    .bg(theme.border_variant)
+            }))
             .tooltip(tooltip(path.clone()))
+            .on_drag(
+                ProjectFileDrag(self.root.join(&path)),
+                move |_, _, _, cx| {
+                    cx.new(|_| DragPreview {
+                        icon: drag_icon.clone(),
+                        label: drag_label.clone(),
+                    })
+                },
+            )
             .child(tree_row_icon(&path, folder.then_some(expanded), theme))
-            .child(div().min_w_0().truncate().child(entry.name().to_owned()))
+            .child(
+                FadeText::new(entry.name().to_owned(), row_background)
+                    .group(
+                        "list-item",
+                        theme.tab_active_background.blend(theme.ghost_hover),
+                        theme
+                            .tab_active_background
+                            .blend(theme.ghost_element_active),
+                    )
+                    .render()
+                    .flex_1(),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if folder {
                     if !this.expanded.remove(&path) {
@@ -224,8 +265,6 @@ impl Render for FilesSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let search_focused = self.search.focus_handle(cx).is_focused(window);
-        let search_hover = theme.control_hover();
-        let search_active = theme.control_active();
         let rows = uniform_list(
             "files-tree",
             self.visible.len(),
@@ -235,64 +274,52 @@ impl Render for FilesSurface {
             }),
         )
         .min_h_0()
-        .flex_1();
+        .flex_1()
+        .mx(theme.spacing(DynamicSpacing::Base06))
+        .mb(theme.spacing(DynamicSpacing::Base04));
         div()
             .track_focus(&self.focus)
             .flex()
             .flex_col()
             .size_full()
-            .text_size(px(12.))
-            .bg(theme.surface)
+            .text_size(LabelSize::Small.rems())
+            .bg(theme.tab_active_background)
             .child(
                 div()
+                    .debug_selector(|| "files-search-toolbar".into())
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(6.))
-                    .h(px(36.))
-                    .px(px(10.))
-                    .border_b_1()
-                    .border_color(theme.hairline())
+                    .gap(theme.spacing(DynamicSpacing::Base04))
+                    .h(theme.panel_toolbar_height())
+                    .px(theme.spacing(DynamicSpacing::Base06))
                     .child(
-                        div()
+                        crate::components::input_frame(search_focused, &theme)
                             .id("files-search")
-                            .flex()
+                            .debug_selector(|| "files-search-field".into())
                             .flex_1()
                             .min_w_0()
-                            .items_center()
-                            .gap(px(6.))
-                            .h(px(28.))
-                            .px(px(8.))
-                            .rounded(theme::RADIUS_MD)
-                            .border_1()
-                            .border_color(if search_focused {
-                                theme.text_accent
-                            } else {
-                                theme.control_border()
-                            })
-                            .bg(theme.control_fill())
-                            .when(!search_focused, |bar| {
-                                bar.hover(move |s| s.bg(search_hover))
-                                    .active(move |s| s.bg(search_active))
-                            })
+                            .gap(theme.spacing(DynamicSpacing::Base06))
+                            .px(theme.spacing(DynamicSpacing::Base06))
                             .cursor_text()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 window.focus(&this.search.focus_handle(cx), cx)
                             }))
-                            .child(icon("search", px(14.), theme.controls.ink))
+                            .child(icon("search", IconSize::Small.rems(), theme.text_muted))
                             .child(div().min_w_0().flex_1().child(self.search.clone())),
                     )
                     .when(self.query.is_empty() && self.children.len() > 1, |bar| {
                         bar.child(
-                            icon_button(
+                            IconButton::new(
                                 "files-fold-all",
                                 if self.expanded.is_empty() {
                                     "chevrons-up-down"
                                 } else {
                                     "chevrons-down-up"
                                 },
-                                &theme,
                             )
+                            .size(ButtonSize::Medium)
+                            .render(&theme)
                             .tooltip(tooltip(if self.expanded.is_empty() {
                                 "Expand all folders"
                             } else {
@@ -315,7 +342,10 @@ impl Render for FilesSurface {
                         )
                     })
                     .child(
-                        icon_button("refresh-files", "rotate-ccw", &theme)
+                        IconButton::new("refresh-files", "rotate-ccw")
+                            .size(ButtonSize::Medium)
+                            .render(&theme)
+                            .debug_selector(|| "files-refresh-button".into())
                             .tooltip(tooltip("Refresh files"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx))),
                     ),
@@ -328,9 +358,9 @@ impl Render for FilesSurface {
                         .role(gpui::Role::Button)
                         .tab_index(0)
                         .cursor_pointer()
-                        .p(px(16.))
-                        .text_size(px(12.))
-                        .line_height(px(19.5))
+                        .p(theme.spacing(crate::theme::DynamicSpacing::Base16))
+                        .text_size(LabelSize::Small.rems())
+                        .line_height(crate::components::UI_LABEL_LINE_HEIGHT)
                         .text_color(theme.status.error)
                         .child(format!("{error}. Click to retry."))
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -339,15 +369,41 @@ impl Render for FilesSurface {
             .when(self.visible.is_empty() && self.error.is_none(), |view| {
                 view.child(
                     div()
-                        .px(px(12.))
-                        .py(px(12.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(theme.spacing(DynamicSpacing::Base08))
+                        .p(theme.spacing(DynamicSpacing::Base16))
+                        .text_size(LabelSize::Default.rems())
                         .text_color(theme.text_muted)
-                        .child(if self.loading {
-                            "Loading files…"
-                        } else if !self.query.is_empty() {
-                            "No matching files"
-                        } else {
-                            "No files"
+                        .when(self.loading, |body| {
+                            body.child(crate::components::spinner(
+                                "indexing-files",
+                                IconSize::Medium.px(&theme),
+                                theme.text_muted,
+                            ))
+                            .child("Loading files…")
+                        })
+                        .when(!self.loading && !self.query.is_empty(), |body| {
+                            body.child("No matching files").child(
+                                button("clear-file-filter", None, "Clear search", &theme).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.search.update(cx, |field, cx| field.set_text("", cx));
+                                        this.query.clear();
+                                        this.update_rows();
+                                        window.focus(&this.search.focus_handle(cx), cx);
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                        })
+                        .when(!self.loading && self.query.is_empty(), |body| {
+                            body.child("No files in this project").child(
+                                button("reveal-project", Some("folder"), "Open folder", &theme)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.open_with_system(&this.root)
+                                    })),
+                            )
                         }),
                 )
             })
@@ -740,49 +796,45 @@ impl FilePreview {
     fn render_line_comment(
         &self,
         comment: &LineComment,
+        window: &Window,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         div()
             .flex_none()
-            .px(px(10.))
-            .py(px(8.))
+            .px(theme.spacing(crate::theme::DynamicSpacing::Base08))
+            .py(theme.spacing(crate::theme::DynamicSpacing::Base08))
             .border_b_1()
-            .border_color(theme.hairline())
-            .bg(theme.surface)
+            .border_color(theme.border_variant)
+            .bg(theme.panel_background)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .p(px(10.))
-                    .rounded(theme::RADIUS_LG)
+                    .gap(theme.spacing(crate::theme::DynamicSpacing::Base06))
+                    .p(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                    .rounded(theme::sizes::RADIUS_LG)
                     .border_1()
-                    .border_color(theme.hairline())
+                    .border_color(theme.border_variant)
                     .bg(theme.card_surface())
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(LabelSize::Small.rems())
                             .text_color(theme.text_muted)
                             .child(format!("Comment on line {}", comment.line + 1)),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .h(px(28.))
-                            .px(px(8.))
-                            .rounded(theme::RADIUS_MD)
-                            .border_1()
-                            .border_color(theme.control_border())
-                            .bg(theme.control_fill())
-                            .child(comment.input.clone()),
+                        crate::components::input_frame(
+                            comment.input.focus_handle(cx).is_focused(window),
+                            theme,
+                        )
+                        .child(comment.input.clone()),
                     )
                     .child(
                         div()
                             .flex()
                             .justify_end()
-                            .gap(px(6.))
+                            .gap(theme.spacing(crate::theme::DynamicSpacing::Base06))
                             .child(
                                 button("cancel-file-comment", None, "Cancel", theme).on_click(
                                     cx.listener(|preview, _, window, cx| {
@@ -841,7 +893,7 @@ impl FilePreview {
             .min_h(PREVIEW_LINE_HEIGHT)
             .gap(LINE_NUMBER_GAP)
             .font_family(theme::FONT_FAMILY)
-            .text_size(px(12.))
+            .text_size(LabelSize::Small.rems())
             .line_height(PREVIEW_LINE_HEIGHT)
             .child(
                 div()
@@ -991,7 +1043,7 @@ impl Focusable for FilePreview {
 }
 
 impl Render for FilePreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let path = self.path.clone();
         let body = if let Some(editor) = self.editor.as_ref().filter(|_| self.editing) {
@@ -1002,7 +1054,7 @@ impl Render for FilePreview {
                 .debug_selector(|| "rendered-markdown".into())
                 .size_full()
                 .overflow_y_scroll()
-                .p(px(12.))
+                .p(theme.spacing(crate::theme::DynamicSpacing::Base12))
                 .child(markdown.render_with_matches(
                     "file-markdown",
                     &theme,
@@ -1032,11 +1084,11 @@ impl Render for FilePreview {
                                 .flex_col()
                                 .items_center()
                                 .justify_center()
-                                .gap(px(12.))
-                                .px(px(24.))
+                                .gap(theme.spacing(crate::theme::DynamicSpacing::Base12))
+                                .px(theme.spacing(crate::theme::DynamicSpacing::Base24))
                                 .id("media-preview-error")
                                 .role(gpui::Role::Alert)
-                                .text_size(px(12.))
+                                .text_size(LabelSize::Small.rems())
                                 .text_color(theme.text_muted)
                                 .child(
                                     div()
@@ -1071,18 +1123,18 @@ impl Render for FilePreview {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .px(px(24.))
+                    .px(theme.spacing(crate::theme::DynamicSpacing::Base24))
                     .child(
                         div()
                             .my_auto()
                             .flex_none()
                             .flex()
                             .flex_col()
-                            .gap(px(12.))
-                            .py(px(24.))
+                            .gap(theme.spacing(crate::theme::DynamicSpacing::Base12))
+                            .py(theme.spacing(crate::theme::DynamicSpacing::Base24))
                             .text_center()
-                            .text_size(px(12.))
-                            .line_height(px(19.5))
+                            .text_size(LabelSize::Small.rems())
+                            .line_height(crate::components::UI_LABEL_LINE_HEIGHT)
                             .text_color(theme.text_muted)
                             .child(div().text_color(theme.status.error).child(message.clone()))
                             .child(
@@ -1104,8 +1156,8 @@ impl Render for FilePreview {
                     )
                     .into_any_element(),
                 content => div()
-                    .p(px(12.))
-                    .text_size(px(12.))
+                    .p(theme.spacing(crate::theme::DynamicSpacing::Base12))
+                    .text_size(LabelSize::Small.rems())
                     .text_color(theme.text_muted)
                     .child(match content {
                         Preview::Loading => "Loading file…",
@@ -1125,23 +1177,22 @@ impl Render for FilePreview {
                 div()
                     .flex()
                     .flex_none()
-                    .h(px(34.))
-                    .px(px(8.))
+                    .h(theme.panel_toolbar_height())
+                    .pl(theme.spacing(DynamicSpacing::Base06) * 2.)
+                    .pr(theme.spacing(DynamicSpacing::Base06))
                     .items_center()
-                    .gap(px(8.))
+                    .gap(theme.spacing(DynamicSpacing::Base04))
                     .border_b_1()
-                    .border_color(theme.hairline())
-                    .bg(theme.surface)
+                    .border_color(theme.border_variant)
+                    .bg(theme.tab_active_background)
                     .child(
-                        div()
+                        FadeText::new(self.name(), theme.tab_active_background)
+                            .render()
                             .id("preview-path")
                             .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
+                            .text_size(LabelSize::Small.rems())
                             .text_color(theme.text_muted)
-                            .tooltip(tooltip(path.display().to_string()))
-                            .child(self.name()),
+                            .tooltip(tooltip(path.display().to_string())),
                     )
                     .when(self.markdown.is_some() && !self.editing, |header| {
                         header.child(button("preview-markdown-toggle", None, if self.rendered { "Source" } else { "Rendered" }, &theme)
@@ -1172,14 +1223,9 @@ impl Render for FilePreview {
                             "Enable word wrap"
                         };
                         header.child(
-                            toolbar_button(
-                                "file-preview-word-wrap",
-                                "text-wrap",
-                                px(24.),
-                                px(14.),
-                                Some(wrapped),
-                                &theme,
-                            )
+                            IconButton::new("file-preview-word-wrap", "text-wrap")
+                            .toggled(wrapped)
+                            .render(&theme)
                             .debug_selector(|| "file-preview-word-wrap".into())
                             .aria_label(label)
                             .tooltip(tooltip(label))
@@ -1204,10 +1250,10 @@ impl Render for FilePreview {
                     ),
             )
             .children(draft.as_ref().filter(|draft| draft.dirty()).map(|draft| {
-                div().flex_none().px(px(10.)).py(px(6.)).text_size(px(12.)).text_color(theme.text_muted)
+                div().flex_none().px(theme.spacing(DynamicSpacing::Base06) * 2.).py(theme.spacing(crate::theme::DynamicSpacing::Base06)).text_size(LabelSize::Small.rems()).text_color(theme.text_muted)
                     .child(draft.error.clone().unwrap_or_else(|| "Saving…".into()))
                     .when(draft.error.is_some(), |status| {
-                        status.child(div().flex().gap(px(4.))
+                        status.child(div().flex().gap(theme.spacing(crate::theme::DynamicSpacing::Base04))
                             .child(button("retry-file-save", None, "Retry", &theme)
                                 .on_click(cx.listener(|preview, _, _, cx| preview.retry_save(cx))))
                             .child(button("copy-file-draft", None, "Copy draft", &theme)
@@ -1218,7 +1264,7 @@ impl Render for FilePreview {
                                 }))))
                     })
             }))
-            .children(self.line_comment.as_ref().map(|comment| self.render_line_comment(comment, &theme, cx)))
+            .children(self.line_comment.as_ref().map(|comment| self.render_line_comment(comment, window, &theme, cx)))
             .child(div().flex_1().min_h_0().min_w_0().child(body))
     }
 }
@@ -1227,6 +1273,83 @@ impl Render for FilePreview {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[cfg(feature = "dev-control")]
+    use crate::{store::ThreadState, thread::Thread, thread_view::ThreadView};
+    #[cfg(feature = "dev-control")]
+    use gpui::{point, size, Entity, Modifiers, MouseButton, TestAppContext};
+
+    #[cfg(feature = "dev-control")]
+    struct TreeAndChat {
+        files: Entity<FilesSurface>,
+        view: Entity<ThreadView>,
+        thread: Entity<Thread>,
+    }
+
+    #[cfg(feature = "dev-control")]
+    impl Render for TreeAndChat {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .size_full()
+                .child(div().w(px(180.)).flex_none().child(self.files.clone()))
+                .child(div().flex_1().min_w_0().child(self.view.clone()))
+        }
+    }
+
+    #[cfg(feature = "dev-control")]
+    #[test]
+    fn project_tree_file_can_be_dragged_to_the_composer() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("example.rs"), "fn main() {}\n").unwrap();
+
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(temp.path().join("settings.json"), cx);
+            theme::install_test_theme(cx);
+            crate::engine::init(micro_session::SessionStore::new(temp.path()), cx);
+        });
+        let (both, cx) = app.add_window_view(|window, cx| {
+            let files = cx.new(|cx| FilesSurface::new(root.clone(), cx));
+            let thread = cx.new(|_| Thread::new(root.clone(), ThreadState::new("Drag", None)));
+            let view = cx.new(|cx| ThreadView::new(thread.clone(), window, cx));
+            TreeAndChat {
+                files,
+                view,
+                thread,
+            }
+        });
+        cx.simulate_resize(size(px(820.), px(600.)));
+        both.update(cx, |both, cx| {
+            both.view
+                .update(cx, |view, cx| view.set_canvas_width(px(640.), false, cx));
+        });
+        cx.run_until_parked();
+
+        let from = cx.debug_bounds("files-last-row").unwrap().center();
+        let to = cx.debug_bounds("message-editor").unwrap().center();
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(
+            from + point(px(8.), px(0.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+
+        both.read_with(cx, |both, cx| {
+            let files = &both.thread.read(cx).state.draft.files;
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].name, "example.rs");
+            assert_eq!(
+                fs::read_to_string(&files[0].path).unwrap(),
+                "fn main() {}\n"
+            );
+        });
+    }
 
     #[cfg(feature = "dev-control")]
     #[test]

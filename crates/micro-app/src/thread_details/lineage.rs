@@ -4,7 +4,8 @@ use super::{
 };
 use crate::components::{icon, tooltip};
 use crate::theme::{self, Theme};
-use gpui::{div, prelude::*, px, AnyElement, Context};
+use crate::theme::{ButtonSize, DynamicSpacing, IconSize};
+use gpui::{div, prelude::*, AnyElement, Context};
 use micro_types::{ChildAgentActivity, ChildAgentStatus};
 
 impl ThreadDetails {
@@ -112,10 +113,10 @@ fn child_row(child: &ChildAgentActivity, theme: &Theme, cx: &Context<ThreadDetai
                 .aria_label(format!("Stop subagent {}", child.task))
                 .tab_index(0)
                 .absolute()
-                .right(px(4.))
-                .top(px(4.))
-                .size(px(24.))
-                .rounded(theme::RADIUS_MD)
+                .right(theme.spacing(DynamicSpacing::Base04))
+                .top(theme.spacing(DynamicSpacing::Base04))
+                .size(ButtonSize::Default.rems())
+                .rounded(theme::sizes::RADIUS_MD)
                 .border_1()
                 .border_color(theme.control_border())
                 .flex()
@@ -128,7 +129,11 @@ fn child_row(child: &ChildAgentActivity, theme: &Theme, cx: &Context<ThreadDetai
                 .hover(move |style| style.bg(hover).border_color(error_border).opacity(1.))
                 .cursor_pointer()
                 .tooltip(tooltip("Stop subagent"))
-                .child(icon("square", px(12.), theme.error_foreground()))
+                .child(icon(
+                    "square",
+                    IconSize::XSmall.px(theme),
+                    theme.error_foreground(),
+                ))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.stop_propagation();
                     if !micro_runtime::runtime::stop_child(&id) {

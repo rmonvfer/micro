@@ -11,42 +11,221 @@ use chrome::{SidebarChromeFooter, SidebarChromeHeader};
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use gpui::{
     deferred, div, point, prelude::*, px, AnyElement, ClickEvent, Context, DragMoveEvent,
-    Focusable, Hsla, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
+    FocusHandle, Focusable, Global, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, Window,
 };
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     components::{
-        icon, icon_button, menu_caption, menu_choice, menu_item, menu_separator, menu_surface,
-        spinner, tooltip, DragPreview,
+        icon, icon_button, menu_caption, menu_choice, menu_separator, menu_surface, spinner,
+        tooltip, DragPreview,
     },
     git,
     settings::{ProjectOrder, SettingsStore},
     store::{now_ms, project_name},
     tabs::{Entry, GroupId, Row, TabColor, TabDestination, TabIcon, TabId, TabLayout},
     theme::{self, Theme},
+    thread::{Thread, ThreadStatus, TurnOutcome},
+    transcript::Entry as TranscriptEntry,
     workspace::{
         is_present, place_name, AddProject, MenuKind, OpenEarlierSession, Target, Workspace,
     },
 };
 
 /// Indentation of threads inside a group.
-const GROUP_INDENT: f32 = 16.;
+const GROUP_INDENT: gpui::Rems = gpui::rems(0.75);
 /// How many recent projects the new thread menu offers.
 const MENU_PROJECTS: usize = 8;
 const FOLDER_PREVIEW: usize = 6;
+const ROW_GUTTER: theme::DynamicSpacing = theme::DynamicSpacing::Base06;
+
+pub(crate) fn navigation_selection(theme: &Theme) -> Hsla {
+    theme
+        .panel_background
+        .blend(theme.text_accent.opacity(0.14))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ThreadRow {
-    Card,
+    Default,
     Folder,
     Slim,
     Search,
+}
+
+pub(crate) struct SidebarNavigation {
+    handles: HashMap<TabId, FocusHandle>,
+    rows: Vec<(TabId, usize)>,
+    project_scope: FocusHandle,
+    new_thread: FocusHandle,
+    command_palette: FocusHandle,
+    menu: FocusHandle,
+}
+
+impl SidebarNavigation {
+    pub(crate) fn new(cx: &gpui::App) -> Self {
+        Self {
+            handles: HashMap::new(),
+            rows: Vec::new(),
+            project_scope: cx.focus_handle(),
+            new_thread: cx.focus_handle(),
+            command_palette: cx.focus_handle(),
+            menu: cx.focus_handle(),
+        }
+    }
+
+    pub(crate) fn menu_contains_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.menu.contains_focused(window, cx)
+    }
+}
+
+#[derive(Default)]
+struct SidebarRows {
+    elements: Vec<AnyElement>,
+    threads: Vec<(TabId, usize)>,
+}
+
+impl SidebarRows {
+    fn push_thread(&mut self, id: TabId, element: AnyElement) {
+        self.threads.push((id, self.elements.len()));
+        self.elements.push(element);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ThreadActivity {
+    Waiting,
+    Failed,
+    Running,
+    Unread,
+    Complete,
+}
+
+impl ThreadActivity {
+    fn for_thread(thread: &Thread, unread: bool) -> Option<Self> {
+        if thread.needs_answer() {
+            Some(Self::Waiting)
+        } else if thread.failure.is_some()
+            || matches!(thread.status, ThreadStatus::Failed(_))
+            || thread.turn_outcome == TurnOutcome::Failed
+        {
+            Some(Self::Failed)
+        } else if thread.is_running() {
+            Some(Self::Running)
+        } else if unread {
+            Some(Self::Unread)
+        } else if thread.turn_outcome == TurnOutcome::Complete
+            && thread
+                .transcript
+                .entries
+                .iter()
+                .rev()
+                .find(|entry| {
+                    matches!(
+                        entry,
+                        TranscriptEntry::User { .. } | TranscriptEntry::Assistant { .. }
+                    )
+                })
+                .is_some_and(|entry| matches!(entry, TranscriptEntry::Assistant { .. }))
+        {
+            Some(Self::Complete)
+        } else {
+            None
+        }
+    }
+
+    fn stays_visible(self) -> bool {
+        self != Self::Complete
+    }
+
+    fn appearance(self, theme: &Theme) -> (&'static str, &'static str, Hsla) {
+        match self {
+            Self::Waiting => ("circle-alert", "Input needed", theme.warning()),
+            Self::Failed => ("circle-x", "Failed", theme.error()),
+            Self::Running => ("loader-circle", "Running", theme.text_accent),
+            Self::Unread => ("circle", "Unread", theme.text_accent),
+            Self::Complete => ("circle-check", "Completed", theme.text_muted),
+        }
+    }
+}
+
+#[derive(Default)]
+struct SidebarBranches {
+    entries: HashMap<PathBuf, (Instant, Option<String>)>,
+    pending: bool,
+}
+
+impl Global for SidebarBranches {}
+
+impl SidebarBranches {
+    fn refresh(paths: BTreeSet<PathBuf>, cx: &mut Context<Workspace>) {
+        const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+
+        let now = Instant::now();
+        let cache = cx.default_global::<Self>();
+        if cache.pending {
+            return;
+        }
+        let pending: Vec<_> = paths
+            .into_iter()
+            .filter(|path| {
+                cache.entries.get(path).is_none_or(|(checked_at, _)| {
+                    now.duration_since(*checked_at) >= REFRESH_INTERVAL
+                })
+            })
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        cache.pending = true;
+        cx.spawn(async move |_, cx| {
+            let branches = cx
+                .background_executor()
+                .spawn(async move {
+                    pending
+                        .into_iter()
+                        .map(|path| {
+                            let branch = git::current_branch(&path);
+                            (path, branch)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            cx.update(|cx| {
+                let cache = cx.default_global::<Self>();
+                cache.pending = false;
+                let now = Instant::now();
+                let mut changed = false;
+                for (path, branch) in branches {
+                    let entry = cache.entries.entry(path).or_insert((now, None));
+                    changed |= entry.1 != branch;
+                    *entry = (now, branch);
+                }
+                if changed {
+                    cx.refresh_windows();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn branch(thread: &Thread, cx: &gpui::App) -> Option<String> {
+        if thread.state.chat {
+            return None;
+        }
+        cx.try_global::<Self>()?
+            .entries
+            .get(&thread.cwd())?
+            .1
+            .clone()
+    }
 }
 
 #[derive(Default)]
@@ -144,11 +323,20 @@ struct FolderPreview {
     can_show_less: bool,
 }
 
+struct FolderHeader<'a> {
+    path: &'a Path,
+    collapsed: bool,
+    hidden: usize,
+    activities: &'a [ThreadActivity],
+    follows_row: bool,
+}
+
 fn folder_preview(
     rows: &[Row],
     collapsed: bool,
     show_all: bool,
     active: Option<TabId>,
+    attention: &BTreeSet<TabId>,
 ) -> FolderPreview {
     let limit = if collapsed { 0 } else { FOLDER_PREVIEW };
     let mut seen = 0;
@@ -160,7 +348,8 @@ fn folder_preview(
             Row::Group(_) if !collapsed => visible.push(row),
             Row::Group(_) => {}
             Row::Tab { id, group } => {
-                let overflow = seen >= limit && Some(id) != active;
+                let overflow =
+                    seen >= limit && Some(id) != active && (collapsed || !attention.contains(&id));
                 seen += 1;
                 if overflow && (collapsed || !show_all) {
                     hidden.push(id);
@@ -185,8 +374,8 @@ fn folder_preview(
 
 /// Payload while a thread row is being dragged.
 #[derive(Clone)]
-struct DraggedThread {
-    id: TabId,
+pub(crate) struct DraggedThread {
+    pub(crate) id: TabId,
     label: SharedString,
 }
 
@@ -298,16 +487,82 @@ pub(crate) fn project_monogram(name: &str, theme: &Theme) -> gpui::Div {
         .size(px(16.))
         .items_center()
         .justify_center()
-        .rounded(theme::RADIUS_SM)
+        .rounded(theme::sizes::RADIUS_SM)
         .bg(color.opacity(0.14))
         .text_color(color)
         .font_family(theme::FONT_FAMILY)
         .font_weight(gpui::FontWeight::BOLD)
-        .text_size(px(8.25))
+        .text_size(crate::theme::LabelSize::XSmall.rems())
         .child(project_initials(name))
 }
 
 impl Workspace {
+    pub(crate) fn sidebar_thread_focus(&self, id: TabId) -> Option<&FocusHandle> {
+        self.sidebar_navigation.handles.get(&id)
+    }
+
+    fn sidebar_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let navigation = &self.sidebar_navigation;
+        let row = navigation
+            .rows
+            .iter()
+            .position(|(id, _)| navigation.handles[id].is_focused(window));
+        if key == "f10"
+            && event.keystroke.modifiers.shift
+            && !event.is_held
+            && let Some(index) = row
+        {
+            let (id, child_index) = navigation.rows[index];
+            if let Some(bounds) = self.sidebar_scroll.bounds_for_item(child_index) {
+                let focus = navigation.handles[&id].clone();
+                self.open_context_menu_from(
+                    MenuKind::Thread(id),
+                    point(bounds.left() + px(12.), bounds.bottom()),
+                    focus,
+                    cx,
+                );
+                window.focus(&self.sidebar_navigation.menu, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let from_filter = self.thread_search.focus_handle(cx).is_focused(window);
+        if row.is_some() && key == "escape" && !event.is_held {
+            window.focus(&self.thread_search.focus_handle(cx), cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        let Some(last) = navigation.rows.len().checked_sub(1) else {
+            return;
+        };
+        let next = match (key, row, from_filter) {
+            ("down", None, true) => 0,
+            ("up", None, true) => last,
+            ("down", Some(index), _) => (index + 1).min(last),
+            ("up", Some(index), _) => index.saturating_sub(1),
+            ("home", Some(_), _) => 0,
+            ("end", Some(_), _) => last,
+            _ => return,
+        };
+        let (id, child_index) = navigation.rows[next];
+        self.sidebar_scroll.scroll_to_item(child_index);
+        window.focus(&navigation.handles[&id], cx);
+        cx.notify();
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
     /// Rows currently shown, after applying the search query.
     pub(crate) fn visible_rows(&self, cx: &gpui::App) -> Vec<Row> {
         let query = self.thread_search.read(cx).text().to_string();
@@ -384,23 +639,39 @@ impl Workspace {
         }
         let searching = !self.thread_search.read(cx).text().trim().is_empty();
         let selected = self.sidebar_selection(cx);
-        let mut rows = Vec::new();
+        let tracks_branches = SettingsStore::get(cx).sidebar_multiline_folder_rows;
+        if tracks_branches {
+            let paths = self
+                .threads
+                .values()
+                .map(|thread| thread.read(cx))
+                .filter(|thread| !thread.state.chat)
+                .map(Thread::cwd)
+                .collect();
+            SidebarBranches::refresh(paths, cx);
+        }
+        self.sidebar_navigation
+            .handles
+            .retain(|id, _| self.threads.contains_key(id));
+        for id in self.threads.keys().copied() {
+            self.sidebar_navigation
+                .handles
+                .entry(id)
+                .or_insert_with(|| cx.focus_handle());
+        }
+        let mut rows = SidebarRows::default();
         let mut settled = Vec::new();
         if searching {
             for row in self.visible_rows(cx) {
                 if let Row::Tab { id, .. } = row {
-                    rows.push(self.render_thread_row(
+                    rows.push_thread(
                         id,
-                        None,
-                        ThreadRow::Search,
-                        selected,
-                        theme,
-                        cx,
-                    ));
+                        self.render_thread_row(id, None, ThreadRow::Search, selected, theme, cx),
+                    );
                 }
             }
         } else {
-            let projects = self
+            let projects: HashMap<_, _> = self
                 .threads
                 .iter()
                 .filter(|(id, _)| self.show_in_sidebar(**id, cx))
@@ -423,18 +694,61 @@ impl Workspace {
                 SettingsStore::get(cx).sidebar_project_folders,
             );
             if !tree.pinned.is_empty() {
-                rows.push(
+                rows.elements.push(
                     div()
-                        .px(px(12.))
-                        .py(px(6.))
-                        .text_size(px(11.))
+                        .id("sidebar-pinned-heading")
+                        .debug_selector(|| "sidebar-pinned-heading".into())
+                        .role(gpui::Role::Heading)
+                        .flex()
+                        .items_center()
+                        .gap(theme.spacing(crate::theme::DynamicSpacing::Base06))
+                        .px(theme.spacing(crate::theme::DynamicSpacing::Base12))
+                        .py(theme.spacing(crate::theme::DynamicSpacing::Base06))
+                        .text_size(crate::theme::LabelSize::Small.rems())
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.text_muted)
+                        .child(icon(
+                            "pin",
+                            theme::IconSize::XSmall.rems(),
+                            theme.text_muted,
+                        ))
                         .child("Pinned")
                         .into_any_element(),
                 );
-                self.append_tree_rows(tree.pinned, ThreadRow::Card, selected, &mut rows, theme, cx);
+                self.append_tree_rows(
+                    tree.pinned,
+                    ThreadRow::Default,
+                    selected,
+                    &mut rows,
+                    theme,
+                    cx,
+                );
             }
-            self.append_tree_rows(tree.loose, ThreadRow::Card, selected, &mut rows, theme, cx);
+            self.append_tree_rows(
+                tree.loose,
+                ThreadRow::Default,
+                selected,
+                &mut rows,
+                theme,
+                cx,
+            );
+            let mut activities = HashMap::<_, Vec<ThreadActivity>>::new();
+            let mut attention = BTreeSet::new();
+            for (id, project) in &projects {
+                let thread = &self.threads[id];
+                let Some(activity) = ThreadActivity::for_thread(
+                    thread.read(cx),
+                    self.unread.contains(&thread.entity_id()),
+                ) else {
+                    continue;
+                };
+                if activity.stays_visible() {
+                    attention.insert(*id);
+                }
+                if let Some(project) = project {
+                    activities.entry(project).or_default().push(activity);
+                }
+            }
             for (project, children) in tree.folders {
                 let collapsed = self.collapsed_projects.contains(&project);
                 let preview = folder_preview(
@@ -442,15 +756,24 @@ impl Workspace {
                     collapsed,
                     self.show_all_projects.contains(&project),
                     selected,
+                    &attention,
                 );
-                rows.push(self.render_folder_header(
-                    &project,
-                    collapsed,
-                    &preview.hidden,
-                    !rows.is_empty(),
-                    theme,
-                    cx,
-                ));
+                rows.elements.push(
+                    self.render_folder_header(
+                        FolderHeader {
+                            path: &project,
+                            collapsed,
+                            hidden: preview.hidden.len(),
+                            activities: activities
+                                .get(&project)
+                                .map(Vec::as_slice)
+                                .unwrap_or_default(),
+                            follows_row: !rows.elements.is_empty(),
+                        },
+                        theme,
+                        cx,
+                    ),
+                );
                 self.append_tree_rows(
                     preview.rows,
                     ThreadRow::Folder,
@@ -460,7 +783,12 @@ impl Workspace {
                     cx,
                 );
                 if !collapsed && (!preview.hidden.is_empty() || preview.can_show_less) {
-                    rows.push(self.render_folder_reveal(&project, preview.hidden.len(), theme, cx));
+                    rows.elements.push(self.render_folder_reveal(
+                        &project,
+                        preview.hidden.len(),
+                        theme,
+                        cx,
+                    ));
                 }
             }
             settled = tree.settled;
@@ -471,7 +799,18 @@ impl Workspace {
         let control_border = theme.control_border();
         let accent = theme.text_accent;
         let scoped = !self.sidebar_project_scope.is_empty();
-        let empty = rows.is_empty() && settled.is_empty();
+        let empty = rows.elements.is_empty() && settled.is_empty();
+        if !searching && self.settled_expanded {
+            // The drop target and settled header precede the settled rows in the scroll view.
+            let first = rows.elements.len() + 2;
+            rows.threads.extend(
+                settled
+                    .iter()
+                    .enumerate()
+                    .map(|(index, id)| (*id, first + index)),
+            );
+        }
+        self.sidebar_navigation.rows = rows.threads;
         div()
             .relative()
             .flex()
@@ -479,16 +818,15 @@ impl Workspace {
             .flex_none()
             .w(width)
             .h_full()
-            .bg(theme.title_bar)
-            .border_r_1()
-            .border_color(theme.hairline())
+            .bg(theme.panel_background)
+            .on_key_down(cx.listener(Self::sidebar_key_down))
             .child(
                 SidebarChromeHeader {
+                    width,
                     workspace: self,
                     searching,
-                    focused: self.thread_search.focus_handle(cx).is_focused(window),
                 }
-                .render(theme, cx),
+                .render(theme, window, cx),
             )
             .when(empty, |sidebar| {
                 let no_projects = self.recent_projects.is_empty()
@@ -516,11 +854,11 @@ impl Workspace {
                         .flex_none()
                         .flex_col()
                         .items_center()
-                        .gap(px(8.))
-                        .px(px(8.))
-                        .py(px(24.))
+                        .gap(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                        .px(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                        .py(theme.spacing(crate::theme::DynamicSpacing::Base24))
                         .text_center()
-                        .text_size(theme::TEXT_SMALL)
+                        .text_size(theme::LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .child(label)
                         .when(!searching && (no_projects || scoped), |empty| {
@@ -529,21 +867,25 @@ impl Workspace {
                                     .id("sidebar-empty-action")
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.))
+                                    .gap(theme.spacing(crate::theme::DynamicSpacing::Base06))
                                     .cursor_pointer()
                                     .border_1()
                                     .border_color(control_border)
                                     .bg(control_fill)
-                                    .rounded(theme::RADIUS_MD)
-                                    .px(px(10.))
-                                    .py(px(4.))
-                                    .text_size(px(11.))
+                                    .rounded(theme::sizes::RADIUS_MD)
+                                    .px(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                                    .py(theme.spacing(crate::theme::DynamicSpacing::Base04))
+                                    .text_size(crate::theme::LabelSize::Small.rems())
                                     .text_color(theme.text)
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .hover(move |style| style.bg(hover))
                                     .active(move |style| style.bg(active))
                                     .when(!scoped, |action| {
-                                        action.child(icon("plus", px(12.), theme.text_muted))
+                                        action.child(icon(
+                                            "plus",
+                                            crate::theme::IconSize::XSmall.rems(),
+                                            theme.text_muted,
+                                        ))
                                     })
                                     .child(if scoped {
                                         "Show all projects"
@@ -567,20 +909,23 @@ impl Workspace {
             .child(
                 div()
                     .id("sidebar-threads")
+                    .debug_selector(|| "sidebar-threads".into())
+                    .on_scroll(cx.listener(Workspace::swipe_history))
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_scroll)
-                    .children(rows)
+                    .pt(theme.spacing(ROW_GUTTER))
+                    .children(rows.elements)
                     // The space below the last row: dropping here moves to the end.
                     .child(
                         div()
                             .id("sidebar-threads-end")
                             .flex_1()
-                            .min_h(px(8.))
-                            .mx(px(6.))
+                            .min_h(theme.spacing(ROW_GUTTER))
+                            .mx(theme.spacing(ROW_GUTTER))
                             .border_t_2()
                             .border_color(gpui::transparent_black())
                             .drag_over::<DraggedThread>(move |style, _, _, _| {
@@ -618,9 +963,11 @@ impl Workspace {
             )
             .child(
                 SidebarChromeFooter {
+                    width,
+                    palette_focus: self.sidebar_navigation.command_palette.clone(),
                     settings_open: self.settings_open(),
                 }
-                .render(theme, cx),
+                .render(theme, window, cx),
             )
     }
 
@@ -768,7 +1115,7 @@ fn drop_indicator(zone: DropZone, accent: Hsla) -> impl IntoElement {
             .bg(accent),
         DropZone::Combine => marker
             .inset_0()
-            .rounded(theme::RADIUS_MD)
+            .rounded(theme::sizes::RADIUS_MD)
             .bg(accent.opacity(0.12))
             .border_1()
             .border_color(accent.opacity(0.6)),
@@ -851,6 +1198,126 @@ mod tests {
 
     #[cfg(feature = "dev-control")]
     #[test]
+    fn sidebar_keyboard_follows_visible_thread_order_and_restores_menu_focus() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = micro_session::SessionStore::new(directory.path().join("sessions"));
+        let mut pinned = crate::store::ThreadState::new("Pinned thread", None);
+        let mut unread = crate::store::ThreadState::new("Unread thread", None);
+        let mut running = crate::store::ThreadState::new("Running thread", None);
+        pinned.chat = true;
+        unread.chat = true;
+        running.chat = true;
+        unread.unread = true;
+        let saved = crate::store::AppState {
+            active_thread: Some(pinned.key.clone()),
+            sidebar_open: true,
+            entries: [(running, false), (unread, false), (pinned, true)]
+                .into_iter()
+                .map(|(state, pinned)| {
+                    crate::store::EntryState::Thread(crate::store::SavedThread {
+                        project: directory.path().into(),
+                        state,
+                        style: TabStyle {
+                            pinned,
+                            ..Default::default()
+                        },
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        };
+        crate::store::save(&store, &saved).unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::init(cx);
+            crate::automations::init(cx);
+            crate::engine::init(store, cx);
+            crate::bind_keys(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (owner, cx) = app.add_window_view(Workspace::new);
+        owner.update_in(cx, |workspace, _, cx| {
+            workspace.sidebar_width = px(360.);
+            workspace
+                .threads
+                .values()
+                .find(|thread| thread.read(cx).state.title == "Running thread")
+                .unwrap()
+                .update(cx, |thread, _| thread.status = ThreadStatus::Running);
+            cx.notify();
+        });
+        for width in [1100., 810.] {
+            cx.simulate_resize(gpui::size(px(width), px(650.)));
+            cx.run_until_parked();
+            let footer = cx.debug_bounds("sidebar-footer").unwrap();
+            let commands = cx.debug_bounds("sidebar-command-palette").unwrap();
+            assert!(commands.left() >= footer.left() && commands.right() <= footer.right());
+            assert!(cx.debug_bounds("sidebar-pinned-heading").is_some());
+            assert!(cx.debug_bounds("sidebar-unread-dot").is_some());
+            assert!(cx.debug_bounds("sidebar-running-thread").is_some());
+        }
+        let title_with_focus = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let workspace = owner.read(cx);
+                workspace
+                    .sidebar_navigation
+                    .rows
+                    .iter()
+                    .find(|(id, _)| workspace.sidebar_navigation.handles[id].is_focused(window))
+                    .map(|(id, _)| workspace.threads[id].read(cx).state.title.clone())
+            })
+        };
+        cx.simulate_keystrokes("cmd-shift-f down");
+        assert_eq!(title_with_focus(cx).as_deref(), Some("Pinned thread"));
+        cx.simulate_keystrokes("end");
+        assert_eq!(title_with_focus(cx).as_deref(), Some("Unread thread"));
+        cx.simulate_keystrokes("shift-f10");
+        assert!(cx.update(|window, cx| owner.read(cx).sidebar_navigation.menu.is_focused(window)));
+        cx.simulate_keystrokes("down");
+        assert!(cx.update(|window, cx| {
+            let focus = &owner.read(cx).sidebar_navigation.menu;
+            !focus.is_focused(window) && focus.contains_focused(window, cx)
+        }));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(title_with_focus(cx).as_deref(), Some("Unread thread"));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sidebar-unread-dot").is_none());
+        assert_eq!(
+            owner.read_with(cx, |workspace, cx| {
+                workspace
+                    .active
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .state
+                    .title
+                    .clone()
+            }),
+            "Unread thread"
+        );
+
+        let commands = cx.debug_bounds("sidebar-command-palette").unwrap();
+        cx.simulate_click(commands.center(), gpui::Modifiers::default());
+        assert!(!cx.update(|window, cx| owner
+            .read(cx)
+            .sidebar_navigation
+            .command_palette
+            .is_focused(window)));
+        cx.simulate_keystrokes("escape");
+        assert!(cx.update(|window, cx| owner
+            .read(cx)
+            .sidebar_navigation
+            .command_palette
+            .is_focused(window)));
+    }
+
+    #[cfg(feature = "dev-control")]
+    #[test]
     fn mark_unread_in_thread_menu_survives_reload_until_opened() {
         let directory = tempfile::tempdir().unwrap();
         let store = micro_session::SessionStore::new(directory.path().join("sessions"));
@@ -916,6 +1383,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = micro_session::SessionStore::new(directory.path().join("sessions"));
         let project = directory.path().join("project");
+        std::fs::create_dir(&project).unwrap();
         let mut saved = crate::store::AppState {
             sidebar_open: true,
             ..Default::default()
@@ -938,11 +1406,15 @@ mod tests {
             theme::init(cx);
             crate::automations::init(cx);
             crate::engine::init(store, cx);
+            crate::bind_keys(cx);
         });
         let (workspace, cx) = app.add_window_view(Workspace::new);
         cx.run_until_parked();
         let header = cx.debug_bounds("sidebar-project-folder").unwrap();
         let child = cx.debug_bounds("sidebar-folder-row").unwrap();
+        assert!(cx.debug_bounds("sidebar-filter-shortcut").is_some());
+        assert_eq!(child.left(), header.left());
+        assert_eq!(child.right(), header.right());
         assert!(child.top() >= header.bottom());
         workspace.read_with(cx, |workspace, _| {
             assert_eq!(workspace.recent_projects, std::slice::from_ref(&project));
@@ -961,14 +1433,70 @@ mod tests {
         workspace.read_with(cx, |workspace, _| {
             assert!(!workspace.collapsed_projects.contains(&project))
         });
+
+        let options = cx.debug_bounds("sidebar-project-options").unwrap();
+        cx.simulate_click(options.center(), gpui::Modifiers::default());
+        workspace.read_with(cx, |workspace, _| {
+            assert!(matches!(
+                workspace.context_menu.as_ref().map(|menu| &menu.kind),
+                Some(MenuKind::ProjectFolder(open)) if open == &project
+            ));
+        });
+
+        cx.simulate_keystrokes("cmd-shift-f");
+        assert!(workspace.read_with(cx, |workspace, _| workspace.context_menu.is_none()));
+        assert!(cx.debug_bounds("sidebar-filter-shortcut").is_none());
+        cx.simulate_keystrokes("f i r s t");
+        assert!(workspace.read_with(cx, |workspace, cx| {
+            workspace.thread_search.read(cx).text() == "first"
+                && workspace.visible_rows(cx).len() == 1
+        }));
+        let clear = cx.debug_bounds("clear-sidebar-search").unwrap();
+        cx.simulate_click(clear.center(), gpui::Modifiers::default());
+        assert!(workspace.read_with(cx, |workspace, cx| workspace
+            .thread_search
+            .read(cx)
+            .text()
+            .is_empty()));
+        let row = cx.debug_bounds("sidebar-folder-row").unwrap();
+        cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+        cx.update(|window, app| window.simulate_next_frame(app));
+        let rename = cx.debug_bounds("sidebar-thread-rename").unwrap();
+        cx.simulate_click(rename.center(), gpui::Modifiers::default());
+        assert!(workspace.read_with(cx, |workspace, _| {
+            matches!(
+                workspace.renaming.as_ref().map(|edit| edit.target),
+                Some(Target::Thread(_))
+            )
+        }));
+
+        cx.simulate_keystrokes("escape cmd-b cmd-shift-f");
+        assert!(workspace.read_with(cx, |workspace, _| workspace.sidebar_open));
+
+        cx.simulate_mouse_move(header.center(), None, gpui::Modifiers::default());
+        cx.update(|window, app| window.simulate_next_frame(app));
+        let add = cx.debug_bounds("sidebar-project-new-thread").unwrap();
+        cx.simulate_click(add.center(), gpui::Modifiers::default());
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.threads.len(), 3);
+            assert_eq!(workspace.active.as_ref().unwrap().read(cx).project, project);
+        });
     }
 
     #[cfg(feature = "dev-control")]
     #[test]
-    fn sidebar_switches_between_cards_compact_folders_and_two_line_folders() {
+    fn sidebar_keeps_compact_rows_and_can_show_two_lines_in_folders() {
         let directory = tempfile::tempdir().unwrap();
+        let repository = git2::Repository::init(directory.path()).unwrap();
+        let tree_id = repository.index().unwrap().write_tree().unwrap();
+        let tree = repository.find_tree(tree_id).unwrap();
+        let author = git2::Signature::now("Micro", "micro@example.com").unwrap();
+        repository.set_head("refs/heads/feature/sidebar").unwrap();
+        repository
+            .commit(Some("HEAD"), &author, &author, "Initial", &tree, &[])
+            .unwrap();
         let store = micro_session::SessionStore::new(directory.path().join("sessions"));
-        let thread = crate::store::ThreadState::new("Checkout", None);
+        let thread = crate::store::ThreadState::new("Review the checkout behavior and the placement of the thread actions when the title is long", None);
         let saved = crate::store::AppState {
             sidebar_open: true,
             active_thread: Some(thread.key.clone()),
@@ -992,9 +1520,16 @@ mod tests {
         });
         let (_, cx) = app.add_window_view(Workspace::new);
         cx.run_until_parked();
+        let list = cx.debug_bounds("sidebar-threads").unwrap();
+        let row = cx.debug_bounds("sidebar-thread-row").unwrap();
+        let top = row.top() - list.top();
+        assert!(top > px(0.));
+        assert!((top - (row.left() - list.left())).abs() <= px(1.));
+        assert!((top - (list.right() - row.right())).abs() <= px(1.));
+        let rem = cx.update(|window, _| window.rem_size());
         assert_eq!(
-            cx.debug_bounds("sidebar-thread-card").unwrap().size.height,
-            px(78.)
+            cx.debug_bounds("sidebar-thread-row").unwrap().size.height,
+            rem * 2.
         );
         cx.update(|_, cx| {
             SettingsStore::update(cx, |settings| settings.sidebar_project_folders = true)
@@ -1002,25 +1537,44 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             cx.debug_bounds("sidebar-folder-row").unwrap().size.height,
-            px(36.)
+            rem * 2.
         );
-        assert!(cx.debug_bounds("sidebar-thread-card").is_none());
+        assert!(cx.debug_bounds("sidebar-thread-row").is_none());
         cx.update(|_, cx| {
             SettingsStore::update(cx, |settings| settings.sidebar_multiline_folder_rows = true)
         });
         cx.run_until_parked();
         assert_eq!(
             cx.debug_bounds("sidebar-folder-row").unwrap().size.height,
-            px(54.)
+            rem * 3.
         );
+        assert!(cx.debug_bounds("sidebar-thread-metadata").is_some());
+        assert!(cx.debug_bounds("sidebar-thread-branch").is_some());
+        let idle_title = cx.debug_bounds("sidebar-thread-title").unwrap();
+        assert!(cx.debug_bounds("sidebar-thread-actions").is_none());
+
+        let row = cx.debug_bounds("sidebar-folder-row").unwrap();
+        cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+        cx.update(|window, app| window.simulate_next_frame(app));
+        let hovered_title = cx.debug_bounds("sidebar-thread-title").unwrap();
+        let actions = cx.debug_bounds("sidebar-thread-actions").unwrap();
+        assert!(hovered_title.right() <= actions.left());
+        assert!(hovered_title.size.width < idle_title.size.width);
+
+        let outside = cx.debug_bounds("chat-header").unwrap().center();
+        cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
+        cx.update(|window, app| window.simulate_next_frame(app));
+        assert!(cx.debug_bounds("sidebar-thread-actions").is_none());
+        assert_eq!(cx.debug_bounds("sidebar-thread-title").unwrap(), idle_title);
+
         cx.update(|_, cx| {
             SettingsStore::update(cx, |settings| settings.sidebar_project_folders = false)
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("sidebar-folder-row").is_none());
         assert_eq!(
-            cx.debug_bounds("sidebar-thread-card").unwrap().size.height,
-            px(78.)
+            cx.debug_bounds("sidebar-thread-row").unwrap().size.height,
+            rem * 2.
         );
     }
 
@@ -1164,17 +1718,52 @@ mod tests {
             })
             .collect();
         let active = Some(TabId::new(8));
-        let partial = folder_preview(&rows, false, false, active);
+        let partial = folder_preview(&rows, false, false, active, &BTreeSet::new());
         assert_eq!(partial.rows, [&rows[..6], &rows[8..]].concat());
         assert_eq!(partial.hidden, [TabId::new(6), TabId::new(7)]);
-        let closed = folder_preview(&rows, true, true, active);
+        let closed = folder_preview(&rows, true, true, active, &BTreeSet::new());
         assert_eq!(closed.rows, rows[8..]);
         assert_eq!(closed.hidden.len(), 8);
         assert!(!closed.can_show_less);
-        let expanded = folder_preview(&rows, false, true, active);
+        let expanded = folder_preview(&rows, false, true, active, &BTreeSet::new());
         assert!(expanded.hidden.is_empty());
         assert!(expanded.can_show_less);
         assert_eq!(expanded.rows, rows);
+    }
+
+    #[test]
+    fn folder_preview_keeps_attention_visible_without_reordering_threads() {
+        let tabs: Vec<_> = (0..10).map(TabId::new).collect();
+        let rows: Vec<_> = tabs
+            .iter()
+            .map(|&id| Row::Tab { id, group: None })
+            .collect();
+        let attention = BTreeSet::from([tabs[7], tabs[8]]);
+        let preview = folder_preview(&rows, false, false, None, &attention);
+        assert_eq!(preview.rows, [&rows[..6], &rows[7..9]].concat());
+        assert_eq!(preview.hidden, [tabs[6], tabs[9]]);
+        let hidden = folder_preview(&rows, true, false, None, &attention);
+        assert!(hidden.rows.is_empty());
+    }
+
+    #[test]
+    fn thread_activity_distinguishes_running_failed_and_completed_threads() {
+        let mut thread = Thread::new(
+            PathBuf::from("/project"),
+            crate::store::ThreadState::new("Thread", None),
+        );
+        assert_eq!(ThreadActivity::for_thread(&thread, false), None);
+        thread.status = ThreadStatus::Running;
+        assert!(ThreadActivity::for_thread(&thread, false) == Some(ThreadActivity::Running));
+        thread.status = ThreadStatus::Failed("error".into());
+        assert!(ThreadActivity::for_thread(&thread, true) == Some(ThreadActivity::Failed));
+        thread.status = ThreadStatus::Idle;
+        thread.transcript.entries.push(TranscriptEntry::Assistant {
+            blocks: vec![crate::transcript::Block::Text("Project checked".into())],
+            streaming: Default::default(),
+        });
+        assert!(ThreadActivity::for_thread(&thread, true) == Some(ThreadActivity::Unread));
+        assert!(ThreadActivity::for_thread(&thread, false) == Some(ThreadActivity::Complete));
     }
 
     #[test]

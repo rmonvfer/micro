@@ -1,24 +1,46 @@
 use gpui::{
-    div, point, prelude::*, px, ClickEvent, Context, Div, Focusable, MouseButton, Stateful,
+    div, point, prelude::*, px, ClickEvent, Context, Div, FocusHandle, Focusable, MouseButton,
+    OperatingSystem, Stateful, Window,
 };
 
 use super::project_monogram;
 use crate::{
-    components::{icon, icon_button, spinner, tooltip},
+    components::{icon, icon_button, spinner, tooltip, Button, IconButton, KeyBinding},
     store::project_name,
-    theme::{self, Theme},
-    workspace::{MenuKind, OpenSettings, Workspace},
+    theme::{self, ActiveThemeExt as _, ButtonSize, DynamicSpacing, IconSize, LabelSize, Theme},
+    workspace::{FocusSidebarFilter, MenuKind, OpenPalette, OpenSettings, Workspace},
 };
 
 pub(super) struct SidebarChromeHeader<'a> {
+    pub(super) width: gpui::Pixels,
     pub(super) workspace: &'a Workspace,
     pub(super) searching: bool,
-    pub(super) focused: bool,
 }
 
 impl SidebarChromeHeader<'_> {
-    pub(super) fn render(self, theme: &Theme, cx: &mut Context<Workspace>) -> Div {
+    pub(super) fn render(self, theme: &Theme, window: &Window, cx: &mut Context<Workspace>) -> Div {
         let workspace = self.workspace;
+        let focused = workspace.thread_search.focus_handle(cx).is_focused(window);
+        let rem = crate::settings::SettingsStore::ui_rem_size(cx);
+        let shortcut = if focused || self.searching || self.width < rem * 16. {
+            None
+        } else {
+            window
+                .highest_precedence_binding_for_action(&FocusSidebarFilter)
+                .map(|binding| {
+                    let keys = binding
+                        .keystrokes()
+                        .iter()
+                        .map(|key| key.unparse(OperatingSystem::Mac))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    KeyBinding::new(keys)
+                        .render(theme)
+                        .debug_selector(|| "sidebar-filter-shortcut".into())
+                })
+        };
+        let icon_small = IconSize::Small.rems().to_pixels(rem);
+        let icon_xsmall = IconSize::XSmall.rems().to_pixels(rem);
         let colors = theme.sidebar_search();
         let creating = workspace.creating_worktree.is_some();
         let menu_open = workspace
@@ -46,42 +68,38 @@ impl SidebarChromeHeader<'_> {
                 .values()
                 .any(|thread| !thread.read(cx).state.chat);
         div()
+            .debug_selector(|| "sidebar-header".into())
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
-            .px(px(8.))
-            .h(px(48.))
+            .gap(DynamicSpacing::Base04.rems(cx))
+            .pl(DynamicSpacing::Base06.rems(cx) * 2.)
+            .pr(DynamicSpacing::Base06.rems(cx))
+            .h(theme.panel_toolbar_height())
+            .border_b_1()
+            .border_color(if focused {
+                colors.ring
+            } else {
+                theme.border_variant
+            })
             .child(
                 div()
                     .id("sidebar-search")
+                    .debug_selector(|| "sidebar-search".into())
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(px(8.))
-                    .h(px(32.))
-                    .px(px(8.))
-                    .rounded(theme::RADIUS_MD)
-                    .border_1()
-                    .border_color(if self.focused {
-                        theme.text_accent
-                    } else {
-                        theme.control_border()
-                    })
+                    .gap(DynamicSpacing::Base06.rems(cx))
+                    .h(ButtonSize::Medium.rems())
                     .cursor_text()
-                    .bg(theme.control_fill())
-                    .hover({
-                        let hover = theme.control_hover();
-                        move |style| style.bg(hover)
-                    })
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         window.focus(&this.thread_search.focus_handle(cx), cx);
                     }))
                     .child(icon(
                         "search",
-                        px(16.),
-                        if self.focused {
+                        icon_small,
+                        if focused {
                             colors.text
                         } else {
                             colors.placeholder
@@ -93,11 +111,13 @@ impl SidebarChromeHeader<'_> {
                             .min_w_0()
                             .child(workspace.thread_search.clone()),
                     )
+                    .children(shortcut)
                     .when(self.searching, |row| {
                         row.child(
                             icon_button("clear-sidebar-search", "x", theme)
-                                .size(px(18.))
-                                .rounded(theme::RADIUS_SM)
+                                .debug_selector(|| "clear-sidebar-search".into())
+                                .size(ButtonSize::Compact.rems())
+                                .rounded(theme::sizes::RADIUS_SM)
                                 .tooltip(tooltip("Clear search"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.thread_search
@@ -108,17 +128,26 @@ impl SidebarChromeHeader<'_> {
                     }),
             )
             .when(has_projects, |header| {
-                let active_fill = theme.control_active();
+                let active_fill = theme.ghost_element_active;
                 let control_border = theme.control_border();
                 header.child(
                     sidebar_button("sidebar-project-menu", theme)
-                        .size(px(28.))
+                        .size(ButtonSize::Medium.rems())
+                        .role(gpui::Role::Button)
+                        .aria_label(scope_label.clone())
+                        .aria_expanded(menu_open)
+                        .tab_index(0)
+                        .track_focus(&workspace.sidebar_navigation.project_scope)
                         .tooltip(tooltip(scope_label))
                         .when(menu_open || scoped, |button| {
                             button.bg(active_fill).border_color(control_border)
                         })
                         .when(!scoped, |button| {
-                            button.child(icon("folder", px(16.), theme.text_muted))
+                            button.child(icon(
+                                "sliders-horizontal",
+                                IconSize::Medium.rems(),
+                                theme.text_muted,
+                            ))
                         })
                         .children(
                             workspace
@@ -140,12 +169,16 @@ impl SidebarChromeHeader<'_> {
                         .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                             this.project_search
                                 .update(cx, |input, cx| input.set_text("", cx));
-                            this.open_context_menu(
+                            this.open_context_menu_from(
                                 MenuKind::ProjectScope,
                                 point(
                                     event.position().x - px(14.),
-                                    theme::TITLEBAR_HEIGHT + px(42.),
+                                    theme::title_bar_height(window)
+                                        + cx.theme()
+                                            .panel_toolbar_height()
+                                            .to_pixels(window.rem_size()),
                                 ),
+                                this.sidebar_navigation.project_scope.clone(),
                                 cx,
                             );
                             window.focus(&this.project_search.focus_handle(cx), cx);
@@ -157,37 +190,37 @@ impl SidebarChromeHeader<'_> {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(28.))
+                    .size(ButtonSize::Medium.rems())
                     .child(spinner(
                         "sidebar-creating-worktree",
-                        theme::ICON_XSMALL,
+                        icon_xsmall,
                         theme.text_muted,
                     ))
                     .into_any_element()
             } else {
-                let fill = theme.control_fill();
-                let border = theme.control_border();
-                sidebar_button("sidebar-new-thread", theme)
-                    .size(px(30.))
-                    .rounded(theme::RADIUS_MD)
-                    .border_1()
-                    .border_color(border)
-                    .bg(fill)
-                    .child(icon("square-pen", px(15.), theme.text))
+                IconButton::new("sidebar-new-thread", "plus")
+                    .size(ButtonSize::Medium)
+                    .render(theme)
+                    .track_focus(&workspace.sidebar_navigation.new_thread)
                     .tooltip(tooltip("New thread · ⌘N"))
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         let current = this.active_project(cx);
                         if let Some(project) = current.filter(|_| event.modifiers().shift) {
                             this.start_default_thread(Some(project), window, cx);
                         } else {
-                            this.open_context_menu(
+                            this.open_context_menu_from(
                                 MenuKind::NewThread,
                                 point(
                                     event.position().x - px(14.),
-                                    theme::TITLEBAR_HEIGHT + px(42.),
+                                    theme::title_bar_height(window)
+                                        + cx.theme()
+                                            .panel_toolbar_height()
+                                            .to_pixels(window.rem_size()),
                                 ),
+                                this.sidebar_navigation.new_thread.clone(),
                                 cx,
                             );
+                            window.focus(&this.sidebar_navigation.menu, cx);
                         }
                     }))
                     .into_any_element()
@@ -196,35 +229,39 @@ impl SidebarChromeHeader<'_> {
 }
 
 pub(super) struct SidebarChromeFooter {
+    pub(super) width: gpui::Pixels,
+    pub(super) palette_focus: FocusHandle,
     pub(super) settings_open: bool,
 }
 
 impl SidebarChromeFooter {
-    pub(super) fn render(self, theme: &Theme, cx: &mut Context<Workspace>) -> Div {
-        let hover = theme.control_hover();
-        let active = theme.control_active();
+    pub(super) fn render(self, theme: &Theme, window: &Window, cx: &mut Context<Workspace>) -> Div {
+        let hover = theme.ghost_hover;
+        let active = theme.ghost_element_active;
         div()
+            .debug_selector(|| "sidebar-footer".into())
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
-            .px(px(8.))
-            .pt(px(4.))
-            .pb(px(8.))
+            .gap(DynamicSpacing::Base04.rems(cx))
+            .px(DynamicSpacing::Base08.rems(cx))
+            .h(theme::PANEL_HEADER_HEIGHT.rems(cx) + DynamicSpacing::Base04.rems(cx))
+            .border_t_1()
+            .border_color(theme.border_variant)
             .when(self.settings_open, |footer| {
                 footer.child(
                     div()
                         .id("sidebar-back")
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .px(px(8.))
-                        .h(px(32.))
-                        .rounded(theme::RADIUS_MD)
+                        .gap(DynamicSpacing::Base06.rems(cx))
+                        .px(DynamicSpacing::Base08.rems(cx))
+                        .h(ButtonSize::Default.rems())
+                        .rounded(theme::sizes::RADIUS_SM)
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover))
                         .active(move |style| style.bg(active))
-                        .text_size(px(14.))
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.close_settings(window, cx)
@@ -234,13 +271,62 @@ impl SidebarChromeFooter {
                 )
             })
             .when(!self.settings_open, |footer| {
-                footer
+                let utilities = div()
+                    .id("sidebar-utilities")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .overflow_x_scroll()
+                    .gap(theme.spacing(DynamicSpacing::Base04))
                     .child(SidebarUtilityButton::Settings.render(theme, cx))
                     .when(
                         crate::settings::SettingsStore::get(cx).sidebar_usage,
                         |footer| footer.child(SidebarUtilityButton::Usage.render(theme, cx)),
-                    )
+                    );
+                footer
+                    .child(utilities)
+                    .child(self.render_palette_button(theme, window, cx))
             })
+    }
+
+    fn render_palette_button(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Workspace>,
+    ) -> Stateful<Div> {
+        let label = "Command Palette";
+        let hint = window
+            .highest_precedence_binding_for_action(&OpenPalette)
+            .map_or_else(
+                || label.to_string(),
+                |binding| {
+                    let keys = binding
+                        .keystrokes()
+                        .iter()
+                        .map(|key| key.unparse(OperatingSystem::Mac))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!("{label} · {keys}")
+                },
+            );
+        let button = if self.width >= theme.ui_rem_size * 14.5 {
+            Button::new("sidebar-command-palette", "Commands")
+                .icon("zap")
+                .render(theme)
+        } else {
+            IconButton::new("sidebar-command-palette", "zap").render(theme)
+        };
+        button
+            .track_focus(&self.palette_focus)
+            .debug_selector(|| "sidebar-command-palette".into())
+            .aria_label(label)
+            .tooltip(tooltip(hint))
+            .on_click(cx.listener(|workspace, _: &ClickEvent, window, cx| {
+                window.focus(&workspace.sidebar_navigation.command_palette, cx);
+                workspace.open_palette(&OpenPalette, window, cx);
+            }))
     }
 }
 
@@ -256,8 +342,8 @@ impl SidebarUtilityButton {
             Self::Settings => ("sidebar-settings", "settings", "Settings · ⌘,"),
             Self::Usage => ("sidebar-usage", "chart-no-axes-column", "Usage and cost"),
         };
-        sidebar_button(id, theme)
-            .child(icon(asset, px(16.), theme.text_muted))
+        IconButton::new(id, asset)
+            .render(theme)
             .tooltip(tooltip(label))
             .on_click(
                 cx.listener(move |workspace, _: &ClickEvent, window, cx| match self {
@@ -269,16 +355,16 @@ impl SidebarUtilityButton {
 }
 
 fn sidebar_button(id: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.control_hover();
-    let active = theme.control_active();
+    let hover = theme.ghost_hover;
+    let active = theme.ghost_element_active;
     div()
         .id(id)
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(32.))
-        .rounded(theme::RADIUS_MD)
+        .size(ButtonSize::Default.rems())
+        .rounded(theme::sizes::RADIUS_SM)
         .border_1()
         .border_color(gpui::transparent_black())
         .cursor_pointer()

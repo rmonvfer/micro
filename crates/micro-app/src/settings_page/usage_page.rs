@@ -2,10 +2,13 @@ use std::collections::BTreeMap;
 
 use super::{
     card, div, icon_button, loading_card, notice_card, px, relative, spinner, theme, tooltip,
-    usage, usage_table, AnyElement, ClickEvent, Context, DismissSettings, Div, DropdownItem, Load,
-    SettingsPage, SettingsStore, SharedString, Theme, Totals, UsageReport, USAGE_CHART_HEIGHT,
+    usage, usage_table, AnyElement, ButtonSize, ClickEvent, Context, DismissSettings, Div,
+    DropdownItem, DynamicSpacing, IconSize, LabelSize, Load, SettingsPage, SettingsStore,
+    SharedString, Theme, Totals, UsageReport, RADIUS_SM, USAGE_CHART_HEIGHT,
 };
 use gpui::{prelude::*, FontWeight, Hsla};
+
+use crate::{components::TruncateText, theme::PANEL_HEADER_HEIGHT};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Breakdown {
@@ -50,7 +53,7 @@ fn series_color(provider: &str, theme: &Theme) -> Hsla {
 
 fn heading(text: &'static str, theme: &Theme) -> Div {
     div()
-        .text_size(px(14.))
+        .text_size(LabelSize::Default.rems())
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text)
         .child(text)
@@ -76,12 +79,12 @@ impl SettingsPage {
             .text_color(theme.text)
             .child(
                 div()
-                    .h(px(48.))
+                    .h(theme.spacing(PANEL_HEADER_HEIGHT))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(12.))
-                    .px(px(16.))
+                    .gap(theme.spacing(DynamicSpacing::Base12))
+                    .px(theme.spacing(DynamicSpacing::Base16))
                     .border_b_1()
                     .border_color(theme.hairline())
                     .child(heading("Usage", theme))
@@ -111,10 +114,10 @@ impl SettingsPage {
                             .mx_auto()
                             .w_full()
                             .max_w(px(1216.))
-                            .p(px(24.))
+                            .p(theme.spacing(DynamicSpacing::Base24))
                             .flex()
                             .flex_col()
-                            .gap(px(22.))
+                            .gap(theme.spacing(DynamicSpacing::Base20))
                             .children(self.render_usage(theme, cx)),
                     ),
             )
@@ -131,7 +134,12 @@ impl SettingsPage {
         if let Some(limits) = crate::thread_details::quota::cache(cx)
             .and_then(|cache| cache.read(cx).render_details(theme))
         {
-            elements.push(card(theme).p(px(16.)).child(limits).into_any_element());
+            elements.push(
+                card(theme)
+                    .p(theme.spacing(DynamicSpacing::Base16))
+                    .child(limits)
+                    .into_any_element(),
+            );
         }
         let report = match &self.usage {
             Some(Load::Ready(history)) => history.report(days, self.usage_provider.as_deref()),
@@ -160,7 +168,11 @@ impl SettingsPage {
         let settings = SettingsStore::get(cx);
         let tokens = settings.usage_show_tokens;
         let days = settings.usage_window_days;
-        let mut controls = div().flex().flex_wrap().items_center().gap(px(8.));
+        let mut controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(theme.spacing(DynamicSpacing::Base08));
         if let Some(Load::Ready(history)) = &self.usage {
             let providers = history.providers().to_vec();
             let entries = std::iter::once(None)
@@ -174,7 +186,7 @@ impl SettingsPage {
                 })
                 .collect();
             controls = controls.child(
-                self.dropdown(
+                self.preference_dropdown(
                     "usage-provider",
                     self.usage_provider
                         .clone()
@@ -219,13 +231,13 @@ impl SettingsPage {
             ))
             .child(if self.usage_refreshing {
                 div()
-                    .size(px(28.))
+                    .size(ButtonSize::Medium.rems())
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(spinner(
                         "usage-refreshing",
-                        theme::ICON_SMALL,
+                        IconSize::Small.px(theme),
                         theme.text_muted,
                     ))
                     .into_any_element()
@@ -260,13 +272,13 @@ impl SettingsPage {
         let wide = self.viewport.width >= px(if self.usage_only { 820. } else { 1080. });
         div()
             .flex()
-            .gap(px(24.))
+            .gap(theme.spacing(DynamicSpacing::Base24))
             .when(!wide, |row| row.flex_col())
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .min_w_0()
                     .when(wide, |col| col.w(px(240.)).flex_none())
                     .child(
@@ -275,27 +287,30 @@ impl SettingsPage {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(px(36.))
+                                    .text_size(LabelSize::Large.rems())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(figure(totals, tokens)),
                             )
-                            .child(div().text_size(px(12.)).text_color(theme.text_muted).child(
-                                format!(
-                                    "{count} session{}{}",
-                                    if count == 1 { "" } else { "s" },
-                                    if tokens { "" } else { " · API estimate" }
-                                ),
-                            )),
+                            .child(
+                                div()
+                                    .text_size(LabelSize::Small.rems())
+                                    .text_color(theme.text_muted)
+                                    .child(format!(
+                                        "{count} session{}{}",
+                                        if count == 1 { "" } else { "s" },
+                                        if tokens { "" } else { " · API estimate" }
+                                    )),
+                            ),
                     )
                     .children(ranked.into_iter().map(|(provider, totals)| {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(7.))
-                            .text_size(px(13.))
+                            .gap(theme.spacing(DynamicSpacing::Base06))
+                            .text_size(LabelSize::Default.rems())
                             .child(
                                 div()
-                                    .size(px(7.))
+                                    .size(crate::theme::sizes::INDICATOR_SIZE)
                                     .rounded_full()
                                     .bg(series_color(provider, theme)),
                             )
@@ -303,15 +318,9 @@ impl SettingsPage {
                                 crate::components::ProviderInstanceIcon::provider(
                                     provider, provider,
                                 )
-                                .render(px(16.), theme),
+                                .render(IconSize::Medium.px(theme), theme),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(provider.to_owned()),
-                            )
+                            .child(div().flex_1().truncate_text().child(provider.to_owned()))
                             .child(figure(&totals, tokens))
                     })),
             )
@@ -361,7 +370,7 @@ impl SettingsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .child(
                 div()
                     .flex()
@@ -386,8 +395,8 @@ impl SettingsPage {
             )
             .child(if rows.is_empty() {
                 card(theme)
-                    .p(px(16.))
-                    .text_size(px(13.))
+                    .p(theme.spacing(DynamicSpacing::Base16))
+                    .text_size(LabelSize::Default.rems())
                     .text_color(theme.text_muted)
                     .child("No activity in this window.")
                     .into_any_element()
@@ -415,7 +424,7 @@ impl SettingsPage {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .gap(px(8.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .child(
                 div()
                     .flex()
@@ -431,7 +440,7 @@ impl SettingsPage {
                     ))
                     .children(selection.map(|d| {
                         div()
-                            .text_size(px(12.))
+                            .text_size(LabelSize::Small.rems())
                             .text_color(theme.text_muted)
                             .child(format!(
                                 "{} · {}",
@@ -474,9 +483,7 @@ impl SettingsPage {
                                         div()
                                             .h(relative((value(t, tokens) / peak) as f32))
                                             .min_h(px(1.))
-                                            .when(bar_index == 0, |bar| {
-                                                bar.rounded_t(theme::RADIUS_SM)
-                                            })
+                                            .when(bar_index == 0, |bar| bar.rounded_t(RADIUS_SM))
                                             .bg(series_color(provider, theme))
                                     }),
                             )
@@ -486,7 +493,7 @@ impl SettingsPage {
                 div()
                     .flex()
                     .justify_between()
-                    .text_size(px(11.))
+                    .text_size(LabelSize::Small.rems())
                     .text_color(theme.text_muted)
                     .children(report.days.first().map(|d| usage::day_label(d.day)))
                     .child("Today"),
@@ -505,7 +512,7 @@ fn usage_totals(totals: &Totals, theme: &Theme) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(10.))
+        .gap(theme.spacing(DynamicSpacing::Base08))
         .child(heading("Totals", theme))
         .child(
             card(theme)
@@ -517,21 +524,21 @@ fn usage_totals(totals: &Totals, theme: &Theme) -> AnyElement {
                         .flex_1()
                         .min_w(px(106.))
                         .flex_col()
-                        .gap(px(4.))
-                        .py(px(12.))
-                        .px(px(16.))
+                        .gap(theme.spacing(DynamicSpacing::Base04))
+                        .py(theme.spacing(DynamicSpacing::Base12))
+                        .px(theme.spacing(DynamicSpacing::Base16))
                         .when(index > 0, |cell| {
                             cell.border_l_1().border_color(theme.hairline())
                         })
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(LabelSize::Small.rems())
                                 .text_color(theme.text_muted)
                                 .child(label),
                         )
                         .child(
                             div()
-                                .text_size(px(16.))
+                                .text_size(LabelSize::Large.rems())
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(usage::format_tokens(n)),
                         )

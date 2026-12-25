@@ -6,20 +6,25 @@
 
 mod code_block;
 
+const BODY_LINE_HEIGHT: f32 = 1.5;
+const CODE_TEXT_RATIO: f32 = 0.875;
+
 use crate::settings::{BrowserLinkTarget, SettingsStore};
+use crate::theme::{DynamicSpacing, IconSize, LabelSize};
 use std::{cell::RefCell, mem, ops::Range};
 
 use code_block::{fence_title, MarkdownCodeBlock};
 
 use gpui::{
     canvas, div, prelude::*, px, relative, AnyElement, App, ElementId, FontStyle, FontWeight,
-    HighlightStyle, InteractiveText, Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle,
-    StyledText, UnderlineStyle, Window,
+    HighlightStyle, InteractiveText, Pixels, Point, Role, ScrollHandle, SharedString,
+    StrikethroughStyle, StyledText, UnderlineStyle, Window,
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::{
     components::icon,
+    composer_glass::ComposerGlass,
     highlight,
     theme::{self, Appearance, Theme},
 };
@@ -91,7 +96,7 @@ pub struct MarkdownStyle {
 impl Default for MarkdownStyle {
     fn default() -> Self {
         Self {
-            text_size: theme::TEXT_DEFAULT,
+            text_size: LabelSize::Default.rems().to_pixels(px(16.)),
             code_font: SharedString::new_static(theme::FONT_FAMILY),
         }
     }
@@ -213,11 +218,24 @@ impl Markdown {
         style: &MarkdownStyle,
         matches: &dyn Fn(usize) -> TextMatches,
     ) -> AnyElement {
+        self.render_with_capture(id, theme, style, matches, None)
+    }
+
+    pub(crate) fn render_with_capture(
+        &self,
+        id: impl Into<ElementId>,
+        theme: &Theme,
+        style: &MarkdownStyle,
+        matches: &dyn Fn(usize) -> TextMatches,
+        capture: Option<&ComposerGlass>,
+    ) -> AnyElement {
         let mut renderer = Renderer {
             theme,
             style,
             next_id: 0,
+            next_semantic_id: 0,
             matches,
+            capture,
             text_index: 0,
         };
         div()
@@ -226,10 +244,10 @@ impl Markdown {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(px(10.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .font_family(theme::UI_FONT_FAMILY)
             .text_size(style.text_size)
-            .line_height(relative(1.6))
+            .line_height(relative(BODY_LINE_HEIGHT))
             .text_color(theme.text)
             .children(
                 self.blocks
@@ -696,7 +714,9 @@ struct Renderer<'a> {
     theme: &'a Theme,
     style: &'a MarkdownStyle,
     next_id: usize,
+    next_semantic_id: usize,
     matches: &'a dyn Fn(usize) -> TextMatches,
+    capture: Option<&'a ComposerGlass>,
     text_index: usize,
 }
 
@@ -723,20 +743,27 @@ impl Renderer<'_> {
         ElementId::named_usize(name, self.next_id)
     }
 
+    fn semantic_id(&mut self, role: &'static str) -> ElementId {
+        self.next_semantic_id += 1;
+        ElementId::named_usize(role, self.next_semantic_id)
+    }
+
     fn render_block(&mut self, block: &Block, depth: usize) -> AnyElement {
+        let theme = self.theme;
         match block {
-            Block::Paragraph(inline) => self.render_inline(inline),
+            Block::Paragraph(inline) => self.render_inline(inline, Alignment::None),
             Block::Heading { level, content } => self.render_heading(*level, content),
             Block::BlockQuote(blocks) => div()
+                .id(self.semantic_id("markdown-quote"))
+                .role(Role::Blockquote)
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(theme.spacing(DynamicSpacing::Base08))
                 .w_full()
                 .min_w_0()
-                .pl(px(12.))
+                .pl(theme.spacing(DynamicSpacing::Base12))
                 .border_l_1()
-                .border_color(self.theme.hairline())
-                .text_color(self.theme.text_muted)
+                .border_color(theme.text_accent.opacity(0.52))
                 .children(blocks.iter().map(|block| self.render_block(block, depth)))
                 .into_any_element(),
             Block::List { start, items } => self.render_list(*start, items, depth),
@@ -749,13 +776,13 @@ impl Renderer<'_> {
             Block::Rule => div()
                 .w_full()
                 .h(px(1.))
-                .my(px(4.))
+                .my(theme.spacing(DynamicSpacing::Base04))
                 .bg(self.theme.hairline())
                 .into_any_element(),
         }
     }
 
-    fn render_inline(&mut self, inline: &Inline) -> AnyElement {
+    fn render_inline(&mut self, inline: &Inline, alignment: Alignment) -> AnyElement {
         let theme = self.theme;
         let mut highlights = Vec::with_capacity(inline.spans.len());
         let mut font_overrides = Vec::new();
@@ -776,7 +803,8 @@ impl Renderer<'_> {
                 });
             }
             if style.code {
-                highlight.background_color = Some(theme.badge_fill());
+                highlight.background_color =
+                    Some(theme.editor_background.blend(theme.text.opacity(0.075)));
                 font_overrides.push((range.clone(), self.style.code_font.clone()));
             }
             if let Some(url) = &style.link {
@@ -797,9 +825,17 @@ impl Renderer<'_> {
             .with_highlights(highlights)
             .with_font_family_overrides(font_overrides);
         let overlay = reveal.map(|reveal| reveal.overlay(&text, None));
+        let capture = self
+            .capture
+            .filter(|_| matches!(alignment, Alignment::Left | Alignment::None))
+            .map(|capture| capture.capture(&text));
         let container = div().w_full().min_w_0().relative();
         if link_ranges.is_empty() {
-            return container.child(text).children(overlay).into_any_element();
+            return container
+                .child(text)
+                .children(overlay)
+                .children(capture)
+                .into_any_element();
         }
         let interactive = InteractiveText::new(self.next_id("markdown-text"), text).on_click(
             link_ranges,
@@ -822,47 +858,61 @@ impl Renderer<'_> {
         container
             .child(interactive)
             .children(overlay)
+            .children(capture)
             .into_any_element()
     }
 
     fn render_heading(&mut self, level: u8, content: &Inline) -> AnyElement {
         let (size, weight) = match level {
-            1 => (self.style.text_size * 1.55, FontWeight::BOLD),
-            2 => (self.style.text_size * 1.35, FontWeight::BOLD),
-            3 => (self.style.text_size * 1.18, FontWeight::SEMIBOLD),
+            1 => (self.style.text_size * 1.45, FontWeight::SEMIBOLD),
+            2 => (self.style.text_size * 1.25, FontWeight::SEMIBOLD),
+            3 => (self.style.text_size * 1.125, FontWeight::SEMIBOLD),
             4 => (self.style.text_size, FontWeight::SEMIBOLD),
             5 => (self.style.text_size, FontWeight::MEDIUM),
-            _ => (self.style.text_size - px(1.), FontWeight::MEDIUM),
+            _ => (self.style.text_size * 0.925, FontWeight::MEDIUM),
         };
         let theme = self.theme;
         div()
+            .id(self.semantic_id("markdown-heading"))
+            .role(Role::Heading)
+            .aria_level(usize::from(level))
             .w_full()
             .min_w_0()
             .text_size(size)
             .font_weight(weight)
-            .when(level <= 2, |heading| {
-                heading
-                    .pb(px(4.))
-                    .border_b_1()
-                    .border_color(theme.hairline())
-            })
+            .line_height(crate::components::UI_LABEL_LINE_HEIGHT)
+            .pt(theme.spacing(DynamicSpacing::Base02))
             .when(level == 6, |heading| heading.text_color(theme.text_muted))
-            .child(self.render_inline(content))
+            .child(self.render_inline(content, Alignment::None))
             .into_any_element()
     }
 
     fn render_list(&mut self, start: Option<u64>, items: &[ListItem], depth: usize) -> AnyElement {
         let theme = self.theme;
-        let mut list = div().flex().flex_col().gap(px(4.)).w_full().min_w_0();
+        let minimum_marker_width = IconSize::Small.px(theme).max(px(16.));
+        let marker_width = start
+            .map(|start| start.saturating_add(items.len().saturating_sub(1) as u64))
+            .map_or(minimum_marker_width, |last| {
+                let digits = last.checked_ilog10().unwrap_or(0) + 1;
+                (self.style.text_size * (digits as f32 * 0.62 + 0.25)).max(minimum_marker_width)
+            });
+        let mut list = div()
+            .id(self.semantic_id("markdown-list"))
+            .role(Role::List)
+            .flex()
+            .flex_col()
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .w_full()
+            .min_w_0();
         for (index, item) in items.iter().enumerate() {
             let marker = match (item.checked, start) {
                 (Some(checked), _) => div()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .mt(px(3.))
-                    .size(px(14.))
-                    .rounded(theme::RADIUS_SM)
+                    .mt(theme.spacing(DynamicSpacing::Base03))
+                    .size(IconSize::Small.rems())
+                    .rounded(theme::sizes::RADIUS_SM)
                     .border_1()
                     .border_color(if checked {
                         theme.text_accent
@@ -870,7 +920,7 @@ impl Renderer<'_> {
                         theme.control_border()
                     })
                     .when(checked, |checkbox| {
-                        checkbox.child(icon("check", theme::ICON_XSMALL, theme.text_accent))
+                        checkbox.child(icon("check", IconSize::XSmall.px(theme), theme.text_accent))
                     })
                     .into_any_element(),
                 (None, Some(start)) => div()
@@ -885,7 +935,7 @@ impl Renderer<'_> {
             let content = div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(theme.spacing(DynamicSpacing::Base04))
                 .flex_1()
                 .min_w_0()
                 .children(
@@ -895,16 +945,18 @@ impl Renderer<'_> {
                 );
             list = list.child(
                 div()
+                    .id(self.semantic_id("markdown-list-item"))
+                    .role(Role::ListItem)
                     .flex()
                     .items_start()
-                    .gap(px(6.))
+                    .gap(theme.spacing(DynamicSpacing::Base06))
                     .w_full()
                     .child(
                         div()
                             .flex()
                             .flex_none()
                             .justify_end()
-                            .min_w(px(16.))
+                            .w(marker_width)
                             .child(marker),
                     )
                     .child(content),
@@ -944,7 +996,9 @@ impl Renderer<'_> {
             title: code_block.title.clone(),
             code: code_block.code.clone(),
             matches,
+            capture: self.capture.cloned(),
             font: self.style.code_font.clone(),
+            text_size: self.style.text_size * CODE_TEXT_RATIO,
             theme: theme.clone(),
         }
         .into_any_element()
@@ -962,17 +1016,21 @@ impl Renderer<'_> {
             .max(header.len())
             .max(rows.iter().map(Vec::len).max().unwrap_or(0))
             .max(1);
+        let table_id = self.next_id("markdown-table");
+        let table_index = self.next_id;
         let empty = Inline::default();
+        let row_count = rows.len() + usize::from(!header.is_empty());
         let mut grid = div()
-            .grid()
-            .grid_cols_min_content(column_count as u16)
+            .id("grid")
+            .role(Role::Table)
+            .aria_row_count(row_count)
+            .aria_column_count(column_count)
+            .flex()
+            .flex_col()
             .w_full()
-            .min_w_0()
-            .border_1()
-            .border_color(theme.hairline())
-            .rounded(theme::RADIUS_LG)
-            .bg(theme.card_surface())
-            .overflow_hidden();
+            .min_w(gpui::rems(6.) * column_count as f32)
+            .text_size(self.style.text_size * 0.9)
+            .line_height(relative(BODY_LINE_HEIGHT));
 
         let all_rows = (!header.is_empty())
             .then_some(header)
@@ -980,32 +1038,70 @@ impl Renderer<'_> {
             .chain(rows.iter().map(Vec::as_slice));
         for (row_index, row) in all_rows.enumerate() {
             let is_header = row_index == 0 && !header.is_empty();
+            let cell_role = if is_header {
+                Role::ColumnHeader
+            } else {
+                Role::Cell
+            };
+            let mut cells = div()
+                .id(("row", row_index))
+                .role(Role::Row)
+                .grid()
+                .grid_cols(column_count as u16)
+                .w_full()
+                .min_w_0()
+                .when(is_header, |row| {
+                    row.bg(theme.panel_background)
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .when(!is_header && row_index % 2 == 0, |row| {
+                    row.bg(theme.text.opacity(0.025))
+                });
             for column in 0..column_count {
                 let cell = row.get(column).unwrap_or(&empty);
                 let alignment = alignments.get(column).copied().unwrap_or(Alignment::None);
-                grid = grid.child(
+                cells = cells.child(
                     div()
-                        .px(px(8.))
-                        .py(px(4.))
+                        .id(("cell", column))
+                        .role(cell_role)
+                        .debug_selector(move || {
+                            format!("markdown-table-cell-{table_index}-{row_index}-{column}")
+                        })
+                        .px(theme.spacing(DynamicSpacing::Base08))
+                        .py(theme.spacing(DynamicSpacing::Base04))
                         .min_w_0()
-                        .border_color(theme.hairline())
-                        .when(column > 0, |element| element.border_l_1())
-                        .when(row_index > 0, |element| element.border_t_1())
-                        .when(is_header, |element| {
-                            element
-                                .bg(theme.badge_fill())
-                                .font_weight(FontWeight::SEMIBOLD)
+                        .border_color(theme.border_variant)
+                        .when(column > 0, |cell| cell.border_l_1())
+                        .when(row_index > 0, |cell| cell.border_t_1())
+                        .map(|cell| match alignment {
+                            Alignment::Center => cell.text_center(),
+                            Alignment::Right => cell.text_right(),
+                            Alignment::Left | Alignment::None => cell,
                         })
-                        .map(|element| match alignment {
-                            Alignment::Center => element.text_center(),
-                            Alignment::Right => element.text_right(),
-                            Alignment::Left | Alignment::None => element,
-                        })
-                        .child(self.render_inline(cell)),
+                        .child(self.render_inline(cell, alignment)),
                 );
             }
+            grid = grid.child(cells);
         }
-        grid.into_any_element()
+        div()
+            .w_full()
+            .min_w_0()
+            .border_1()
+            .border_color(theme.border_variant)
+            .rounded(theme::sizes::RADIUS_MD)
+            .bg(theme.card_surface())
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(table_id)
+                    .debug_selector(move || format!("markdown-table-scroll-{table_index}"))
+                    .w_full()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .child(grid),
+            )
+            .into_any_element()
     }
 }
 

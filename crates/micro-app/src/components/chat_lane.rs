@@ -11,6 +11,8 @@ pub struct ChatLane {
 }
 
 impl ChatLane {
+    pub const DETAILS_CLEARANCE: Pixels = px(32.);
+
     pub fn for_width(width: Pixels) -> Self {
         let gutter = (px(8.) + (width - px(560.)) / 12.).clamp(px(8.), px(48.));
         Self {
@@ -24,6 +26,10 @@ impl ChatLane {
     pub fn with_details(mut self, inset: Pixels) -> Self {
         self.details_inset = inset;
         self
+    }
+
+    pub fn details_inset(self) -> Pixels {
+        self.details_inset
     }
 
     pub fn content_width(self, maximum: Pixels) -> Pixels {

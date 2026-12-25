@@ -1,11 +1,13 @@
 use super::{
-    field_frame, icon, icon_button, keycap, navigation_width, theme, tooltip, Focusable,
-    SettingsPage, Theme, Window, COMPACT_NAV_WIDTH, NAV_WIDTH, SHORTCUT_GROUPS,
+    icon, icon_button, keycap, tooltip, ButtonSize, DynamicSpacing, Focusable, IconSize, LabelSize,
+    ListHeader, ListItem, ListItemSpacing, SettingsPage, Theme, Window, SHORTCUT_GROUPS,
 };
-use gpui::{div, prelude::*, px, ClickEvent, Context, Div, MouseButton, Stateful};
+use crate::components::{FadeText, UI_LABEL_LINE_HEIGHT};
+use crate::sidebar::navigation_selection;
+use gpui::{div, prelude::*, ClickEvent, Context, Div, MouseButton, Stateful};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Section {
+pub(crate) enum Section {
     General,
     Appearance,
     Chat,
@@ -90,10 +92,10 @@ impl Section {
             ])
     }
 
-    pub(super) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Voice => "Voice",
-            Self::SnapShots => "SnapShots",
+            Self::SnapShots => "Screenshots",
             Self::Browser => "Browser",
             Self::Devices => "Devices",
             Self::Environments => "Environments",
@@ -101,14 +103,14 @@ impl Section {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Chat => "Chat",
-            Self::Diffs => "Diffs & pull requests",
+            Self::Diffs => "Diffs",
             Self::Keyboard => "Keybindings",
             Self::Providers => "Providers",
             Self::Tools => "Tools",
             Self::Threads => "Threads",
-            Self::Automations => "Scheduled tasks",
+            Self::Automations => "Automations",
             Self::Projects => "Projects",
-            Self::SourceControl => "Source control & issues",
+            Self::SourceControl => "Git",
             Self::Worktrees => "Worktrees",
             Self::Terminal => "Terminal",
             Self::Maintenance => "Maintenance",
@@ -117,6 +119,16 @@ impl Section {
             Self::About => "About",
             Self::Licenses => "Open-source licenses",
             Self::Archive => "Archive",
+        }
+    }
+
+    fn search_alias(self) -> &'static str {
+        match self {
+            Self::SnapShots => "snapshots",
+            Self::Diffs => "diffs & pull requests",
+            Self::Automations => "scheduled tasks",
+            Self::SourceControl => "source control & issues",
+            _ => "",
         }
     }
 
@@ -218,7 +230,7 @@ impl Section {
                 "Prompt cache warming",
                 "Session budget",
             ],
-            Self::Automations => &["Scheduled prompts", "Automations"],
+            Self::Automations => &["Scheduled prompts"],
             Self::Projects => &["Open project folder", "Project trust"],
             Self::SourceControl => &["Working tree changes"],
             Self::Worktrees => &[
@@ -244,12 +256,12 @@ impl Section {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SearchResult {
-    pub(super) section: Section,
-    pub(super) label: &'static str,
+pub(crate) struct SearchResult {
+    pub(crate) section: Section,
+    pub(crate) label: &'static str,
 }
 
-pub(super) fn search_settings(query: &str) -> Vec<SearchResult> {
+pub(crate) fn search_settings(query: &str) -> Vec<SearchResult> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return Vec::new();
@@ -258,7 +270,7 @@ pub(super) fn search_settings(query: &str) -> Vec<SearchResult> {
     let mut results = Vec::new();
     for section in sections {
         let label = section.label();
-        if label.to_lowercase().contains(&query) {
+        if label.to_lowercase().contains(&query) || section.search_alias().contains(&query) {
             results.push(SearchResult { section, label });
         }
         let targets = section.entries().iter().copied().chain(
@@ -317,8 +329,11 @@ pub(super) struct SettingsSidebarNav<'a> {
 
 impl SettingsSidebarNav<'_> {
     pub(super) fn render(&self, window: &Window, cx: &mut Context<SettingsPage>) -> Div {
-        let width = navigation_width(self.page.viewport.width);
-        let compact = width == px(COMPACT_NAV_WIDTH) && !self.page.compact_search_open;
+        let width = self
+            .page
+            .navigation_width(self.page.viewport.width, window.rem_size());
+        let compact = self.page.compact_navigation(self.page.viewport.width);
+        let gutter = self.theme.spacing(DynamicSpacing::Base06);
         let query = self.page.section_search.read(cx).text().trim();
         let search = SettingsSearchField {
             compact,
@@ -331,12 +346,13 @@ impl SettingsSidebarNav<'_> {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .p(gutter)
             .overflow_y_scroll();
         let items =
             if query.is_empty() {
                 items
                     .track_scroll(&self.page.nav_scroll)
-                    .gap(px(16.))
+                    .gap(self.theme.spacing(DynamicSpacing::Base12))
                     .children(SECTION_GROUPS.iter().enumerate().map(
                         |(index, (title, sections))| {
                             self.group(title.filter(|_| !compact), sections, index, compact, cx)
@@ -346,14 +362,14 @@ impl SettingsSidebarNav<'_> {
                 let results = search_settings(query);
                 items
                     .track_scroll(&self.page.search_scroll)
-                    .gap(px(2.))
+                    .gap(self.theme.spacing(DynamicSpacing::Base02))
                     .when(results.is_empty(), |list| {
                         list.child(
                             div()
-                                .px(px(8.))
-                                .py(px(24.))
+                                .px(self.theme.spacing(DynamicSpacing::Base08))
+                                .py(self.theme.spacing(DynamicSpacing::Base24))
                                 .text_center()
-                                .text_size(px(12.))
+                                .text_size(LabelSize::Small.rems())
                                 .text_color(self.theme.text_muted)
                                 .child("No results"),
                         )
@@ -371,13 +387,28 @@ impl SettingsSidebarNav<'_> {
             .flex()
             .flex_col()
             .flex_none()
-            .w(if compact { width } else { px(NAV_WIDTH) })
+            .w(width)
             .h_full()
-            .p(px(8.))
-            .gap(px(8.))
             .border_r_1()
-            .border_color(self.theme.hairline())
-            .child(search.render(self.page, self.theme, cx))
+            .border_color(self.theme.border)
+            .bg(self.theme.panel_background)
+            .child(
+                div()
+                    .debug_selector(|| "settings-nav-header".into())
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .h(self.theme.panel_toolbar_height())
+                    .pl(if compact { gutter } else { gutter * 2. })
+                    .pr(gutter)
+                    .border_b_1()
+                    .border_color(if search.focused {
+                        self.theme.sidebar_search().ring
+                    } else {
+                        self.theme.border_variant
+                    })
+                    .child(search.render(self.page, self.theme, cx)),
+            )
             .child(items)
     }
 
@@ -392,20 +423,19 @@ impl SettingsSidebarNav<'_> {
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
             .when(compact && index > 0, |section| {
                 section
                     .border_t_1()
-                    .border_color(self.theme.hairline())
-                    .pt(px(16.))
+                    .border_color(self.theme.border_variant)
+                    .pt(self.theme.spacing(DynamicSpacing::Base12))
             })
             .when_some(heading, |group, heading| {
                 group.child(
-                    div()
-                        .px(px(8.))
-                        .text_size(px(12.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(self.theme.text_muted)
+                    ListHeader::new(("settings-nav-group", index))
+                        .render(self.theme)
+                        .h(ButtonSize::Default.rems())
+                        .px(self.theme.spacing(DynamicSpacing::Base06))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(heading),
                 )
             })
@@ -413,7 +443,6 @@ impl SettingsSidebarNav<'_> {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
                     .children(sections.iter().map(|section| {
                         SettingsNavItem {
                             section: *section,
@@ -438,29 +467,19 @@ impl SettingsSearchField {
         theme: &Theme,
         cx: &mut Context<SettingsPage>,
     ) -> Stateful<Div> {
-        let hover = theme.control_hover();
-        let pressed = theme.control_active();
-        let compact = self.compact;
-        let base = if compact {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(px(32.))
-                .px(px(8.))
-                .rounded(theme::RADIUS_MD)
-                .border_1()
-                .border_color(theme.control_border())
-                .bg(theme.control_fill())
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-        } else {
-            field_frame(self.focused, theme).px(px(8.)).cursor_text()
-        };
-        base.id("settings-search-area")
-            .when(compact, move |el| el.active(move |s| s.bg(pressed)))
-            .flex_none()
-            .gap(px(8.))
+        let colors = theme.sidebar_search();
+        let gutter = theme.spacing(DynamicSpacing::Base06);
+        div()
+            .id("settings-search-area")
+            .debug_selector(|| "settings-search-area".into())
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .h(ButtonSize::Medium.rems())
+            .text_size(LabelSize::Default.rems())
+            .line_height(UI_LABEL_LINE_HEIGHT)
+            .gap(gutter)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|page, _: &gpui::MouseDownEvent, window, cx| {
@@ -468,16 +487,27 @@ impl SettingsSearchField {
                 }),
             )
             .when(self.compact, |slot| {
-                slot.tooltip(tooltip("Search settings"))
+                slot.justify_center()
+                    .cursor_pointer()
+                    .tooltip(tooltip("Search settings"))
             })
-            .child(icon("search", px(16.), theme.text_muted))
+            .when(!self.compact, |slot| slot.cursor_text())
+            .child(icon(
+                "search",
+                IconSize::Small.rems(),
+                if self.focused {
+                    colors.text
+                } else {
+                    colors.placeholder
+                },
+            ))
             .when(!self.compact, |slot| {
                 slot.child(div().flex_1().min_w_0().child(page.section_search.clone()))
                     .map(|slot| {
                         if self.active {
                             slot.child(
                                 icon_button("clear-settings-search", "x", theme)
-                                    .size(px(20.))
+                                    .size(ButtonSize::Compact.rems())
                                     .tooltip(tooltip("Clear search"))
                                     .on_click(cx.listener(|page, _: &ClickEvent, window, cx| {
                                         page.section_search
@@ -485,8 +515,10 @@ impl SettingsSearchField {
                                         page.focus_search(window, cx);
                                     })),
                             )
-                        } else {
+                        } else if !self.focused {
                             slot.child(keycap("/", theme))
+                        } else {
+                            slot
                         }
                     })
             })
@@ -499,6 +531,24 @@ struct SettingsSearchResult {
     active: bool,
 }
 
+const NAVIGATION_ITEM_GROUP: &str = "settings-item";
+
+fn navigation_label(label: &'static str, selected: bool, theme: &Theme) -> Div {
+    let panel = theme.panel_background;
+    let background = if selected {
+        navigation_selection(theme)
+    } else {
+        panel
+    };
+    FadeText::new(label, background)
+        .group(
+            NAVIGATION_ITEM_GROUP,
+            panel.blend(theme.ghost_hover),
+            panel.blend(theme.ghost_element_active),
+        )
+        .render()
+}
+
 impl SettingsSearchResult {
     fn render(self, theme: &Theme, cx: &mut Context<SettingsPage>) -> Stateful<Div> {
         let Self {
@@ -506,44 +556,40 @@ impl SettingsSearchResult {
             index,
             active,
         } = self;
-        let hover = theme.control_hover();
-        let active_fill = theme.control_active();
-        div()
-            .id(("settings-result", index))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(8.))
-            .py(px(5.))
-            .rounded(theme::RADIUS_MD)
-            .border_1()
-            .border_color(if active {
-                theme.hairline()
-            } else {
-                gpui::transparent_black()
-            })
-            .cursor_pointer()
-            .when(active, |item| item.bg(active_fill))
-            .when(!active, |item| item.hover(move |item| item.bg(hover)))
-            .on_click(cx.listener(move |page, _: &ClickEvent, window, cx| {
-                page.open_search_result(result, window, cx)
-            }))
-            .child(icon(result.section.icon(), px(16.), theme.text_muted))
-            .child(
+        ListItem::new(("settings-result", index))
+            .spacing(ListItemSpacing::Sparse)
+            .selected(active)
+            .start_slot(icon(
+                result.section.icon(),
+                IconSize::Medium.rems(),
+                theme.text_muted,
+            ))
+            .content(
                 div()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().truncate().text_size(px(13.)).child(result.label))
+                    .child(
+                        navigation_label(result.label, active, theme)
+                            .text_size(LabelSize::Default.rems()),
+                    )
                     .when(result.label != result.section.label(), |detail| {
                         detail.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.text_muted)
-                                .child(result.section.label()),
+                            navigation_label(result.section.label(), active, theme)
+                                .text_size(LabelSize::Small.rems())
+                                .text_color(theme.text_muted),
                         )
                     }),
             )
+            .render(theme)
+            .group(NAVIGATION_ITEM_GROUP)
+            .px(theme.spacing(DynamicSpacing::Base06))
+            .gap(theme.spacing(DynamicSpacing::Base06))
+            .when(active, |row| row.bg(navigation_selection(theme)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |page, _: &ClickEvent, window, cx| {
+                page.open_search_result(result, window, cx)
+            }))
     }
 }
 
@@ -563,34 +609,35 @@ impl SettingsNavItem {
         let selected = section == page.section
             || section == Section::About && page.section == Section::Licenses
             || section == Section::Maintenance && page.section == Section::Diagnostics;
-        let hover = theme.control_hover();
-        let active_fill = theme.control_active();
-        let item = div()
-            .id(("settings-nav", section as usize))
-            .flex()
-            .items_center()
-            .flex_none()
-            .gap(px(8.))
-            .h(px(32.))
-            .px(px(8.))
-            .rounded(theme::RADIUS_MD)
-            .border_1()
-            .border_color(if selected {
-                theme.hairline()
-            } else {
-                gpui::transparent_black()
-            })
+        let gutter = theme.spacing(DynamicSpacing::Base06);
+        let selection = navigation_selection(theme);
+        let focus = theme.border_focused;
+        let item = ListItem::new(("settings-nav", section as usize))
+            .selected(selected)
+            .start_slot(icon(
+                section.icon(),
+                IconSize::Medium.rems(),
+                theme.text_muted,
+            ))
+            .render(theme)
+            .group(NAVIGATION_ITEM_GROUP)
+            .debug_selector(move || format!("settings-nav-{}", section.label()))
+            .aria_label(section.label())
+            .aria_selected(selected)
+            .min_h(theme.spacing(DynamicSpacing::Base32))
+            .px(gutter)
+            .gap(gutter)
             .cursor_pointer()
-            .text_size(px(14.))
+            .focus_visible(move |style| style.border_color(focus))
             .when(selected, |item| {
-                item.bg(active_fill).font_weight(gpui::FontWeight::MEDIUM)
+                item.bg(selection).font_weight(gpui::FontWeight::SEMIBOLD)
             })
-            .when(!selected, |item| item.hover(move |style| style.bg(hover)))
             .when(compact, |item| {
                 item.justify_center().tooltip(tooltip(section.label()))
             })
-            .child(icon(section.icon(), px(16.), theme.text_muted))
-            .when(!compact, |item| item.child(section.label()));
+            .when(!compact, |item| {
+                item.child(navigation_label(section.label(), selected, theme).flex_1())
+            });
         let Some(index) = page.nav_focus.iter().position(|(id, _, _)| *id == section) else {
             return item;
         };

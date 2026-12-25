@@ -1,3 +1,4 @@
+mod conversation_panels;
 mod delegated_threads;
 mod workspace_header;
 mod workspace_terminal;
@@ -7,6 +8,7 @@ use workspace_terminal::{TerminalSurface, ThreadTerminal};
 mod surface_panel;
 pub(super) use surface_panel::{attachment_preview_text, CloseSurface};
 mod thread_details_layout;
+mod turn_forks;
 use thread_details_layout::DetailsPresentation;
 
 use crate::panel_motion::{Easing, PanelMotion};
@@ -14,6 +16,7 @@ pub(super) use surface_panel::panel_key_bindings;
 pub(crate) use surface_panel::SurfaceTab;
 use surface_panel::{DeviceSetupOverlay, RightPanelSheet, SurfaceTools};
 
+mod palette;
 mod render;
 mod worktrees;
 use std::{
@@ -24,15 +27,16 @@ use std::{
 use worktrees::inform;
 
 use gpui::{
-    actions, deferred, div, prelude::*, px, AnyElement, AnyWindowHandle, App, AsyncApp, ClickEvent,
-    Context, CursorStyle, Entity, EntityId, FocusHandle, Focusable, MouseButton, MouseMoveEvent,
-    PathPromptOptions, Pixels, Point, PromptLevel, Subscription, Task, WeakEntity, Window,
+    actions, deferred, div, prelude::*, px, AnyElement, AnyView, AnyWindowHandle, App, AsyncApp,
+    ClickEvent, Context, CursorStyle, Entity, EntityId, FocusHandle, Focusable, MouseButton,
+    MouseMoveEvent, PathPromptOptions, Pixels, Point, PromptLevel, Subscription, Task, WeakEntity,
+    Window,
 };
 
 use anyhow::Context as _;
 
 use crate::{
-    components::{icon, icon_button, toolbar_button, ChatLane},
+    components::{icon, icon_button, ChatLane, Tooltip},
     diff_view::{DiffView, DiffViewEvent},
     git::{self, Worktree, WorktreeOptions},
     notifications,
@@ -40,16 +44,16 @@ use crate::{
     session_picker::{SavedSession, SessionPicker, SessionPickerEvent},
     settings::SettingsStore,
     settings_page::{SettingsPage, SettingsPageEvent},
-    sidebar::SidebarDrop,
+    sidebar::{SidebarDrop, SidebarNavigation},
     store::{
-        self, AppState, EntryState, GroupState, PanelDisplay, SavedThread, TerminalDock,
-        ThreadPanelState, ThreadState,
+        self, AppState, EntryState, GroupState, PanelDisplay, ProjectConversations, SavedThread,
+        TerminalDock, ThreadPanelState, ThreadState,
     },
     tabs::{Entry, GroupId, Row, TabDestination, TabId, TabLayout, TabStyle},
     terminal_view::Attention,
     text_input::{TextInput, TextInputEvent},
     theme::{self, ActiveThemeExt, Theme},
-    thread::{Thread, ThreadEvent, UNTITLED},
+    thread::{saved_prompt_title, Thread, ThreadEvent, UNTITLED},
     thread_view::{ThreadView, ThreadViewEvent},
 };
 
@@ -60,6 +64,10 @@ actions!(
         NewWorktreeThread,
         AddProject,
         ToggleSidebar,
+        ToggleFocusMode,
+        ToggleConversationSplit,
+        OpenPalette,
+        FocusSidebarFilter,
         ToggleDiff,
         ToggleThreadDetails,
         ToggleTerminal,
@@ -87,7 +95,6 @@ const TERMINAL_MIN_HEIGHT: Pixels = px(120.);
 const TERMINAL_DEFAULT_HEIGHT: Pixels = px(260.);
 const TERMINAL_MIN_WIDTH: Pixels = px(280.);
 const TERMINAL_DEFAULT_WIDTH: Pixels = px(480.);
-const TERMINAL_HEADER_HEIGHT: Pixels = px(30.);
 /// Room the thread view keeps when panels are dragged wide.
 const CONTENT_MIN_SIZE: Pixels = px(360.);
 
@@ -145,9 +152,8 @@ pub(crate) fn tab_id(thread: &Entity<Thread>) -> TabId {
     TabId::new(thread.entity_id().as_u64())
 }
 
-/// The window: a sidebar of threads the user arranges into groups, the open
-/// thread, and the diff and terminal panels for it. The arrangement is saved
-/// as it changes and restored on the next launch.
+/// The window holds the sidebar, open conversations, and tools for the focused
+/// conversation. Its arrangement is saved as it changes and restored on launch.
 pub struct Workspace {
     pub(crate) layout: TabLayout,
     pub(crate) threads: HashMap<TabId, Entity<Thread>>,
@@ -167,9 +173,12 @@ pub struct Workspace {
     settings_page: Option<(Entity<SettingsPage>, Subscription)>,
     device_setup: Option<DeviceSetupOverlay>,
     /// The list of micro's saved sessions, while it is open.
-    session_picker: Option<(Entity<SessionPicker>, Subscription)>,
+    session_picker: Option<(gpui::AnyView, Subscription)>,
     /// Threads that finished or asked something while out of view.
     pub(crate) unread: HashSet<EntityId>,
+    focus_mode: bool,
+    project_conversations: BTreeMap<PathBuf, ProjectConversations>,
+    conversation_focus: [FocusHandle; 2],
     pub(crate) sidebar_open: bool,
     pub(crate) sidebar_width: Pixels,
     pub(crate) sidebar_project_scope: Vec<PathBuf>,
@@ -178,6 +187,7 @@ pub struct Workspace {
     pub(crate) show_all_projects: HashSet<PathBuf>,
     pub(crate) settled_expanded: bool,
     pub(crate) sidebar_scroll: gpui::ScrollHandle,
+    pub(crate) sidebar_navigation: SidebarNavigation,
     diff_open: bool,
     diff_width: Pixels,
     surface_tab: SurfaceTab,
@@ -210,6 +220,7 @@ pub struct Workspace {
     pub(crate) renaming: Option<Renaming>,
     /// Where a drag over the sidebar would land.
     pub(crate) sidebar_drop: Option<SidebarDrop>,
+    pub(crate) sidebar_hovered_thread: Option<TabId>,
     pub(crate) thread_search: Entity<TextInput>,
     pub(crate) project_search: Entity<TextInput>,
     /// The project a worktree is being made in for a new thread.
@@ -224,10 +235,17 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        SettingsStore::apply_ui_rem_size(window, cx);
         super::toast::set_active(window.is_window_active(), cx);
         let thread_search = cx.new(TextInput::sidebar_search);
         let project_search = cx.new(|cx| TextInput::new("Search projects…", cx));
-        let subscriptions = vec![
+        let conversation_focus = [cx.focus_handle(), cx.focus_handle()];
+        let mut subscriptions = vec![
+            window.observe_global::<SettingsStore>(cx, |window, cx| {
+                window.set_traffic_light_position(theme::sizes::traffic_light_position(
+                    SettingsStore::ui_rem_size(cx),
+                ));
+            }),
             cx.observe_global::<super::toast::Toasts>(|_, cx| cx.notify()),
             cx.observe_global::<theme::ActiveTheme>(|_, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(|workspace, cx| {
@@ -249,12 +267,10 @@ impl Workspace {
                         }
                         this.sidebar_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         this.state_changed(cx);
-                        this.close_context_menu(cx);
-                        this.focus_active(window, cx);
+                        this.dismiss_context_menu(window, cx);
                     }
                     TextInputEvent::Cancelled => {
-                        this.close_context_menu(cx);
-                        this.focus_active(window, cx);
+                        this.dismiss_context_menu(window, cx);
                     }
                 },
             ),
@@ -285,6 +301,7 @@ impl Workspace {
                 super::toast::set_active(window.is_window_active(), cx);
                 if window.is_window_active() {
                     crate::panel_motion::sync_system_motion(cx);
+                    theme::apply(cx);
                 }
                 if !window.is_window_active()
                     && matches!(workspace.resizing, Some(Resizing::Sidebar { .. }))
@@ -319,6 +336,11 @@ impl Workspace {
                 }
             }),
         ];
+        for (index, focus) in conversation_focus.iter().enumerate() {
+            subscriptions.push(cx.on_focus_in(focus, window, move |workspace, window, cx| {
+                workspace.focus_conversation_panel(index, window, cx);
+            }));
+        }
         let mut workspace = Self {
             layout: TabLayout::default(),
             threads: HashMap::new(),
@@ -335,6 +357,9 @@ impl Workspace {
             thread_details: None,
             settings_page: None,
             device_setup: None,
+            focus_mode: false,
+            project_conversations: BTreeMap::new(),
+            conversation_focus,
             session_picker: None,
             unread: HashSet::new(),
             sidebar_open: true,
@@ -345,6 +370,7 @@ impl Workspace {
             show_all_projects: HashSet::new(),
             settled_expanded: false,
             sidebar_scroll: gpui::ScrollHandle::new(),
+            sidebar_navigation: SidebarNavigation::new(cx),
             diff_open: false,
             diff_width: DIFF_DEFAULT_WIDTH,
             surface_tab: SurfaceTab::Diff,
@@ -375,6 +401,7 @@ impl Workspace {
             context_menu: None,
             renaming: None,
             sidebar_drop: None,
+            sidebar_hovered_thread: None,
             thread_search,
             project_search,
             creating_worktree: None,
@@ -407,6 +434,15 @@ impl Workspace {
 
     fn restore(&mut self, mut state: AppState, window: &mut Window, cx: &mut Context<Self>) {
         self.inactive_thread_panels = state.take_thread_panels();
+        if state.terminal_open
+            && state.terminal_dock == TerminalDock::Bottom
+            && let Some(key) = &state.active_thread
+        {
+            self.inactive_thread_panels
+                .entry(key.clone())
+                .or_default()
+                .bottom_terminal_open = true;
+        }
         self.sidebar_open = state.sidebar_open;
         self.sidebar_project_scope = state.sidebar_project_scope;
         self.collapsed_projects = state.collapsed_projects;
@@ -418,7 +454,6 @@ impl Workspace {
         if state.diff_width > 0. {
             self.diff_width = px(state.diff_width).max(DIFF_MIN_WIDTH);
         }
-        self.terminal_open = state.terminal_open && state.terminal_dock == TerminalDock::Bottom;
         if state.terminal_width > 0. {
             self.terminal_width = px(state.terminal_width).max(TERMINAL_MIN_WIDTH);
         }
@@ -426,13 +461,23 @@ impl Workspace {
             self.terminal_height = px(state.terminal_height).max(TERMINAL_MIN_HEIGHT);
         }
         self.recent_projects = state.recent_projects;
+        self.project_conversations = state.project_conversations;
+        let open_conversations: HashSet<_> = self
+            .project_conversations
+            .iter()
+            .flat_map(|(project, layout)| {
+                layout.panels.iter().flat_map(move |panel| {
+                    panel.tabs.iter().map(|key| (project.clone(), key.clone()))
+                })
+            })
+            .collect();
         let mut restored = Vec::new();
-        // A thread nobody wrote to is not worth keeping, unless it is the
-        // one that was open.
+        // Keep unwritten threads while they occupy an open conversation tab.
         let worth_keeping = |saved: &SavedThread| {
             saved.state.title != UNTITLED
                 || !saved.state.draft.is_empty()
                 || state.active_thread.as_deref() == Some(saved.state.key.as_str())
+                || open_conversations.contains(&(saved.project.clone(), saved.state.key.clone()))
         };
         for entry in state.entries {
             match entry {
@@ -459,6 +504,19 @@ impl Workspace {
             .collect();
         self.inactive_thread_panels
             .retain(|key, _| restored_keys.contains(key.as_str()));
+        let restored_projects: HashMap<_, _> = restored
+            .iter()
+            .map(|thread| thread.read(cx))
+            .filter(|thread| !thread.state.chat)
+            .map(|thread| (thread.state.key.as_str(), &thread.project))
+            .collect();
+        for (project, layout) in &mut self.project_conversations {
+            layout.retain(|key| {
+                restored_projects
+                    .get(key)
+                    .is_some_and(|saved| *saved == project)
+            });
+        }
         let active = restored.into_iter().find(|thread| {
             state.active_thread.as_deref() == Some(thread.read(cx).state.key.as_str())
         });
@@ -503,10 +561,56 @@ impl Workspace {
 
     /// The name a thread goes by: the user's name for it, or its title.
     pub(crate) fn thread_title(&self, thread: &Entity<Thread>, cx: &App) -> String {
-        self.layout
-            .style(tab_id(thread))
-            .name
+        self.custom_thread_title(thread)
             .unwrap_or_else(|| thread.read(cx).state.title.clone())
+    }
+
+    fn custom_thread_title(&self, thread: &Entity<Thread>) -> Option<String> {
+        self.layout.style(tab_id(thread)).name
+    }
+
+    pub(crate) fn thread_title_tooltip(
+        &self,
+        thread: &Entity<Thread>,
+        cx: &App,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
+        let state = thread.read(cx);
+        let custom = self.custom_thread_title(thread);
+        let (title, session_id) = if let Some(title) = custom {
+            (title, None)
+        } else if let Some(title) = state.full_prompt_title() {
+            (title.to_owned(), None)
+        } else {
+            let title = state.state.title.clone();
+            let session_id = state
+                .state
+                .session_id
+                .clone()
+                .filter(|_| title.ends_with('…'));
+            (title, session_id)
+        };
+        move |_, cx| {
+            cx.new(|cx| {
+                if let Some(session_id) = session_id.clone() {
+                    let store = crate::engine::session_store(cx).clone();
+                    let short = title.clone();
+                    let lookup = crate::tokio_bridge::Tokio::spawn(cx, async move {
+                        saved_prompt_title(&store, &session_id, &short).await
+                    });
+                    cx.spawn(async move |tooltip, cx| {
+                        if let Ok(Some(title)) = lookup.await {
+                            let _ = tooltip.update(cx, |tooltip, cx| {
+                                *tooltip = Tooltip::new(title);
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                Tooltip::new(title.clone())
+            })
+            .into()
+        }
     }
 
     pub(crate) fn show_in_sidebar(&self, id: TabId, cx: &App) -> bool {
@@ -610,10 +714,14 @@ impl Workspace {
     fn attend(&mut self, thread: Entity<Thread>, what: &str, cx: &mut Context<Self>) {
         let id = thread.entity_id();
         let window_active = cx.active_window() == Some(self.window);
-        let side_chat = self.panel_display == PanelDisplay::Tabs
+        let side_chat = !self.focus_mode
+            && self.panel_display == PanelDisplay::Tabs
             && self.surface_tab == SurfaceTab::SideChat(tab_id(&thread))
             && self.side_chat_visible(tab_id(&thread), cx);
-        let visible = (self.active.as_ref() == Some(&thread) || side_chat) && window_active;
+        let visible = (self.active.as_ref() == Some(&thread)
+            || side_chat
+            || self.conversation_shown(&thread, cx))
+            && window_active;
         if visible {
             return;
         }
@@ -643,7 +751,16 @@ impl Workspace {
                 let subscription = cx.subscribe_in(&view, window, {
                     let thread = thread.clone();
                     move |this, _, event: &ThreadViewEvent, window, cx| match event {
+                        ThreadViewEvent::ImageGalleryVisibilityChanged => cx.notify(),
+                        ThreadViewEvent::ForkTurn { entry, regenerate } => {
+                            this.fork_turn(&thread, entry, *regenerate, window, cx);
+                        }
                         ThreadViewEvent::OpenTurnDiff(checkpoint) => {
+                            if this.active.as_ref() != Some(&thread)
+                                && this.conversation_shown(&thread, cx)
+                            {
+                                this.activate_conversation(thread.clone(), false, window, cx);
+                            }
                             if this.active.as_ref() == Some(&thread) {
                                 this.select_surface(SurfaceTab::Diff, window, cx);
                                 if let Some(diff) = &this.diff {
@@ -654,11 +771,23 @@ impl Workspace {
                             }
                         }
                         ThreadViewEvent::OpenAttachment { attachment, text } => {
+                            if this.active.as_ref() != Some(&thread)
+                                && this.conversation_shown(&thread, cx)
+                            {
+                                this.activate_conversation(thread.clone(), false, window, cx);
+                            }
                             let side_chat = this.panel_display == PanelDisplay::Tabs
                                 && this.surface_tab == SurfaceTab::SideChat(tab_id(&thread))
                                 && this.side_chat_visible(tab_id(&thread), cx);
                             if this.active.as_ref() == Some(&thread) || side_chat {
                                 this.open_attachment_preview(attachment, text, window, cx);
+                            }
+                        }
+                        ThreadViewEvent::TurnFilesChanged => {
+                            if this.active.as_ref() == Some(&thread)
+                                && let Some(diff) = &this.diff
+                            {
+                                diff.update(cx, |diff, cx| diff.refresh(cx));
                             }
                         }
                         ThreadViewEvent::OpenChildSession {
@@ -682,9 +811,6 @@ impl Workspace {
                                 window,
                                 cx,
                             );
-                        }
-                        ThreadViewEvent::OpenParentSession(parent) => {
-                            this.open_parent_thread(parent.clone(), window, cx)
                         }
                         ThreadViewEvent::StartChat => this.start_chat(window, cx),
                         ThreadViewEvent::SideQuestion {
@@ -716,8 +842,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.activate_conversation(thread, true, window, cx);
+    }
+
+    fn activate_conversation(
+        &mut self,
+        thread: Entity<Thread>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = thread.entity_id();
         let view = self.thread_view(&thread, window, cx);
+        self.select_conversation(&thread, cx);
         if self.unread.remove(&id) {
             thread.update(cx, |thread, _| thread.state.unread = false);
             self.schedule_save(cx);
@@ -740,16 +877,21 @@ impl Workspace {
         self.navigation_history.visit(tab_id(&thread));
         let previous = self.active.replace(thread.clone());
         self.context_menu = None;
-        window.focus(&view.focus_handle(cx), cx);
+        if focus {
+            window.focus(&view.focus_handle(cx), cx);
+        }
         if switching {
             let panel = self
                 .inactive_thread_panels
                 .remove(&thread.read(cx).state.key)
                 .unwrap_or_default();
             self.restore_thread_panel(panel, cx);
+            if self.conversation_layout(cx).is_some() && !self.focus_mode {
+                self.surface_tools.maximized = false;
+            }
         }
         self.retarget_panels(window, cx);
-        if switching {
+        if switching && focus && self.conversation_layout(cx).is_none() {
             self.focus_restored_panel(window, cx);
         }
         // Leaving a thread nobody wrote to drops it, the way a new chat that
@@ -757,6 +899,7 @@ impl Workspace {
         if let Some(previous) = previous
             && previous != thread
             && is_blank(previous.read(cx))
+            && !self.conversation_kept(&previous, cx)
             && !self.has_thread_browsers(&previous.read(cx).state.key)
         {
             self.forget_thread(&previous, window, cx);
@@ -786,20 +929,22 @@ impl Workspace {
             let latest = thread.read(cx).turn_history.latest_checkpoint.clone();
             match &self.diff {
                 Some(diff) => diff.update(cx, |diff, cx| {
+                    diff.set_agent_thread(&thread, cx);
                     diff.set_target(cwd.clone(), cx);
                     diff.set_latest_checkpoint(latest, cx);
                 }),
                 None => {
                     let diff = cx.new(|cx| {
                         let mut diff = DiffView::new(cwd.clone(), cx);
+                        diff.set_agent_thread(&thread, cx);
                         diff.set_latest_checkpoint(latest, cx);
                         diff
                     });
                     self._subscriptions.push(cx.subscribe(
                         &diff,
-                        |this, _, event: &DiffViewEvent, cx| {
-                            if let DiffViewEvent::SendPrompt(prompt) = event
-                                && let Some(thread) = this.active.clone()
+                        |_, _, event: &DiffViewEvent, cx| {
+                            if let DiffViewEvent::SendPrompt { recipient, prompt } = event
+                                && let Some(thread) = recipient.upgrade()
                             {
                                 let prompt = prompt.clone();
                                 thread.update(cx, |thread, cx| thread.send(prompt, cx));
@@ -978,6 +1123,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let return_focus = self.menu_return_focus(window, cx);
         self.context_menu = None;
         let open = self
             .threads
@@ -985,18 +1131,20 @@ impl Workspace {
             .filter_map(|thread| thread.read(cx).state.session_id.clone())
             .collect();
         let picker = cx.new(|cx| SessionPicker::new(open, window, cx));
-        let subscription = cx.subscribe_in(&picker, window, |this, _, event, window, cx| {
-            if let SessionPickerEvent::Open(saved) = event {
-                this.open_saved_session(saved.clone(), window, cx);
-            }
+        let subscription = cx.subscribe_in(&picker, window, move |this, _, event, window, cx| {
             this.session_picker = None;
-            if this.active.is_none() {
-                window.focus(&this.focus_handle, cx);
+            match event {
+                SessionPickerEvent::Open(saved) => {
+                    this.open_saved_session(saved.clone(), window, cx)
+                }
+                SessionPickerEvent::Dismissed => {
+                    this.restore_navigation_focus(return_focus.as_ref(), window, cx)
+                }
             }
             cx.notify();
         });
         window.focus(&picker.focus_handle(cx), cx);
-        self.session_picker = Some((picker, subscription));
+        self.session_picker = Some((picker.into(), subscription));
         cx.notify();
     }
 
@@ -1127,6 +1275,11 @@ impl Workspace {
             return;
         }
         let worktree_options = WorktreeOptions::from(SettingsStore::get(cx));
+        let conversation_panel = self
+            .project_conversations
+            .get(&project)
+            .filter(|layout| layout.split)
+            .map(|layout| layout.focused);
         self.creating_worktree = Some(project.clone());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -1141,6 +1294,12 @@ impl Workspace {
                 this.creating_worktree = None;
                 match created {
                     Ok(worktree) => {
+                        if let Some(index) = conversation_panel
+                            && let Some(layout) = this.project_conversations.get_mut(&project)
+                            && layout.split
+                        {
+                            layout.focused = index;
+                        }
                         this.push_thread(
                             project,
                             ThreadState::new(UNTITLED, Some(worktree)),
@@ -1196,7 +1355,13 @@ impl Workspace {
             _ => {
                 self.open_context_menu(
                     MenuKind::NewThread,
-                    gpui::point(px(8.), theme::TITLEBAR_HEIGHT + px(42.)),
+                    gpui::point(
+                        px(8.),
+                        theme::title_bar_height(window)
+                            + cx.theme()
+                                .panel_toolbar_height()
+                                .to_pixels(window.rem_size()),
+                    ),
                     cx,
                 );
                 return;
@@ -1324,6 +1489,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = thread.entity_id();
+        let owner = thread.read(cx);
+        if let Some(layout) = self.project_conversations.get_mut(&owner.project) {
+            layout.remove(&owner.state.key);
+        }
         let draft = &thread.read(cx).state.draft;
         let store = crate::engine::session_store(cx);
         for image in &draft.images {
@@ -1343,12 +1512,14 @@ impl Workspace {
         self.update_sleep_assertion(cx);
         self.layout.remove_tab(tab_id(thread));
         if self.active.as_ref() == Some(thread) {
+            let next_in_panel = self.next_conversation(cx);
             self.active = None;
-            let next = self
-                .layout
-                .ordered_tabs()
-                .into_iter()
-                .find_map(|id| self.threads.get(&id).cloned());
+            let next = next_in_panel.or_else(|| {
+                self.layout
+                    .ordered_tabs()
+                    .into_iter()
+                    .find_map(|id| self.threads.get(&id).cloned())
+            });
             match next {
                 Some(next) => self.activate(next, window, cx),
                 // There is always a thread to type into.
@@ -1481,16 +1652,35 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sidebar_open = !self.sidebar_open;
+        self.sidebar_open = self.focus_mode || !self.sidebar_open;
+        self.focus_mode = false;
+        self.sidebar_hovered_thread = None;
         self.focus_active(window, cx);
         self.state_changed(cx);
+    }
+
+    fn focus_sidebar_filter(
+        &mut self,
+        _: &FocusSidebarFilter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_context_menu(cx);
+        self.focus_mode = false;
+        cx.notify();
+        if !self.sidebar_open {
+            self.sidebar_open = true;
+            self.state_changed(cx);
+        }
+        window.focus(&self.thread_search.focus_handle(cx), cx);
     }
 
     fn toggle_diff(&mut self, _: &ToggleDiff, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_project(cx).is_none() {
             return;
         }
-        if self.diff_open
+        if !self.focus_mode
+            && self.diff_open
             && !self.terminal_maximized
             && self.surface_tab == SurfaceTab::Diff
             && self.panel_display == PanelDisplay::Tabs
@@ -1505,9 +1695,10 @@ impl Workspace {
         if self.settings_open() {
             return;
         }
-        if self.terminal_open {
+        if !self.focus_mode && self.terminal_open {
             self.close_terminal_drawer(window, cx);
         } else if let Some(thread) = self.active.clone() {
+            self.focus_mode = false;
             self.terminal_open = true;
             self.surface_tools.maximized = false;
             self.ensure_terminal(&thread, TerminalDock::Bottom, window, cx);
@@ -1532,9 +1723,11 @@ impl Workspace {
         let current = self
             .active
             .as_ref()
-            .and_then(|active| ordered.iter().position(|thread| thread == active))
-            .unwrap_or(0) as isize;
-        let next = (current + delta).rem_euclid(ordered.len() as isize) as usize;
+            .and_then(|active| ordered.iter().position(|thread| thread == active));
+        let next = current.map_or_else(
+            || if delta > 0 { 0 } else { ordered.len() - 1 },
+            |index| (index as isize + delta).rem_euclid(ordered.len() as isize) as usize,
+        );
         self.activate(ordered[next].clone(), window, cx);
     }
 
@@ -1582,6 +1775,50 @@ impl Workspace {
             return_focus: None,
         });
         cx.notify();
+    }
+
+    pub(crate) fn open_context_menu_from(
+        &mut self,
+        kind: MenuKind,
+        position: Point<Pixels>,
+        return_focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_context_menu(kind, position, cx);
+        if let Some(menu) = &mut self.context_menu {
+            menu.return_focus = Some(return_focus);
+        }
+    }
+
+    fn menu_return_focus(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        self.context_menu
+            .as_ref()
+            .and_then(|menu| menu.return_focus.clone())
+            .or_else(|| window.focused(cx))
+    }
+
+    pub(crate) fn restore_navigation_focus(
+        &self,
+        origin: Option<&FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(origin) = origin.filter(|focus| focus.is_rendered(window)) {
+            window.focus(origin, cx);
+        } else {
+            self.focus_active(window, cx);
+        }
+    }
+
+    pub(crate) fn dismiss_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.context_menu.take() {
+            if menu.return_focus.is_some()
+                || self.sidebar_navigation.menu_contains_focus(window, cx)
+            {
+                self.restore_navigation_focus(menu.return_focus.as_ref(), window, cx);
+            }
+            cx.notify();
+        }
     }
 
     pub(crate) fn close_context_menu(&mut self, cx: &mut Context<Self>) {
@@ -1679,6 +1916,7 @@ impl Workspace {
             terminal_height: f32::from(self.terminal_height),
             terminal_width: f32::from(self.terminal_width),
             thread_panels,
+            project_conversations: self.project_conversations.clone(),
             ..Default::default()
         }
     }
@@ -1782,6 +2020,112 @@ fn persist_state(
 mod modal_tests {
     use super::*;
     use crate::{automations, bind_keys, engine};
+
+    #[test]
+    fn settings_dialog_centers_in_the_window_and_clears_the_title_bar() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(dir.path().join("settings.json"), cx);
+            theme::init(cx);
+            automations::init(cx);
+            engine::init(micro_session::SessionStore::in_memory(), cx);
+            cx.set_reduce_motion(true);
+        });
+        let (workspace, cx) = app.add_window_view(Workspace::new);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_settings(&OpenSettings, window, cx);
+        });
+        for (width, height) in [(640., 420.), (1320., 840.), (1920., 1200.), (1001., 701.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            let title_height = cx.update(|window, _| theme::title_bar_height(window));
+            let dialog = cx.debug_bounds("settings-dialog").unwrap();
+            let top = dialog.top();
+            let bottom = px(height) - dialog.bottom();
+            let left = dialog.left();
+            let right = px(width) - dialog.right();
+            assert!(top >= title_height, "{width}×{height}: {dialog:?}");
+            assert!(
+                left > px(0.) && right > px(0.),
+                "{width}×{height}: {dialog:?}"
+            );
+            assert!(
+                (top - bottom).abs() <= px(1.),
+                "{width}×{height}: {dialog:?}"
+            );
+            assert!(
+                (left - right).abs() <= px(1.),
+                "{width}×{height}: {dialog:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_blocks_workspace_pointer_and_scroll_until_dismissed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = micro_session::SessionStore::new(dir.path().join("sessions"));
+        let mut saved = AppState {
+            sidebar_open: true,
+            ..Default::default()
+        };
+        for index in 0..30 {
+            let state = ThreadState::new(format!("Thread {index}"), None);
+            saved.active_thread = Some(state.key.clone());
+            saved.entries.push(EntryState::Thread(SavedThread {
+                project: dir.path().into(),
+                state,
+                style: TabStyle::default(),
+            }));
+        }
+        store::save(&store, &saved).unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(dir.path().join("settings.json"), cx);
+            SettingsStore::update(cx, |settings| settings.sidebar_project_folders = false);
+            theme::init(cx);
+            automations::init(cx);
+            engine::init(store, cx);
+            bind_keys(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (workspace, cx) = app.add_window_view(Workspace::new);
+        cx.simulate_resize(gpui::size(px(1320.), px(840.)));
+        cx.run_until_parked();
+        let scroll = gpui::ScrollEvent {
+            position: gpui::point(px(18.), px(300.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-64.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        };
+        cx.simulate_mouse_move(scroll.position, None, gpui::Modifiers::default());
+        cx.simulate_event(scroll.clone());
+        cx.run_until_parked();
+        let offset = workspace.read_with(cx, |workspace, _| workspace.sidebar_scroll.offset().y);
+        workspace.read_with(cx, |workspace, _| {
+            assert!(offset < px(0.) && -offset < workspace.sidebar_scroll.max_offset().y);
+        });
+        cx.dispatch_action(OpenSettings);
+        cx.run_until_parked();
+        let header = cx.debug_bounds("settings-content-header").unwrap();
+        cx.simulate_click(header.center(), gpui::Modifiers::default());
+        cx.simulate_mouse_move(scroll.position, None, gpui::Modifiers::default());
+        cx.simulate_event(scroll);
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert!(workspace.settings_open());
+            assert_eq!(workspace.sidebar_scroll.offset().y, offset);
+        });
+        let toggle = cx.debug_bounds("toggle-panel").unwrap().center();
+        let before = workspace.read_with(cx, |workspace, _| workspace.diff_open);
+        cx.simulate_click(toggle, gpui::Modifiers::default());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert!(!workspace.settings_open());
+            assert_eq!(workspace.diff_open, before);
+        });
+    }
 
     #[test]
     fn terminal_and_panel_commands_stay_in_the_workspace_while_settings_is_open() {

@@ -50,6 +50,8 @@ pub struct AppState {
     pub panel_maximized: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub thread_panels: BTreeMap<String, ThreadPanelState>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_conversations: BTreeMap<PathBuf, ProjectConversations>,
 }
 
 impl AppState {
@@ -65,6 +67,7 @@ impl AppState {
         self.panel_tabs = session.panel_tabs;
         self.panel_maximized = session.panel_maximized;
         self.thread_panels = session.thread_panels;
+        self.project_conversations = session.project_conversations;
     }
 
     pub(super) fn take_thread_panels(&mut self) -> BTreeMap<String, ThreadPanelState> {
@@ -107,10 +110,27 @@ impl AppState {
                 maximized: self.panel_maximized,
                 preview: None,
                 device: None,
+                bottom_terminal_open: self.terminal_open
+                    && self.terminal_dock == TerminalDock::Bottom,
             },
         );
         panels
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectConversations {
+    pub split: bool,
+    pub focused: usize,
+    pub panels: [ConversationPanel; 2],
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConversationPanel {
+    pub tabs: Vec<String>,
+    pub selected: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +142,7 @@ pub struct ThreadPanelState {
     #[serde(deserialize_with = "known_surface")]
     pub selected: Option<SavedSurface>,
     pub maximized: bool,
+    pub bottom_terminal_open: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -162,6 +183,7 @@ impl Default for ThreadPanelState {
             maximized: false,
             preview: None,
             device: None,
+            bottom_terminal_open: false,
         }
     }
 }
@@ -284,12 +306,20 @@ pub struct ThreadState {
     pub delegated_by: Option<String>,
     #[serde(default)]
     pub worktree: Option<Worktree>,
+    /// Checkout shared by a fork without taking ownership of its worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) fork_checkout: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) turn_reviews: BTreeMap<String, TurnReview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_chat: Option<SideChatOrigin>,
     /// A chat without a project, working in its own directory under the
     /// harness home.
     #[serde(default)]
     pub chat: bool,
+    /// An explicit display choice overrides the global tool visibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) transcript_mode: Option<crate::settings::ToolCallVisibility>,
     /// Whether the inline details card was collapsed for this thread.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub details_hidden: bool,
@@ -314,6 +344,13 @@ pub struct SideChatOrigin {
     pub started: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum TurnReview {
+    Accepted,
+    Rejected,
+}
+
 impl ThreadState {
     pub fn new(title: impl Into<String>, worktree: Option<Worktree>) -> Self {
         static CREATED: AtomicU64 = AtomicU64::new(0);
@@ -329,8 +366,11 @@ impl ThreadState {
             model_name: None,
             thinking: None,
             worktree,
+            fork_checkout: None,
+            turn_reviews: BTreeMap::new(),
             side_chat: None,
             chat: false,
+            transcript_mode: None,
             details_hidden: false,
             model: None,
             created_at: now,
@@ -533,6 +573,23 @@ mod tests {
             selected_surface: Some(SavedSurface::Files),
             panel_maximized: false,
             thread_panels: BTreeMap::new(),
+            project_conversations: BTreeMap::from([(
+                PathBuf::from("/tmp/repo"),
+                ProjectConversations {
+                    split: true,
+                    focused: 1,
+                    panels: [
+                        ConversationPanel {
+                            tabs: vec!["t1".into()],
+                            selected: Some("t1".into()),
+                        },
+                        ConversationPanel {
+                            tabs: vec!["t2".into()],
+                            selected: Some("t2".into()),
+                        },
+                    ],
+                },
+            )]),
         };
         let text = serde_json::to_string(&state).unwrap();
         assert_eq!(serde_json::from_str::<AppState>(&text).unwrap(), state);

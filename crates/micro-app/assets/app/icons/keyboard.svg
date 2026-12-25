@@ -1,23 +1,2 @@
-<!-- @license lucide-static v1.52.0 - ISC -->
-<svg
-  class="lucide lucide-keyboard"
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="1.75"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M10 8h.01" />
-  <path d="M12 12h.01" />
-  <path d="M14 8h.01" />
-  <path d="M16 12h.01" />
-  <path d="M18 8h.01" />
-  <path d="M6 8h.01" />
-  <path d="M7 16h10" />
-  <path d="M8 12h.01" />
-  <rect width="20" height="16" x="2" y="4" rx="2" />
-</svg>
+<!-- Blueprint icon "key-command" - Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M11.25 2.25a2.5 2.5 0 0 1 0 5h-1v1.5h1a2.5 2.5 0 1 1-2.5 2.5v-1h-1.5v1a2.5 2.5 0 1 1-2.5-2.5h1v-1.5h-1a2.5 2.5 0 1 1 2.5-2.5v1h1.5v-1a2.5 2.5 0 0 1 2.5-2.5m-6.5 8a1 1 0 1 0 1 1v-1zm5.5 1a1 1 0 1 0 1-1h-1zm-3-2.5h1.5v-1.5h-1.5zm-2.5-5a1 1 0 0 0 0 2h1v-1a1 1 0 0 0-1-1m6.5 0a1 1 0 0 0-1 1v1h1a1 1 0 0 0 0-2"/></svg>

@@ -113,8 +113,19 @@ pub fn format_prompt<'a>(
                     format!("{marker}{}", line.text)
                 })
                 .collect();
+            let fence_length = quoted
+                .iter()
+                .map(|line| {
+                    line.trim_start()
+                        .bytes()
+                        .take_while(|&byte| byte == b'`')
+                        .count()
+                })
+                .max()
+                .unwrap_or_default();
+            let fence = "`".repeat((fence_length + 1).max(3));
             prompt.push_str(&format!(
-                "{}:{}\n```\n{}\n```\n{}\n\n",
+                "{}:{}\n{fence}\n{}\n{fence}\n{}\n\n",
                 file.path,
                 location(comment),
                 quoted.join("\n"),
@@ -242,5 +253,14 @@ mod tests {
              src/lib.rs:3\n```\n fn three() {}\n```\nRename this too.\n\n\
              Address each comment."
         );
+    }
+
+    #[test]
+    fn diff_quotes_keep_literal_fences_inside_the_snippet() {
+        let mut file = sample();
+        file.hunks[0].lines[0].text = "```".into();
+        let note = comment(1, new(1), new(1), "Explain the fence.");
+        let prompt = format_prompt(&[note], [&file]);
+        assert!(prompt.contains("src/lib.rs:1\n````\n ```\n````\nExplain the fence."));
     }
 }

@@ -24,11 +24,11 @@ pub(super) fn inline_failure(id: &'static str, message: &str, theme: &Theme) -> 
         .role(gpui::Role::Alert)
         .aria_label(message.to_owned())
         .debug_selector(move || id.into())
-        .px(px(16.))
-        .py(px(8.))
+        .px(theme.spacing(DynamicSpacing::Base16))
+        .py(theme.spacing(DynamicSpacing::Base08))
         .min_w_0()
-        .text_size(px(12.))
-        .line_height(px(18.))
+        .text_size(LabelSize::Small.rems())
+        .line_height(relative(1.375))
         .text_color(theme.error_foreground())
         .child(message.to_owned())
 }
@@ -48,8 +48,8 @@ pub(super) fn status_failure(
         .debug_selector(|| "provider-status-message".into())
         .min_w_0()
         .max_w(px(576.))
-        .text_size(px(12.))
-        .line_height(px(18.))
+        .text_size(LabelSize::Small.rems())
+        .line_height(relative(1.375))
         .when(full, |text| {
             text.font_family(theme::FONT_FAMILY)
                 .text_color(theme.text_muted)
@@ -65,22 +65,31 @@ pub(super) fn status_failure(
         .when(!page.provider_refreshing, |button| {
             button.on_click(cx.listener(|page, _, _, cx| page.refresh_providers(cx)))
         });
-    let mut group = div().min_w_0().flex().flex_col().items_start().gap(px(8.));
+    let mut group = div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(theme.spacing(DynamicSpacing::Base08));
     if full {
         group = group
             .min_h(px(240.))
             .justify_center()
             .items_center()
-            .child(icon("server", px(24.), theme.text_muted))
+            .child(icon(
+                "server",
+                crate::theme::IconSize::Large.px(theme),
+                theme.text_muted,
+            ))
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(LabelSize::Large.rems())
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child("Provider settings are unavailable"),
             )
             .child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(LabelSize::Default.rems())
                     .text_color(theme.text_muted)
                     .child("Harness could not read the local credential store."),
             );
@@ -107,7 +116,9 @@ pub(super) fn status_failure(
     if full {
         SettingsSection::render(
             "Providers",
-            vec![group.p(px(16.)).into_any_element()],
+            vec![group
+                .p(theme.spacing(DynamicSpacing::Base16))
+                .into_any_element()],
             theme,
         )
         .into_any_element()

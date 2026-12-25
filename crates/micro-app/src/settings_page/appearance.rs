@@ -128,21 +128,6 @@ impl SettingsPage {
                     ))
                     .into_any_element(),
                     self.setting_row(
-                        "Code font",
-                        "Font family for code blocks, diffs, and tool output.",
-                        theme,
-                    )
-                    .child(text_field(&self.code_font, window, theme, cx))
-                    .into_any_element(),
-                    self.word_wrap_row(settings, theme, cx),
-                ],
-                theme,
-            )
-            .into_any_element(),
-            SettingsSection::render(
-                "Layout",
-                vec![self
-                    .setting_row(
                         "Density",
                         "Spacing between messages and interface rows.",
                         theme,
@@ -150,8 +135,9 @@ impl SettingsPage {
                     .child(self.segmented(
                         "density",
                         &[
-                            (Density::Compact, "Compact"),
-                            (Density::Comfortable, "Comfortable"),
+                            (UiDensity::Compact, "Compact"),
+                            (UiDensity::Default, "Default"),
+                            (UiDensity::Comfortable, "Comfortable"),
                         ],
                         settings.density,
                         theme,
@@ -160,7 +146,16 @@ impl SettingsPage {
                             SettingsStore::update(cx, |settings| settings.density = density)
                         },
                     ))
-                    .into_any_element()],
+                    .into_any_element(),
+                    self.setting_row(
+                        "Code font",
+                        "Font family for code blocks, diffs, and tool output.",
+                        theme,
+                    )
+                    .child(text_field(&self.code_font, window, theme, cx))
+                    .into_any_element(),
+                    self.word_wrap_row(settings, theme, cx),
+                ],
                 theme,
             )
             .into_any_element(),
@@ -184,7 +179,7 @@ impl SettingsPage {
         let total = matches.len();
         let hidden = total.saturating_sub(self.theme_limit);
         let active = cx.theme().name.clone();
-        let available = f32::from(settings_content_width(self.viewport.width));
+        let available = f32::from(self.content_width(theme));
         let columns = ((available + 8.) / 264.).floor().max(1.) as u16;
         let search_focused = self.theme_search.focus_handle(cx).is_focused(window);
 
@@ -196,7 +191,7 @@ impl SettingsPage {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .pb(px(10.))
+                    .pb(theme.spacing(DynamicSpacing::Base08))
                     .child(group_caption("Theme library", theme))
                     .child(
                         button("import-theme", Some("folder"), "Import theme file", theme)
@@ -207,25 +202,25 @@ impl SettingsPage {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .gap(theme.spacing(DynamicSpacing::Base12))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(theme.spacing(DynamicSpacing::Base08))
                             .child(
                                 field_frame(search_focused, theme)
                                     .flex_1()
                                     .min_w_0()
-                                    .gap(px(8.))
-                                    .child(icon("search", theme::ICON_SMALL, theme.text_muted))
+                                    .gap(theme.spacing(DynamicSpacing::Base08))
+                                    .child(icon("search", IconSize::Small.rems(), theme.text_muted))
                                     .child(
                                         div().flex_1().min_w_0().child(self.theme_search.clone()),
                                     )
                                     .child(
                                         div()
                                             .flex_none()
-                                            .text_size(theme::TEXT_SMALL)
+                                            .text_size(LabelSize::Small.rems())
                                             .text_color(theme.text_placeholder)
                                             .child(SharedString::from(total.to_string())),
                                     ),
@@ -249,10 +244,10 @@ impl SettingsPage {
                     )
                     .child(if matches.is_empty() {
                         div()
-                            .py(px(24.))
+                            .py(theme.spacing(DynamicSpacing::Base24))
                             .flex()
                             .justify_center()
-                            .text_size(theme::TEXT_SMALL)
+                            .text_size(LabelSize::Small.rems())
                             .text_color(theme.text_muted)
                             .child("No themes match.")
                             .into_any_element()
@@ -260,7 +255,7 @@ impl SettingsPage {
                         div()
                             .grid()
                             .grid_cols(columns)
-                            .gap(px(8.))
+                            .gap(theme.spacing(DynamicSpacing::Base08))
                             .children(matches.into_iter().take(self.theme_limit).map(|candidate| {
                                 let selected = candidate.name == active;
                                 preset_library::preset_card(candidate, selected, theme)
@@ -271,7 +266,7 @@ impl SettingsPage {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(theme.spacing(DynamicSpacing::Base08))
                             .when(hidden > 0, |footer| {
                                 footer.child(
                                     button(
@@ -333,12 +328,12 @@ impl SettingsPage {
             .find(|doc| doc.name_for(theme.appearance) == theme.name.as_ref())
             .cloned()
             .unwrap_or_else(|| documents[0].clone());
-        let width = f32::from(settings_content_width(self.viewport.width));
+        let width = f32::from(self.content_width(theme));
         let columns = ((width + 8.) / 264.).floor().max(1.) as u16;
         div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(theme.spacing(DynamicSpacing::Base12))
             .child(
                 div()
                     .id("color-scheme")
@@ -357,22 +352,22 @@ impl SettingsPage {
                 div()
                     .id("theme-families")
                     .anchor_scroll(self.search_anchor_for("Themes"))
-                    .pt(px(20.))
-                    .px(px(16.))
+                    .pt(theme.spacing(DynamicSpacing::Base20))
+                    .px(theme.spacing(DynamicSpacing::Base16))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(LabelSize::Large.rems())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Themes"),
                     )
                     .child(
                         div()
                             .flex()
-                            .gap(px(8.))
+                            .gap(theme.spacing(DynamicSpacing::Base08))
                             .child(
                                 button("create-theme", Some("palette"), "Create theme", theme)
                                     .on_click(cx.listener(
@@ -410,7 +405,7 @@ impl SettingsPage {
                 div()
                     .grid()
                     .grid_cols(columns)
-                    .gap(px(8.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .children(documents.into_iter().map(|doc| {
                         theme_library::ThemeLibraryCard {
                             document: doc,
@@ -480,7 +475,7 @@ impl SettingsPage {
                     theme,
                 )
                 .child(
-                    self.dropdown(
+                    self.preference_dropdown(
                         "chat-width",
                         current.into(),
                         widths
@@ -553,13 +548,13 @@ impl SettingsPage {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(theme.spacing(DynamicSpacing::Base12))
                 .child(label)
                 .child(text_field(input, window, theme, cx))
         };
         card(theme)
-            .p(px(12.))
-            .gap(px(10.))
+            .p(theme.spacing(DynamicSpacing::Base12))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .child(field("Name", &editor.name))
             .child(field("Light accent", &editor.light_accent))
             .child(field("Dark accent", &editor.dark_accent))
@@ -567,7 +562,7 @@ impl SettingsPage {
                 div()
                     .flex()
                     .justify_end()
-                    .gap(px(8.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .child(
                         button("cancel-theme-editor", None, "Cancel", theme).on_click(cx.listener(
                             |page, _, _, cx| {
@@ -672,27 +667,21 @@ fn slider(
     div()
         .flex()
         .items_center()
-        .gap(px(12.))
+        .gap(theme.spacing(DynamicSpacing::Base12))
         .child(
             div()
-                .min_w(px(48.))
-                .px(px(8.))
-                .py(px(4.))
+                .min_w(theme.spacing(DynamicSpacing::Base48))
                 .text_center()
-                .font_family(theme::FONT_FAMILY)
-                .text_size(px(12.))
-                .rounded(theme::RADIUS_SM)
-                .border_1()
-                .border_color(theme.hairline())
-                .bg(theme.badge_fill())
-                .text_color(theme.text)
+                .text_size(LabelSize::Default.rems())
+                .line_height(UI_LABEL_LINE_HEIGHT)
+                .text_color(theme.text_muted)
                 .child(format!("{value}{suffix}")),
         )
         .child(
             div()
-                .w(px(148.))
-                .px(px(8.))
-                .h(px(24.))
+                .w(rems(9.25))
+                .px(theme.spacing(DynamicSpacing::Base08))
+                .h(ButtonSize::Medium.rems())
                 .flex()
                 .items_center()
                 .cursor_pointer()
@@ -725,8 +714,8 @@ fn slider(
                     div()
                         .relative()
                         .w_full()
-                        .h(px(6.))
-                        .rounded(theme::RADIUS_SM)
+                        .h(theme.spacing(DynamicSpacing::Base06))
+                        .rounded(RADIUS_SM)
                         .border_1()
                         .border_color(theme.hairline())
                         .bg(theme.badge_fill())
@@ -737,17 +726,17 @@ fn slider(
                                 .top_0()
                                 .bottom_0()
                                 .w(relative(fraction))
-                                .rounded(theme::RADIUS_SM)
+                                .rounded(RADIUS_SM)
                                 .bg(theme.controls.primary),
                         )
                         .child(
                             div()
                                 .absolute()
                                 .left(relative(fraction))
-                                .ml(px(-7.))
-                                .top(px(-5.))
-                                .size(px(14.))
-                                .rounded(theme::RADIUS_SM)
+                                .ml(IconSize::Small.rems() * -0.5)
+                                .top(theme.spacing(DynamicSpacing::Base04) * -1.)
+                                .size(IconSize::Small.rems())
+                                .rounded(RADIUS_SM)
                                 .border_1()
                                 .border_color(theme.control_border())
                                 .bg(theme.control_fill()),

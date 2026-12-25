@@ -1,5 +1,6 @@
 use super::*;
 use crate::markdown::{TextMatches, TextReveal};
+use crate::theme::{DynamicSpacing, LabelSize};
 use gpui::{HighlightStyle, ListOffset, StyledText};
 
 gpui::actions!(chat, [OpenThreadFind, PreviousThreadMatch]);
@@ -193,6 +194,7 @@ impl ThreadView {
                 let (part, cache_key, text) = match block {
                     Block::Text(text) => (Part::Assistant(index, false), index, text),
                     Block::Thinking(text) => (Part::Assistant(index, true), index + 500, text),
+                    Block::Image(_) => continue,
                 };
                 let markdown = self.markdown_for((entry, cache_key), text);
                 markdown.visit_text(|leaf, text| {
@@ -269,6 +271,7 @@ impl ThreadView {
             .active()
             .and_then(|hit| match_row(&self.rows, hit))
         {
+            self.timeline.clear_jump();
             self.list.scroll_to(ListOffset {
                 item_ix: row,
                 offset_in_item: px(0.),
@@ -319,7 +322,7 @@ impl ThreadView {
                         }
                         let viewport = view.list.viewport_bounds();
                         if (point.y < viewport.top() + px(4.)
-                            || point.y > viewport.bottom() - px(28.))
+                            || point.y > viewport.bottom() - view.composer_overlap - px(28.))
                             && let Some(row) = match_row(&view.rows, &hit)
                             && let Some(bounds) = view.list.bounds_for_item(row)
                         {
@@ -345,16 +348,14 @@ impl ThreadView {
         let TextMatches { highlights, reveal } =
             self.text_matches(entry, Part::User, 0, theme, None, cx);
         let text = StyledText::new(text.to_owned()).with_highlights(highlights);
-        if let Some(reveal) = reveal {
-            let overlay = reveal.overlay(&text, None);
-            div()
-                .relative()
-                .child(text)
-                .child(overlay)
-                .into_any_element()
-        } else {
-            text.into_any_element()
-        }
+        let overlay = reveal.map(|reveal| reveal.overlay(&text, None));
+        let capture = self.composer_glass.capture(&text);
+        div()
+            .relative()
+            .child(text)
+            .children(overlay)
+            .child(capture)
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -370,7 +371,7 @@ impl ThreadView {
     ) -> AnyElement {
         let part = Part::Assistant(key.1, vertical.is_some());
         let matches = |leaf| self.text_matches(key.0, part, leaf, theme, vertical, cx);
-        markdown.render_with_matches(id, theme, style, &matches)
+        markdown.render_with_capture(id, theme, style, &matches, Some(&self.composer_glass))
     }
 
     pub(super) fn render_thread_find_bar(
@@ -406,15 +407,15 @@ impl ThreadView {
                 }))
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(theme.spacing(DynamicSpacing::Base04))
                 .ml_auto()
-                .mr(px(12.))
-                .my(px(6.))
+                .mr(theme.spacing(DynamicSpacing::Base12))
+                .my(theme.spacing(DynamicSpacing::Base06))
                 .w(px(340.))
                 .max_w_full()
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(theme::RADIUS_MD)
+                .px(theme.spacing(DynamicSpacing::Base08))
+                .py(theme.spacing(DynamicSpacing::Base04))
+                .rounded(theme::sizes::RADIUS_MD)
                 .border_1()
                 .border_color(theme.control_border())
                 .bg(theme.card_surface())
@@ -423,7 +424,7 @@ impl ThreadView {
                     div()
                         .id("thread-find-count")
                         .role(gpui::Role::Status)
-                        .text_size(theme::TEXT_SMALL)
+                        .text_size(LabelSize::Small.rems())
                         .text_color(if can_step || label.is_empty() {
                             theme.text_muted
                         } else {
@@ -448,10 +449,10 @@ impl ThreadView {
 
 fn row_entry(row: &Row) -> Option<usize> {
     match row {
-        Row::Entry(entry) | Row::AnswerText(entry) => Some(*entry),
+        Row::Entry(entry) | Row::AnswerText(entry) | Row::AssistantImages(entry) => Some(*entry),
         Row::Tools(range) | Row::Subagents(range) => Some(range.start),
         Row::Work { index, .. } | Row::Stopped { index, .. } => Some(*index),
-        Row::Working | Row::FollowUps => None,
+        Row::Working | Row::TurnDiff(_) | Row::FollowUps => None,
     }
 }
 
@@ -506,11 +507,21 @@ mod tests {
     use crate::store::ThreadState;
 
     #[test]
-    fn cmd_f_finds_virtualized_and_folded_messages_and_restores_focus() {
+    fn cmd_f_finds_virtualized_messages_and_restores_focus() {
+        find_virtualized_reasoning(ToolCallVisibility::ShowAll);
+    }
+
+    #[test]
+    fn cmd_f_reveals_folded_reasoning_in_zen() {
+        find_virtualized_reasoning(ToolCallVisibility::Zen);
+    }
+
+    fn find_virtualized_reasoning(visibility: ToolCallVisibility) {
         let directory = tempfile::tempdir().unwrap();
         let mut app = gpui::TestAppContext::single();
         app.update(|cx| {
             SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            SettingsStore::update(cx, |settings| settings.tool_call_visibility = visibility);
             theme::install_test_theme(cx);
             crate::engine::init(micro_session::SessionStore::in_memory(), cx);
             crate::bind_keys(cx);
@@ -583,8 +594,11 @@ mod tests {
             "2/2"
         );
         assert!(view.read_with(cx, |view, _| view.list.logical_scroll_top().item_ix > 0));
-        assert!(view.read_with(cx, |view, _| view.thread_find.forces_work(101)));
-        assert!(cx.debug_bounds("thinking-100000").is_some());
+        assert_eq!(
+            view.read_with(cx, |view, _| view.thread_find.forces_work(101)),
+            visibility == ToolCallVisibility::Zen
+        );
+        assert!(cx.debug_bounds("reasoning-detail-100000").is_some());
         cx.simulate_keystrokes("shift-enter");
         assert_eq!(
             view.read_with(cx, |view, _| view.thread_find.label()),

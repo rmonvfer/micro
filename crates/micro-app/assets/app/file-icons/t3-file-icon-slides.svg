@@ -1,7 +1,2 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">
-<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M2 3h20" />
-      <path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3" />
-      <path d="m7 21 5-5 5 5" />
-    </g>
-</svg>
+<!-- Blueprint icon "easel" - Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1a.75.75 0 0 1 .75.75v.75h4.75c.69 0 1.25.56 1.25 1.25v7.5c0 .69-.56 1.25-1.25 1.25h-1.94l1.026 1.281a.75.75 0 0 1-1.172.938L9.64 12.5H6.36l-1.775 2.219a.75.75 0 0 1-1.172-.938L4.44 12.5H2.5c-.69 0-1.25-.56-1.25-1.25v-7.5c0-.69.56-1.25 1.25-1.25h4.75v-.75A.75.75 0 0 1 8 1M2.75 11h10.5V4H2.75z"/></svg>

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use gpui::{
-    div, prelude::*, px, AnyView, App, Context, Entity, EntityId, FocusHandle, Focusable, Render,
+    div, prelude::*, AnyView, App, Context, Entity, EntityId, FocusHandle, Focusable, Render,
     Subscription, Window,
 };
 
@@ -28,6 +28,42 @@ impl Workspace {
         self.terminals
             .get(&(id, dock))
             .map(|terminal| terminal.view.clone())
+    }
+
+    pub(crate) fn details_terminals(
+        &self,
+        id: EntityId,
+        cx: &App,
+    ) -> Vec<(TerminalDock, String, bool)> {
+        [TerminalDock::Bottom, TerminalDock::Right]
+            .into_iter()
+            .filter_map(|dock| {
+                let TerminalSurface::Ready(panes) = self.terminal_surface(id, dock)? else {
+                    return None;
+                };
+                let metadata = panes.read(cx).active_metadata(cx);
+                Some((dock, metadata.title.to_string(), metadata.running))
+            })
+            .collect()
+    }
+
+    pub(crate) fn focus_details_terminal(
+        &mut self,
+        dock: TerminalDock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if dock == TerminalDock::Right {
+            self.select_surface(SurfaceTab::Terminal, window, cx);
+        } else if let Some(thread) = self.active.as_ref()
+            && let Some(surface) = self.terminal_surface(thread.entity_id(), dock)
+        {
+            self.focus_mode = false;
+            self.terminal_open = true;
+            self.surface_tools.maximized = false;
+            window.focus(&surface.focus_handle(cx), cx);
+            self.state_changed(cx);
+        }
     }
 
     pub(super) fn ensure_terminal(
@@ -96,11 +132,13 @@ impl Workspace {
                 PaneGroupEvent::Exited | PaneGroupEvent::CloseRequested => {
                     workspace.terminals.remove(&(id, dock));
                     if workspace.active.as_ref().map(Entity::entity_id) != Some(id) {
-                        if dock == TerminalDock::Right
-                            && let Some(thread) = workspace.threads.get(&TabId::new(id.as_u64()))
+                        if let Some(thread) = workspace.threads.get(&TabId::new(id.as_u64()))
                             && let Some(panel) = workspace.inactive_thread_panels.get_mut(&thread.read(cx).state.key)
                         {
-                            panel.remove_tabs(|tab| *tab == SavedSurface::Terminal);
+                            match dock {
+                                TerminalDock::Bottom => panel.bottom_terminal_open = false,
+                                TerminalDock::Right => panel.remove_tabs(|tab| *tab == SavedSurface::Terminal),
+                            }
                             workspace.state_changed(cx);
                         }
                         cx.notify();
@@ -122,7 +160,13 @@ impl Workspace {
                     }
                 }
                 PaneGroupEvent::Attention(attention) => workspace.terminal_attention(id, dock, attention, window, cx),
-                PaneGroupEvent::MetadataChanged => {}
+                PaneGroupEvent::MetadataChanged => {
+                    if workspace.thread_details.is_some()
+                        && workspace.active.as_ref().map(Entity::entity_id) == Some(id)
+                    {
+                        cx.notify();
+                    }
+                }
                 PaneGroupEvent::AddSelectionToChat(text) => {
                     if let Some(thread) = workspace.active.clone().filter(|thread| thread.entity_id() == id) {
                         let view = workspace.thread_view(&thread, window, cx);
@@ -252,7 +296,7 @@ impl Render for TerminalFailure {
             .size_full()
             .overflow_y_scroll()
             .font_family(theme::FONT_FAMILY)
-            .text_size(px(12.))
+            .text_size(crate::theme::LabelSize::Small.rems())
             .text_color(theme.text)
             .child(format!(
                 "{}. Close and reopen the terminal to retry.",
@@ -270,7 +314,7 @@ mod tests {
         settings::SettingsStore,
         store::PanelDisplay,
     };
-    use gpui::{Modifiers, TestAppContext};
+    use gpui::{px, Modifiers, TestAppContext};
     use portable_pty::CommandBuilder;
 
     fn terminal_id(workspace: &Workspace, dock: TerminalDock) -> EntityId {
@@ -305,6 +349,20 @@ mod tests {
                 assert!(!workspace.terminal_open);
             })
         });
+        for width in [1320., 981., 980., 900., 760., 640., 1320.] {
+            cx.simulate_resize(gpui::size(px(width), px(840.)));
+            let tab = cx.debug_bounds("active-surface-tab").unwrap();
+            let header = cx.debug_bounds("chat-header").unwrap();
+            let details = cx.debug_bounds("toggle-thread-details").unwrap();
+            let drawer = cx.debug_bounds("surface-drawer").unwrap();
+            let maximize = cx.debug_bounds("maximize-surface").unwrap();
+            assert_eq!(drawer.top(), px(0.));
+            assert_eq!(header.bottom(), tab.bottom());
+            assert!(header.size.height >= theme::TITLE_BAR_MIN_HEIGHT);
+            assert_eq!(details.right(), drawer.left() - px(12.));
+            assert_eq!(details.top(), maximize.top());
+            assert!(tab.left() > details.right() && tab.right() <= maximize.left());
+        }
         let right = owner.read_with(cx, |workspace, _| {
             terminal_id(workspace, TerminalDock::Right)
         });
@@ -320,6 +378,30 @@ mod tests {
             terminal_id(workspace, TerminalDock::Bottom)
         });
         assert_ne!(right, bottom);
+        let header = cx.debug_bounds("terminal-header").unwrap();
+        let grip = cx.debug_bounds("resize-terminal").unwrap();
+        let rem = cx.update(|window, _| window.rem_size());
+        assert_eq!(header.size.height, rem * 2.);
+        assert_eq!(grip.size.height, px(6.));
+        assert_eq!(grip.center().y + px(1.), header.top());
+        let modifiers = Modifiers::default();
+        let button = gpui::MouseButton::Left;
+        let start = grip.center() + gpui::point(px(0.), px(-2.));
+        let end = start + gpui::point(px(0.), px(-64.));
+        cx.simulate_mouse_down(start, button, modifiers);
+        cx.simulate_mouse_move(end, button, modifiers);
+        cx.simulate_mouse_up(end, button, modifiers);
+        assert!(cx.debug_bounds("terminal-header").unwrap().top() < header.top());
+        let position = cx.debug_bounds("resize-terminal").unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count: 2,
+            first_mouse: false,
+        });
+        assert_eq!(cx.debug_bounds("terminal-header").unwrap(), header);
+
         let drawer_toggle = cx.debug_bounds("toggle-terminal").unwrap().center();
         cx.simulate_click(drawer_toggle, Modifiers::default());
         cx.run_until_parked();
@@ -390,6 +472,7 @@ mod tests {
             workspace.read_with(cx, |workspace, _| !workspace.panel_terminal_open
                 && workspace.terminals.is_empty())
         );
+        crate::panel_motion::settle_panels(cx);
         assert!(cx.debug_bounds("terminal-start-error").is_none());
     }
 }

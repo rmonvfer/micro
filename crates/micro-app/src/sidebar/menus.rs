@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::TruncateText;
 
 impl Workspace {
     pub(crate) fn render_context_menu(
@@ -28,6 +29,7 @@ impl Workspace {
             viewport_height,
             body,
             theme,
+            self.sidebar_navigation.menu.clone(),
             cx,
         ))
     }
@@ -69,9 +71,9 @@ impl Workspace {
             .child(
                 menu_item("project-copy-path", "copy", "Copy path", theme).on_click(cx.listener({
                     let path = path.display().to_string();
-                    move |this, _: &ClickEvent, _, cx| {
+                    move |this, _: &ClickEvent, window, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
-                        this.close_context_menu(cx);
+                        this.dismiss_context_menu(window, cx);
                     }
                 })),
             )
@@ -88,20 +90,20 @@ impl Workspace {
                 )
                 .on_click(cx.listener({
                     let project = project.clone();
-                    move |this, _: &ClickEvent, _, cx| {
+                    move |this, _: &ClickEvent, window, cx| {
                         if !this.pinned_projects.remove(&project) {
                             this.pinned_projects.insert(project.clone());
                         }
-                        this.close_context_menu(cx);
+                        this.dismiss_context_menu(window, cx);
                         this.state_changed(cx);
                     }
                 })),
             )
             .child(
                 menu_item("project-reveal", "folder", "Reveal in Finder", theme).on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
                         cx.reveal_path(&project);
-                        this.close_context_menu(cx);
+                        this.dismiss_context_menu(window, cx);
                     }),
                 ),
             )
@@ -142,26 +144,22 @@ impl Workspace {
         let projects = self.matching_projects(cx);
         let searching = !self.project_search.read(cx).text().trim().is_empty();
         let all_selected = self.sidebar_project_scope.is_empty();
-        let tick = || icon("check", theme::ICON_SMALL, theme.text_muted);
+        let tick = || icon("check", theme::IconSize::Small.rems(), theme.text_muted);
         div()
             .flex()
             .flex_col()
             .w(px(272.))
             .child(
-                div()
-                    .flex()
+                crate::components::input_frame(false, theme)
                     .flex_none()
-                    .items_center()
-                    .h(px(32.))
-                    .mx(px(4.))
-                    .mt(px(4.))
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .rounded(theme::RADIUS_MD)
-                    .border_1()
-                    .border_color(theme.control_border())
-                    .bg(theme.control_fill())
-                    .child(icon("search", px(16.), theme.text_muted))
+                    .mx(theme.spacing(theme::DynamicSpacing::Base04))
+                    .mt(theme.spacing(theme::DynamicSpacing::Base04))
+                    .gap(theme.spacing(theme::DynamicSpacing::Base08))
+                    .child(icon(
+                        "search",
+                        crate::theme::IconSize::Medium.rems(),
+                        theme.text_muted,
+                    ))
                     .child(div().flex_1().min_w_0().child(self.project_search.clone())),
             )
             .child(menu_separator(theme))
@@ -173,8 +171,7 @@ impl Workspace {
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.sidebar_project_scope.clear();
                             this.sidebar_scroll.set_offset(point(px(0.), px(0.)));
-                            this.close_context_menu(cx);
-                            this.focus_active(window, cx);
+                            this.dismiss_context_menu(window, cx);
                             this.state_changed(cx);
                         })),
                 )
@@ -182,9 +179,9 @@ impl Workspace {
             .when(projects.is_empty() && searching, |menu| {
                 menu.child(
                     div()
-                        .px(px(8.))
-                        .py(px(8.))
-                        .text_size(px(12.))
+                        .px(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                        .py(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                        .text_size(crate::theme::LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .child("No projects found"),
                 )
@@ -206,10 +203,10 @@ impl Workspace {
                             .id(("scope-project", index))
                             .flex()
                             .items_center()
-                            .gap(px(8.))
-                            .h(px(28.))
-                            .px(px(8.))
-                            .rounded(theme::RADIUS_MD)
+                            .gap(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                            .h(crate::theme::ButtonSize::Medium.rems())
+                            .px(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                            .rounded(theme::sizes::RADIUS_MD)
                             .border_1()
                             .border_color(if selected {
                                 hairline
@@ -217,13 +214,13 @@ impl Workspace {
                                 gpui::transparent_black()
                             })
                             .cursor_pointer()
-                            .text_size(theme::TEXT_SMALL)
+                            .text_size(theme::LabelSize::Small.rems())
                             .when(selected, |item| item.bg(active))
                             .when(!selected, |item| item.hover(move |style| style.bg(hover)))
                             .active(move |style| style.bg(active))
                             .tooltip(tooltip(project.display().to_string()))
                             .child(project_monogram(&name, theme))
-                            .child(div().flex_1().min_w_0().truncate().child(name))
+                            .child(div().flex_1().min_w_0().truncate_text().child(name))
                             .when(selected, |item| item.child(tick()))
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if event.modifiers().shift {
@@ -238,8 +235,7 @@ impl Workspace {
                                     }
                                 } else {
                                     this.sidebar_project_scope = vec![project.clone()];
-                                    this.close_context_menu(cx);
-                                    this.focus_active(window, cx);
+                                    this.dismiss_context_menu(window, cx);
                                 }
                                 this.sidebar_scroll.set_offset(point(px(0.), px(0.)));
                                 this.state_changed(cx);
@@ -341,7 +337,7 @@ impl Workspace {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .pl(px(16.))
+                            .pl(theme.spacing(crate::theme::DynamicSpacing::Base16))
                             .text_color(theme.text_placeholder)
                             .child("⌘O"),
                     ),
@@ -407,10 +403,10 @@ impl Workspace {
                     menu.child(
                         menu_item("menu-mark-unread", "mail", "Mark unread", theme)
                             .debug_selector(|| "menu-mark-unread".into())
-                            .on_click(cx.listener(move |workspace, _, _, cx| {
+                            .on_click(cx.listener(move |workspace, _, window, cx| {
                                 workspace.unread.insert(thread.entity_id());
                                 thread.update(cx, |thread, _| thread.state.unread = true);
-                                workspace.close_context_menu(cx);
+                                workspace.dismiss_context_menu(window, cx);
                                 workspace.state_changed(cx);
                             })),
                     )
@@ -430,8 +426,8 @@ impl Workspace {
                         theme,
                     )
                     .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.close_context_menu(cx);
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.dismiss_context_menu(window, cx);
                             this.update_style(
                                 id,
                                 |style| {
@@ -487,8 +483,8 @@ impl Workspace {
                         theme,
                     )
                     .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.close_context_menu(cx);
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.dismiss_context_menu(window, cx);
                             this.layout.move_tab(id, TabDestination::IntoGroup(group));
                             this.state_changed(cx);
                         },
@@ -497,8 +493,8 @@ impl Workspace {
                 .when(current_group.is_some(), |menu| {
                     menu.child(
                         menu_item("menu-ungroup-thread", "minus", "Remove from group", theme)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.close_context_menu(cx);
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.dismiss_context_menu(window, cx);
                                 this.layout.move_tab(id, TabDestination::End);
                                 this.state_changed(cx);
                             })),
@@ -513,20 +509,20 @@ impl Workspace {
                         theme,
                     )
                     .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
+                        move |this, _: &ClickEvent, window, cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
-                            this.close_context_menu(cx);
+                            this.dismiss_context_menu(window, cx);
                         },
                     )),
                 )
                 .when_some(session_id, |menu, session_id| {
                     menu.child(
                         menu_item("menu-copy-thread-id", "copy", "Copy thread ID", theme).on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     session_id.clone(),
                                 ));
-                                this.close_context_menu(cx);
+                                this.dismiss_context_menu(window, cx);
                             }),
                         ),
                     )
@@ -534,19 +530,19 @@ impl Workspace {
                 .when_some(branch, |menu, branch| {
                     menu.child(
                         menu_item("menu-copy-thread-branch", "copy", "Copy branch", theme)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     branch.clone(),
                                 ));
-                                this.close_context_menu(cx);
+                                this.dismiss_context_menu(window, cx);
                             })),
                     )
                 })
                 .child(
                     menu_item("menu-reveal-thread", "folder", "Reveal in Finder", theme).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.listener(move |this, _: &ClickEvent, window, cx| {
                             cx.reveal_path(&cwd);
-                            this.close_context_menu(cx);
+                            this.dismiss_context_menu(window, cx);
                         }),
                     ),
                 )
@@ -659,9 +655,9 @@ impl Workspace {
         let choices = std::iter::once(None).chain(TabColor::ALL.into_iter().map(Some));
         div()
             .flex()
-            .gap(px(2.))
-            .px(px(4.))
-            .pb(px(4.))
+            .gap(theme.spacing(crate::theme::DynamicSpacing::Base02))
+            .px(theme.spacing(crate::theme::DynamicSpacing::Base04))
+            .pb(theme.spacing(crate::theme::DynamicSpacing::Base04))
             .children(choices.enumerate().map(|(index, color)| {
                 menu_choice(("menu-color", index), color == current, theme)
                     .on_click(
@@ -692,11 +688,11 @@ impl Workspace {
         div()
             .flex()
             .flex_wrap()
-            .gap(px(2.))
+            .gap(theme.spacing(crate::theme::DynamicSpacing::Base02))
             // Seven choices to a line.
             .w(px(190.))
-            .px(px(4.))
-            .pb(px(4.))
+            .px(theme.spacing(crate::theme::DynamicSpacing::Base04))
+            .pb(theme.spacing(crate::theme::DynamicSpacing::Base04))
             .children(choices.enumerate().map(|(index, choice)| {
                 menu_choice(("menu-icon", index), choice == current, theme)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -704,7 +700,8 @@ impl Workspace {
                     }))
                     .child(match choice {
                         Some(choice) => {
-                            icon(choice.asset(), theme::ICON_SMALL, theme.text).into_any_element()
+                            icon(choice.asset(), theme::IconSize::Small.rems(), theme.text)
+                                .into_any_element()
                         }
                         None => swatch(None, theme).into_any_element(),
                     })
@@ -721,12 +718,25 @@ pub(super) fn swatch(fill: Option<Hsla>, theme: &Theme) -> impl IntoElement {
     }
 }
 
+fn menu_item(
+    id: impl Into<gpui::ElementId>,
+    icon: &'static str,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let accent = theme.border_focused;
+    crate::components::menu_item(id, icon, label, theme)
+        .tab_index(0)
+        .focus_visible(move |row| row.border_color(accent))
+}
+
 /// A menu floating at `position`, closed by clicking anywhere else.
 pub(super) fn context_menu(
     position: Point<Pixels>,
     viewport_height: Pixels,
     body: AnyElement,
     theme: &Theme,
+    focus: FocusHandle,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     deferred(crate::components::window_popover(
@@ -735,10 +745,35 @@ pub(super) fn context_menu(
         px(0.),
         menu_surface(theme)
             .id("context-menu")
+            .role(gpui::Role::Menu)
+            .track_focus(&focus)
+            .tab_index(0)
+            .tab_stop(false)
+            .tab_group()
             .occlude()
-            .max_h(viewport_height - theme::TITLEBAR_HEIGHT - px(8.))
+            .max_h(viewport_height - px(8.))
             .overflow_y_scroll()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_context_menu(cx)))
+            .on_mouse_down_out(
+                cx.listener(|this, _, window, cx| this.dismiss_context_menu(window, cx)),
+            )
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let previous = window.focused(cx);
+                match event.keystroke.key.as_str() {
+                    "down" => window.focus_next(cx),
+                    "up" => window.focus_prev(cx),
+                    _ => return,
+                }
+                if !focus.contains_focused(window, cx)
+                    && let Some(previous) = previous.as_ref()
+                {
+                    window.focus(previous, cx);
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            })
             .child(div().flex_none().child(body)),
     ))
     .with_priority(2)

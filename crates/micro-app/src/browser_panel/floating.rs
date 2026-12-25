@@ -88,7 +88,7 @@ impl BrowserPanel {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(8.))
+            .gap(theme.spacing(crate::theme::DynamicSpacing::Base08))
             .bg(theme.surface)
             .text_color(theme.text)
             .font_family(theme::UI_FONT_FAMILY)

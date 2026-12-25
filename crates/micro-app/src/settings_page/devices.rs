@@ -13,14 +13,10 @@ fn version_details(
     cx: &mut Context<SettingsPage>,
 ) -> impl IntoElement {
     let open = page.open_dropdown == Some(id);
-    let hover = theme.control_hover();
-    let active = theme.control_active();
-    let accent = theme.text_accent;
     div()
         .relative()
         .child(
-            div()
-                .id(id)
+            outline_button(id, theme)
                 .debug_selector(move || id.into())
                 .role(gpui::Role::Button)
                 .tab_index(0)
@@ -28,19 +24,7 @@ fn version_details(
                     "{label}: version {DEVICE_RUNTIME_VERSION}. Show details"
                 ))
                 .aria_expanded(open)
-                .cursor_pointer()
-                .px(px(5.))
-                .py(px(1.))
-                .rounded(theme::RADIUS_SM)
-                .border_1()
-                .border_color(if open { accent } else { theme.hairline() })
-                .bg(theme.badge_fill())
-                .font_family(theme::FONT_FAMILY)
-                .text_size(px(11.))
-                .text_color(theme.text_muted)
-                .hover(move |style| style.bg(hover))
-                .active(move |style| style.bg(active))
-                .focus_visible(move |style| style.border_color(accent))
+                .when(open, |button| button.border_color(theme.border_focused))
                 .on_click(cx.listener(move |page, _, _, cx| {
                     page.open_dropdown = Some(id);
                     cx.notify();
@@ -49,36 +33,42 @@ fn version_details(
         )
         .when(open, |trigger| {
             trigger.child(page.dropdown_backdrop(cx)).child(
-                div().absolute().top(px(22.)).right_0().child(
-                    deferred(window_popover(
-                        Anchor::TopRight,
-                        None,
-                        px(0.),
-                        menu_surface(theme)
-                            .id("device-version-details")
-                            .debug_selector(|| "device-version-details".into())
-                            .occlude()
-                            .p(px(12.))
-                            .gap(px(6.))
-                            .text_color(theme.text)
-                            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(label))
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .gap(px(12.))
-                                    .child(
-                                        div().text_color(theme.text_muted).child("Bundled version"),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(theme::FONT_FAMILY)
-                                            .child(DEVICE_RUNTIME_VERSION),
-                                    ),
-                            ),
-                    ))
-                    .with_priority(2),
-                ),
+                div()
+                    .absolute()
+                    .top(ButtonSize::Medium.rems() + theme.spacing(DynamicSpacing::Base04))
+                    .right_0()
+                    .child(
+                        deferred(window_popover(
+                            Anchor::TopRight,
+                            None,
+                            px(0.),
+                            menu_surface(theme)
+                                .id("device-version-details")
+                                .debug_selector(|| "device-version-details".into())
+                                .occlude()
+                                .p(theme.spacing(DynamicSpacing::Base12))
+                                .gap(theme.spacing(DynamicSpacing::Base06))
+                                .text_color(theme.text)
+                                .child(div().font_weight(gpui::FontWeight::MEDIUM).child(label))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_between()
+                                        .gap(theme.spacing(DynamicSpacing::Base12))
+                                        .child(
+                                            div()
+                                                .text_color(theme.text_muted)
+                                                .child("Bundled version"),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(theme::FONT_FAMILY)
+                                                .child(DEVICE_RUNTIME_VERSION),
+                                        ),
+                                ),
+                        ))
+                        .with_priority(crate::components::MODAL_MENU),
+                    ),
             )
         })
 }
@@ -87,18 +77,19 @@ fn description_with_version(
     description: &'static str,
     version_prefix: &'static str,
     version: impl IntoElement,
+    theme: &Theme,
 ) -> Div {
     div()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_x(px(3.))
+        .gap_x(theme.spacing(DynamicSpacing::Base03))
         .child(description)
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(3.))
+                .gap(theme.spacing(DynamicSpacing::Base03))
                 .child(version_prefix)
                 .child(version),
         )
@@ -151,6 +142,7 @@ pub(super) fn render(
             "Open simulators and emulators in the Device panel.",
             "Hub:",
             version_details(page, "device-hub-version", "Device hub", theme, cx),
+            theme,
         )),
         theme,
     );
@@ -160,11 +152,12 @@ pub(super) fn render(
             "New agent sessions can open and drive these devices.",
             "agent-device:",
             version_details(page, "agent-device-version", "Agent device", theme, cx),
+            theme,
         )),
         theme,
     );
     let rows = vec![
-        page.layout_setting_row("Use devices", hub_row)
+        page.layout_setting_row("Use devices", hub_row, theme)
             .child(
                 page.toggle("device-support", enabled, true, theme, cx, |on, _, cx| {
                     SettingsStore::update(cx, |settings| {
@@ -180,7 +173,7 @@ pub(super) fn render(
                 .debug_selector(|| "device-support".into()),
             )
             .into_any_element(),
-        page.layout_setting_row("Agents can use devices", agent_row)
+        page.layout_setting_row("Agents can use devices", agent_row, theme)
             .child(
                 page.toggle(
                     "device-agent-access",

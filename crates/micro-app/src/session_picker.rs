@@ -2,27 +2,27 @@
 //! back as a thread: one archived from the sidebar, or one started from
 //! micro's terminal interface.
 
+use crate::components::TruncateText;
 use std::{collections::HashSet, path::PathBuf};
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, HighlightStyle, SharedString, StyledText, Subscription, WeakEntity,
-    Window,
+    div, prelude::*, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, HighlightStyle, SharedString, StyledText, Subscription, WeakEntity, Window,
 };
 use micro_session::SessionMeta;
 
 use crate::{
-    composer_menus::{self, match_names},
+    components::{Label, LabelColor, ListItem, ListItemSpacing},
+    composer_menus::match_names,
     picker::{Picker, PickerDelegate},
     process_info::shorten_home,
     sidebar::relative_age,
     store::project_name,
-    theme::{self, ActiveThemeExt},
+    theme::{
+        sizes::{PICKER_MAX_HEIGHT, PICKER_QUERY_HEIGHT},
+        ActiveThemeExt, ButtonSize, DynamicSpacing, LabelSize,
+    },
 };
-
-const WIDTH: f32 = 520.;
-const LIST_MAX_HEIGHT: f32 = 420.;
-const ROW_HEIGHT: f32 = 44.;
 
 /// A saved session the user chose to open.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,7 +77,10 @@ impl SessionPicker {
             matches: Vec::new(),
             selected_index: 0,
         };
-        let picker = cx.new(|cx| Picker::new(delegate, window, cx).max_height(px(LIST_MAX_HEIGHT)));
+        let picker = cx.new(|cx| {
+            Picker::new(delegate, window, cx)
+                .max_height(PICKER_MAX_HEIGHT - PICKER_QUERY_HEIGHT - ButtonSize::Large.rems())
+        });
         let subscriptions = vec![cx.subscribe(&picker, |_, _, _: &DismissEvent, cx| {
             cx.emit(SessionPickerEvent::Dismissed)
         })];
@@ -133,12 +136,8 @@ pub(super) fn place_of(session: &SessionMeta) -> String {
 }
 
 impl Render for SessionPicker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        composer_menus::popover(theme::RADIUS_XL, &theme)
-            .border_color(theme.hairline())
-            .w(px(WIDTH))
-            .child(self.picker.clone())
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.picker.clone()
     }
 }
 
@@ -218,7 +217,7 @@ impl PickerDelegate for SessionPickerDelegate {
         let (index, highlights) = self.matches.get(ix)?;
         let session = self.sessions.as_ref()?.get(*index)?;
         let highlight = HighlightStyle {
-            font_weight: Some(FontWeight::SEMIBOLD),
+            color: Some(theme.text_accent),
             ..Default::default()
         };
         // A chat's folder says nothing useful; a project's path says where.
@@ -227,65 +226,40 @@ impl PickerDelegate for SessionPickerDelegate {
             _ => shorten_home(&session.workspace),
         };
         let detail = format!("{} messages · {place}", session.message_count);
-        let row_hover = theme.control_hover();
-        let row_active = theme.control_active();
-        let hairline = theme.hairline();
         Some(
-            div()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .h(px(ROW_HEIGHT))
-                .mx(px(4.))
-                .mb(px(2.))
-                .px(px(10.))
-                .rounded(theme::RADIUS_MD)
-                .border_1()
-                .border_color(if selected {
-                    hairline
-                } else {
-                    gpui::transparent_black()
-                })
-                .when(selected, |row| row.bg(row_active))
-                .when(!selected, |row| row.hover(move |s| s.bg(row_hover)))
-                .child(
+            ListItem::new(("saved-session", ix))
+                .spacing(ListItemSpacing::Sparse)
+                .inset(true)
+                .selected(selected)
+                .content(
                     div()
                         .flex()
-                        .items_center()
-                        .gap(px(8.))
+                        .flex_col()
+                        .min_w_0()
+                        .gap(theme.spacing(DynamicSpacing::Base02))
+                        .child(div().truncate_text().child(
+                            StyledText::new(SharedString::from(title_of(session))).with_highlights(
+                                highlights.iter().map(|range| (range.clone(), highlight)),
+                            ),
+                        ))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.))
-                                .text_color(theme.text)
-                                .child(
-                                    StyledText::new(SharedString::from(title_of(session)))
-                                        .with_highlights(
-                                            highlights
-                                                .iter()
-                                                .map(|range| (range.clone(), highlight))
-                                                .collect::<Vec<_>>(),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.5))
-                                .text_color(theme.text_placeholder)
-                                .child(relative_age(session.updated_at.max(0) as u64)),
+                            Label::new(detail)
+                                .size(LabelSize::Small)
+                                .color(LabelColor::Muted)
+                                .render(&theme)
+                                .truncate_text(),
                         ),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(11.5))
-                        .text_color(theme.text_placeholder)
-                        .child(detail),
+                .end_slot(
+                    Label::new(relative_age(session.updated_at.max(0) as u64))
+                        .size(LabelSize::Small)
+                        .color(LabelColor::Muted)
+                        .render(&theme),
                 )
+                .render(&theme)
+                .role(gpui::Role::ListBoxOption)
+                .aria_label(title_of(session))
+                .aria_selected(selected)
                 .into_any_element(),
         )
     }

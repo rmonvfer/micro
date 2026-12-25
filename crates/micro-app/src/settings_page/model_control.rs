@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::TruncateText;
 use crate::{
     components::{window_popover, ProviderInstanceIcon},
     composer_menus::effort_label,
@@ -32,6 +33,7 @@ impl ModelTarget {
 pub(super) struct SettingsModelControl {
     query: Option<(Option<String>, Option<String>)>,
     pub(super) model: Option<engine::DraftModel>,
+    picked: Option<engine::DraftModel>,
     pub(super) resolve: Option<Task<()>>,
     pub(super) trigger_focus: FocusHandle,
     pub(super) picker: Option<(Entity<ProviderModelPicker>, Subscription)>,
@@ -47,12 +49,38 @@ impl SettingsModelControl {
         Self {
             query: None,
             model: None,
+            picked: None,
             resolve: None,
             trigger_focus: cx.focus_handle().tab_stop(true),
             picker: None,
         }
     }
 }
+fn matches_qualified(provider: &str, id: &str, query: &str) -> bool {
+    query
+        .strip_prefix(provider)
+        .and_then(|rest| rest.strip_prefix('/'))
+        == Some(id)
+}
+
+fn configured_choice<'a>(
+    models: &'a [engine::ModelChoice],
+    provider: Option<&str>,
+    query: &str,
+) -> Option<&'a engine::ModelChoice> {
+    if let Some(model) = models
+        .iter()
+        .find(|model| matches_qualified(&model.provider, &model.id, query))
+    {
+        return Some(model);
+    }
+    let mut matching = models.iter().filter(|model| {
+        model.id == query && provider.is_none_or(|provider| model.provider == provider)
+    });
+    let model = matching.next()?;
+    matching.next().is_none().then_some(model)
+}
+
 impl SettingsPage {
     pub(super) fn refresh_model_default(&mut self, cx: &mut Context<Self>) {
         let task_model = match self.section {
@@ -78,24 +106,19 @@ impl SettingsPage {
         self.model_control.query = Some(query.clone());
         self.model_control.resolve = None;
         self.model_control.model = None;
-        if let (Some(provider), Some(id)) = (&query.0, &query.1)
-            && let Load::Ready(choices) = &self.models
-            && let Some(model) = choices.models.iter().find(|m| {
-                m.provider == *provider
-                    && (m.id == *id
-                        || id
-                            .strip_prefix(provider)
-                            .and_then(|tail| tail.strip_prefix('/'))
-                            == Some(m.id.as_str()))
-            })
-        {
-            self.model_control.model = Some(engine::DraftModel {
-                provider: model.provider.clone(),
-                id: model.id.clone(),
-                name: model.name.clone(),
-                levels: model.levels.clone(),
-            });
-            return;
+        if let Some(id) = query.1.as_deref() {
+            if let Load::Ready(choices) = &self.models
+                && let Some(model) = configured_choice(&choices.models, query.0.as_deref(), id)
+            {
+                self.model_control.model = Some(engine::DraftModel::from(model));
+                return;
+            }
+            if let Some(model) = self.model_control.picked.as_ref()
+                && matches_qualified(&model.provider, &model.id, id)
+            {
+                self.model_control.model = Some(model.clone());
+                return;
+            }
         }
         self.model_control.resolve = Some(cx.spawn(async move |this, cx| {
             let model = crate::tokio_bridge::Tokio::spawn(
@@ -132,11 +155,12 @@ impl SettingsPage {
             &picker,
             window,
             move |page, _, event: &ModelPickerEvent, window, cx| match event {
-                ModelPickerEvent::Picked { provider, id } => {
-                    if !matches!(&page.models, Load::Ready(choices) if choices.models.iter().any(|entry| &entry.provider == provider && &entry.id == id)) {
+                ModelPickerEvent::Picked(model) => {
+                    page.model_control.picked = Some(engine::DraftModel::from(model));
+                    if !matches!(&page.models, Load::Ready(choices) if choices.models.iter().any(|entry| entry.provider == model.provider && entry.id == model.id)) {
                         page.load_models(cx);
                     }
-                    let chosen = Some((provider.clone(), id.clone()));
+                    let chosen = Some((model.provider.clone(), model.id.clone()));
                     match target {
                         ModelTarget::NewThreads => {
                             page.change_micro(MicroChange::Model(chosen), cx)
@@ -221,13 +245,28 @@ impl SettingsPage {
         });
         let shown = model.filter(|_| available || raw_id.is_some());
         let label = shown
-            .map(|m| m.name.as_str())
-            .or(raw_id)
+            .map(|m| {
+                engine::friendly_model_name(&m.name, &m.id)
+                    .map(str::to_owned)
+                    .or_else(|| engine::known_model_name(&m.provider, &m.id))
+                    .unwrap_or_else(|| m.id.clone())
+            })
+            .or_else(|| {
+                raw_id.map(|query| {
+                    let qualified = query.split_once('/');
+                    qualified
+                        .and_then(|(provider, id)| engine::known_model_name(provider, id))
+                        .or_else(|| micro.and_then(|m| m.provider.as_deref()).and_then(|provider| {
+                            engine::known_model_name(provider, query)
+                        }))
+                        .unwrap_or_else(|| query.to_owned())
+                })
+            })
             .unwrap_or_else(|| {
                 if matches!(&self.models, Load::Ready(choices) if choices.models.is_empty() && choices.error.is_none()) {
-                    "No providers available"
+                    "No providers available".to_owned()
                 } else {
-                    "Automatic"
+                    "Automatic".to_owned()
                 }
             });
         let id = target.trigger_id();
@@ -237,16 +276,21 @@ impl SettingsPage {
             .track_focus(&self.model_control.trigger_focus)
             .aria_label(format!("Model, {label}"))
             .aria_expanded(open)
-            .max_w(
-                px(216.).min((settings_content_width(self.viewport.width) - px(36.)).max(px(64.))),
-            )
-            .h(px(CONTROL_HEIGHT))
-            .when(open, |button| button.border_color(theme.text_accent))
+            .max_w(px(216.).min((self.content_width(theme) - px(36.)).max(px(64.))))
+            .when(open, |button| button.border_color(theme.border_focused))
             .when_some(shown, |button, m| {
-                button.child(ProviderInstanceIcon::model(&m.provider, &m.id).render(px(14.), theme))
+                button.child(
+                    ProviderInstanceIcon::model(&m.provider, &m.id)
+                        .render(IconSize::Small.px(theme), theme),
+                )
             })
-            .child(div().min_w_0().truncate().child(label.to_owned()))
-            .child(icon("chevron-down", theme::ICON_XSMALL, theme.controls.ink))
+            .tooltip(tooltip(label.clone()))
+            .child(div().truncate_text().child(label))
+            .child(icon(
+                "chevron-down",
+                IconSize::XSmall.rems(),
+                theme.controls.ink,
+            ))
             .on_click(cx.listener(move |page, _, window, cx| {
                 page.open_settings_model_picker(target, window, cx)
             }));
@@ -255,15 +299,8 @@ impl SettingsPage {
             .picker
             .as_ref()
             .filter(|_| open)
-            .map(|(picker, _)| {
-                menu_surface(theme)
-                    .p_0()
-                    .overflow_hidden()
-                    .occlude()
-                    .child(picker.clone())
-                    .into_any_element()
-            });
-        let mut controls = default_controls()
+            .map(|(picker, _)| div().occlude().child(picker.clone()).into_any_element());
+        let mut controls = default_controls(theme)
             .when(target == ModelTarget::ScheduledTask, |row| {
                 row.justify_start()
             })
@@ -291,7 +328,7 @@ impl SettingsPage {
                     },
                 )))
             })
-            .child(self.default_popover(trigger, menu, cx));
+            .child(self.default_popover(trigger, menu, theme, cx));
         if let Some(m) = model.filter(|m| available && m.levels.len() > 1) {
             let levels = m
                 .levels
@@ -343,9 +380,12 @@ impl SettingsPage {
             .debug_selector(move || id.into())
             .aria_label(format!("{title}, {active}"))
             .aria_expanded(open)
-            .h(px(CONTROL_HEIGHT))
-            .when(open, |button| button.border_color(theme.text_accent))
-            .child(icon("chevron-down", theme::ICON_XSMALL, theme.controls.ink))
+            .when(open, |button| button.border_color(theme.border_focused))
+            .child(icon(
+                "chevron-down",
+                IconSize::XSmall.rems(),
+                theme.controls.ink,
+            ))
             .on_click(cx.listener(move |page, _, _, cx| {
                 page.open_dropdown = Some(id);
                 cx.notify();
@@ -363,20 +403,21 @@ impl SettingsPage {
                 .iter()
                 .map(|(choice, _)| *choice)
                 .collect::<Vec<_>>();
-            self.dropdown_menu(id, items, theme, cx, move |index, page, cx| {
+            self.dropdown_menu(id, items, false, theme, cx, move |index, page, cx| {
                 if let Some(value) = values.get(index) {
                     change(*value, page, cx);
                 }
             })
             .into_any_element()
         });
-        self.default_popover(trigger, menu, cx)
+        self.default_popover(trigger, menu, theme, cx)
     }
 
     fn default_popover(
         &self,
         trigger: Stateful<Div>,
         menu: Option<AnyElement>,
+        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
@@ -388,10 +429,10 @@ impl SettingsPage {
                     div()
                         .absolute()
                         .right_0()
-                        .top(px(CONTROL_HEIGHT + 4.))
+                        .top(ButtonSize::Medium.rems() + theme.spacing(DynamicSpacing::Base04))
                         .child(
                             deferred(window_popover(Anchor::TopRight, None, px(0.), menu))
-                                .with_priority(2),
+                                .with_priority(crate::components::MODAL_MENU),
                         ),
                 )
             })
@@ -399,14 +440,14 @@ impl SettingsPage {
     }
 }
 
-pub(super) fn default_controls() -> Div {
+pub(super) fn default_controls(theme: &Theme) -> Div {
     div()
         .flex()
         .min_w_0()
         .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(px(6.))
+        .gap(theme.spacing(DynamicSpacing::Base06))
 }
 
 pub(super) fn reset_button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {

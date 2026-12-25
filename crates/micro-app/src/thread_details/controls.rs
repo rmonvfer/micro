@@ -1,6 +1,8 @@
 use super::{Action, Menu, ThreadDetails};
+use crate::components::TruncateText;
+use crate::theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize};
 use crate::{
-    components::{elevated_shadow, icon, icon_button, tooltip},
+    components::{icon, icon_button, tooltip},
     theme::{self, Theme},
 };
 use gpui::{
@@ -54,7 +56,6 @@ impl DetailRow {
     }
     pub(super) fn render(self, theme: &Theme, cx: &Context<ThreadDetails>) -> AnyElement {
         let hover = theme.control_hover();
-        let active = theme.control_active();
         let action = self.action;
         let alternate = match &action {
             Action::Child(id, _) => Some(Action::Child(id.clone(), true)),
@@ -67,24 +68,22 @@ impl DetailRow {
             |(added, deleted)| format!("{}, {added} additions, {deleted} deletions", self.label),
         );
         let debug_id = self.id.clone();
-        let button = div()
-            .id(self.id)
+        let button = crate::components::ListItem::new(self.id)
+            .render(theme)
             .debug_selector(move || debug_id.to_string())
             .role(gpui::Role::Button)
             .tab_index(0)
             .aria_label(SharedString::from(accessible_name))
             .focus_visible(move |s| s.bg(hover))
             .flex()
-            .h(px(32.))
+            .h(ButtonSize::Medium.rems())
             .min_w_0()
             .flex_1()
             .items_center()
-            .gap(px(10.))
-            .px(px(10.))
-            .rounded(theme::RADIUS_MD)
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .px(theme.spacing(DynamicSpacing::Base08))
+            .rounded(theme::sizes::RADIUS_MD)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .active(move |s| s.bg(active))
             .when_some(alternate.clone(), |button, action| {
                 button.on_mouse_up(
                     gpui::MouseButton::Middle,
@@ -105,20 +104,24 @@ impl DetailRow {
                 }
                 this.action(action.clone(), window, cx)
             }))
-            .child(icon(self.icon, px(16.), theme.text_muted))
+            .child(icon(
+                self.icon,
+                IconSize::Medium.px(theme),
+                theme.text_muted,
+            ))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
-                    .truncate()
-                    .text_size(px(13.))
+                    .truncate_text()
+                    .text_size(LabelSize::Small.rems())
                     .font_weight(FontWeight::MEDIUM)
                     .child(self.label),
             )
             .children(self.trailing.map(|t| {
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(LabelSize::Small.rems())
                     .text_color(theme.text_muted)
                     .child(t)
             }))
@@ -127,8 +130,8 @@ impl DetailRow {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(8.))
-                    .text_size(px(12.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
+                    .text_size(LabelSize::Small.rems())
                     .font_family(crate::theme::FONT_FAMILY)
                     .child(
                         div()
@@ -157,7 +160,7 @@ impl DetailRow {
             .child(button)
             .children(self.dropdown.map(|menu| {
                 icon_button(format!("{}-options", id), "chevron-down", theme)
-                    .size(px(28.))
+                    .size(ButtonSize::Default.rems())
                     .tooltip(tooltip("More options"))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.action(Action::Menu(menu), window, cx)
@@ -171,7 +174,8 @@ pub(super) struct DetailsSection {
     title: Option<String>,
     pub(super) rows: Vec<AnyElement>,
     fitting_rows: Option<usize>,
-    row_height: f32,
+    row_height: gpui::Rems,
+    padding_y: DynamicSpacing,
 }
 impl DetailsSection {
     pub(super) fn new(title: Option<&str>, rows: Vec<AnyElement>) -> Self {
@@ -179,43 +183,61 @@ impl DetailsSection {
             title: title.map(str::to_owned),
             rows,
             fitting_rows: None,
-            row_height: 32.,
+            row_height: ButtonSize::Medium.rems(),
+            padding_y: DynamicSpacing::Base08,
         }
     }
     pub(super) fn fitting_rows(mut self, count: usize) -> Self {
         self.fitting_rows = Some(count);
         self
     }
+    pub(super) fn activity(row: AnyElement, theme: &Theme) -> Self {
+        Self {
+            row_height: ButtonSize::Compact.rems() * 2. + theme.spacing(DynamicSpacing::Base08),
+            padding_y: DynamicSpacing::Base00,
+            ..Self::new(None, vec![row])
+        }
+    }
     pub(super) fn meters(rows: Vec<AnyElement>) -> Self {
         Self {
-            row_height: 24.,
+            row_height: ButtonSize::Default.rems(),
             ..Self::new(None, rows)
         }
     }
-    pub(super) fn fitting_height(&self) -> gpui::Pixels {
+    pub(super) fn fitting_height(&self, theme: &Theme) -> gpui::Pixels {
         if self.rows.is_empty() || self.fitting_rows == Some(0) {
             return px(0.);
         }
         let rows = self.fitting_rows.unwrap_or(self.rows.len());
-        px(18. + if self.title.is_some() { 36. } else { 0. } + self.row_height * rows as f32)
+        let padding = theme.spacing(self.padding_y).to_pixels(theme.ui_rem_size);
+        let title = if self.title.is_some() {
+            theme
+                .spacing(theme::PANEL_HEADER_HEIGHT)
+                .to_pixels(theme.ui_rem_size)
+                + theme
+                    .spacing(DynamicSpacing::Base04)
+                    .to_pixels(theme.ui_rem_size)
+        } else {
+            px(0.)
+        };
+        padding * 2. + title + self.row_height.to_pixels(theme.ui_rem_size) * rows as f32
     }
     pub(super) fn render(self, divider: bool, theme: &Theme) -> AnyElement {
         div()
             .flex()
             .flex_none()
             .flex_col()
-            .px(px(8.))
-            .pt(px(8.))
-            .pb(px(10.))
+            .px(theme.spacing(DynamicSpacing::Base08))
+            .py(theme.spacing(self.padding_y))
             .when(divider, |s| s.border_t_1().border_color(theme.hairline()))
             .children(self.title.map(|t| {
                 div()
                     .flex()
-                    .h(px(32.))
+                    .h(theme.spacing(theme::PANEL_HEADER_HEIGHT))
                     .items_center()
-                    .px(px(10.))
-                    .mb(px(4.))
-                    .text_size(px(11.))
+                    .px(theme.spacing(DynamicSpacing::Base08))
+                    .mb(theme.spacing(DynamicSpacing::Base04))
+                    .text_size(LabelSize::Small.rems())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_muted)
                     .child(t)
@@ -227,9 +249,9 @@ impl DetailsSection {
 
 pub(super) fn caption(text: impl Into<String>, theme: &Theme) -> AnyElement {
     div()
-        .px(px(10.))
-        .py(px(4.))
-        .text_size(px(12.))
+        .px(theme.spacing(DynamicSpacing::Base08))
+        .py(theme.spacing(DynamicSpacing::Base04))
+        .text_size(LabelSize::Small.rems())
         .text_color(theme.text_muted)
         .child(text.into())
         .into_any_element()
@@ -241,7 +263,6 @@ pub(super) struct UsageRow {
     value: String,
     hint: String,
     opens_usage: bool,
-    context_tone: bool,
     allowance: Option<AllowanceHint>,
 }
 
@@ -258,24 +279,24 @@ impl AllowanceHint {
             .debug_selector(|| "quota-hover-card".into())
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .px(px(10.))
-            .py(px(8.))
+            .gap(theme.spacing(DynamicSpacing::Base02))
+            .px(theme.spacing(DynamicSpacing::Base08))
+            .py(theme.spacing(DynamicSpacing::Base08))
             .max_w(px(224.))
-            .rounded(theme::RADIUS_MD)
+            .rounded(theme::sizes::RADIUS_MD)
             .border_1()
             .border_color(theme.hairline())
             .bg(theme.menu_surface())
-            .shadow(elevated_shadow())
-            .text_size(px(11.))
+            .shadow(crate::theme::Elevation::ElevatedSurface.shadow(theme))
+            .text_size(LabelSize::Small.rems())
             .text_color(theme.text_muted)
             .child(
                 div()
                     .flex()
                     .items_baseline()
-                    .gap(px(4.))
-                    .pb(px(2.))
-                    .text_size(px(13.))
+                    .gap(theme.spacing(DynamicSpacing::Base04))
+                    .pb(theme.spacing(DynamicSpacing::Base02))
+                    .text_size(LabelSize::Small.rems())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .child(div().text_color(color).child(value.to_owned()))
@@ -294,7 +315,6 @@ impl UsageRow {
             value,
             hint: String::new(),
             opens_usage: false,
-            context_tone: false,
             allowance: None,
         }
     }
@@ -321,10 +341,6 @@ impl UsageRow {
         });
         self
     }
-    pub(super) fn context_tone(mut self) -> Self {
-        self.context_tone = true;
-        self
-    }
     pub(super) fn section(
         rows: Vec<Self>,
         hovered_allowance: Option<&'static str>,
@@ -340,7 +356,12 @@ impl UsageRow {
             };
             window
                 .text_system()
-                .layout_line(text, px(12.), &[style.to_run(text.len())], None)
+                .layout_line(
+                    text,
+                    LabelSize::Small.rems().to_pixels(window.rem_size()),
+                    &[style.to_run(text.len())],
+                    None,
+                )
                 .width
                 .ceil()
         };
@@ -374,8 +395,6 @@ impl UsageRow {
             Some(left) if self.allowance.is_some() && left <= 0.1 => theme.status.error,
             Some(left) if self.allowance.is_some() && left <= 0.2 => theme.status.warning,
             Some(_) if self.allowance.is_some() => theme.text.opacity(0.8),
-            Some(f) if self.context_tone && f >= 0.9 => theme.status.error,
-            Some(f) if self.context_tone && f >= 0.8 => theme.status.warning,
             _ => theme.text_muted,
         };
         let hover = theme.control_hover();
@@ -396,13 +415,13 @@ impl UsageRow {
             .debug_selector(move || format!("thread-meter-{label}"))
             .aria_label(accessible_name)
             .tab_index(0)
-            .h(px(24.))
+            .h(ButtonSize::Default.rems())
             .flex()
             .items_center()
-            .gap(px(12.))
-            .px(px(10.))
-            .rounded(theme::RADIUS_MD)
-            .text_size(px(12.))
+            .gap(theme.spacing(DynamicSpacing::Base12))
+            .px(theme.spacing(DynamicSpacing::Base08))
+            .rounded(theme::sizes::RADIUS_MD)
+            .text_size(LabelSize::Small.rems())
             .text_color(theme.text_muted)
             .hover(move |style| style.bg(hover))
             .active(move |style| style.bg(active))
@@ -487,7 +506,7 @@ impl UsageRow {
                         deferred(
                             anchored()
                                 .anchor(Anchor::TopRight)
-                                .child(div().py(px(16.)).child(card)),
+                                .child(div().py(theme.spacing(DynamicSpacing::Base16)).child(card)),
                         )
                         .with_priority(3),
                     ),

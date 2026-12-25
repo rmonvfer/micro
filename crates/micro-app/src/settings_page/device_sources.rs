@@ -181,17 +181,22 @@ impl SettingsPage {
 }
 
 fn platform_labels(platforms: &[Platform], theme: &Theme) -> impl IntoElement {
-    div().flex().items_center().gap(px(4.)).children(
-        [(Platform::Ios, "iOS"), (Platform::Android, "Android")]
-            .into_iter()
-            .filter(|(platform, _)| platforms.contains(platform))
-            .map(|(_, label)| version_label(label, theme)),
-    )
+    div()
+        .flex()
+        .items_center()
+        .gap(theme.spacing(DynamicSpacing::Base04))
+        .children(
+            [(Platform::Ios, "iOS"), (Platform::Android, "Android")]
+                .into_iter()
+                .filter(|(platform, _)| platforms.contains(platform))
+                .map(|(_, label)| version_label(label, theme)),
+        )
 }
 
 fn source_menu(
     page: &SettingsPage,
     content: Div,
+    theme: &Theme,
     cx: &mut Context<SettingsPage>,
 ) -> impl IntoElement {
     div()
@@ -199,15 +204,19 @@ fn source_menu(
         .inset_0()
         .child(page.dropdown_backdrop(cx))
         .child(
-            div().absolute().top(px(32.)).right_0().child(
-                deferred(window_popover(
-                    Anchor::TopRight,
-                    None,
-                    px(0.),
-                    content.occlude(),
-                ))
-                .with_priority(2),
-            ),
+            div()
+                .absolute()
+                .top(theme.spacing(DynamicSpacing::Base32))
+                .right_0()
+                .child(
+                    deferred(window_popover(
+                        Anchor::TopRight,
+                        None,
+                        px(0.),
+                        content.occlude(),
+                    ))
+                    .with_priority(crate::components::MODAL_MENU),
+                ),
         )
 }
 
@@ -268,11 +277,11 @@ fn local_source(
         div()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(theme.spacing(DynamicSpacing::Base06))
             .child(platform_labels(&local_platforms, theme))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(LabelSize::Small.rems())
                     .text_color(theme.text_muted)
                     .child(local_state),
             )
@@ -319,7 +328,7 @@ fn ssh_source(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(theme.spacing(DynamicSpacing::Base06))
                 .child(version_label("SSH", theme))
                 .when_some(
                     check
@@ -400,6 +409,7 @@ fn ssh_source(
                                                 },
                                             )),
                                     ),
+                                theme,
                                 cx,
                             ))
                         }),
@@ -410,9 +420,9 @@ fn ssh_source(
         .when_some(status, |item, (text, color)| {
             item.child(
                 div()
-                    .px(px(16.))
-                    .pb(px(10.))
-                    .text_size(px(12.))
+                    .px(theme.spacing(DynamicSpacing::Base16))
+                    .pb(theme.spacing(DynamicSpacing::Base08))
+                    .text_size(LabelSize::Small.rems())
                     .text_color(color)
                     .child(text),
             )
@@ -428,14 +438,14 @@ fn host_editor(
     cx: &mut Context<SettingsPage>,
 ) -> AnyElement {
     div()
-        .px(px(16.))
-        .py(px(12.))
+        .px(theme.spacing(DynamicSpacing::Base16))
+        .py(theme.spacing(DynamicSpacing::Base12))
         .flex()
         .flex_col()
-        .gap(px(8.))
+        .gap(theme.spacing(DynamicSpacing::Base08))
         .child(
             div()
-                .text_size(px(14.))
+                .text_size(LabelSize::Default.rems())
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(if draft.existing {
                     "Edit device host"
@@ -450,10 +460,10 @@ fn host_editor(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(theme.spacing(DynamicSpacing::Base04))
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(LabelSize::Small.rems())
                                 .text_color(theme.text_muted)
                                 .child(label),
                         )
@@ -489,10 +499,10 @@ fn host_editor(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(theme.spacing(DynamicSpacing::Base04))
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(LabelSize::Small.rems())
                                 .text_color(theme.text_muted)
                                 .child(label),
                         )
@@ -512,7 +522,7 @@ fn host_editor(
                 };
                 editor.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .child(message),
                 )
@@ -523,7 +533,7 @@ fn host_editor(
                 .flex()
                 .justify_end()
                 .flex_wrap()
-                .gap(px(6.))
+                .gap(theme.spacing(DynamicSpacing::Base06))
                 .child(
                     button("cancel-device-host", None, "Cancel", theme).on_click(cx.listener(
                         |page, _: &ClickEvent, _, cx| {
@@ -578,9 +588,9 @@ pub(super) fn render(
     if let Some(error) = &page.device_host_error {
         rows.push(
             div()
-                .px(px(16.))
-                .pb(px(10.))
-                .text_size(px(12.))
+                .px(theme.spacing(DynamicSpacing::Base16))
+                .pb(theme.spacing(DynamicSpacing::Base08))
+                .text_size(LabelSize::Small.rems())
                 .text_color(theme.error_foreground())
                 .child(error.clone())
                 .into_any_element(),
@@ -596,8 +606,8 @@ pub(super) fn render(
                 .flex()
                 .items_center()
                 .justify_between()
-                .pr(px(16.))
-                .mb(px(6.))
+                .pr(theme.spacing(DynamicSpacing::Base16))
+                .mb(theme.spacing(DynamicSpacing::Base06))
                 .child(group_caption("Device sources", theme))
                 .child(source_add_action(page, theme, cx)),
         )

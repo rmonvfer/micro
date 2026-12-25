@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    components::{FadeText, IconButton, ListHeader, ListItem, ProviderInstanceIcon},
+    theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize},
+};
 
 impl Workspace {
     pub(super) fn append_tree_rows(
@@ -6,13 +10,15 @@ impl Workspace {
         children: Vec<Row>,
         variant: ThreadRow,
         selected: Option<TabId>,
-        rows: &mut Vec<AnyElement>,
+        rows: &mut SidebarRows,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) {
         for row in children {
             match row {
-                Row::Group(id) => rows.push(self.render_group_header(id, selected, theme, cx)),
+                Row::Group(id) => rows
+                    .elements
+                    .push(self.render_group_header(id, selected, theme, cx)),
                 Row::Tab { id, group } => {
                     if group
                         .and_then(|id| self.layout.group(id))
@@ -20,7 +26,10 @@ impl Workspace {
                     {
                         continue;
                     }
-                    rows.push(self.render_thread_row(id, group, variant, selected, theme, cx));
+                    rows.push_thread(
+                        id,
+                        self.render_thread_row(id, group, variant, selected, theme, cx),
+                    );
                 }
             }
         }
@@ -28,75 +37,58 @@ impl Workspace {
 
     pub(super) fn render_folder_header(
         &self,
-        path: &Path,
-        collapsed: bool,
-        hidden: &[TabId],
-        follows_row: bool,
+        header: FolderHeader<'_>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let FolderHeader {
+            path,
+            collapsed,
+            hidden,
+            activities,
+            follows_row,
+        } = header;
         let project = path.to_path_buf();
         let name = project_name(path);
         let key = SharedString::from(format!("folder:{}", path.display()));
-        let dot = hidden
+        let activity_count = |state| activities.iter().filter(|item| **item == state).count();
+        let activity_summary = [
+            (ThreadActivity::Waiting, "waiting"),
+            (ThreadActivity::Failed, "failed"),
+            (ThreadActivity::Running, "running"),
+            (ThreadActivity::Unread, "unread"),
+        ]
+        .into_iter()
+        .filter_map(|(state, label)| {
+            let count = activity_count(state);
+            (count > 0).then(|| (state, format!("{count} {label}")))
+        })
+        .collect::<Vec<_>>();
+        let activity_label = activity_summary
             .iter()
-            .filter_map(|id| {
-                let thread = self.threads.get(id)?;
-                let state = thread.read(cx);
-                if state.needs_answer() {
-                    Some(0)
-                } else if state.turn_outcome == crate::thread::TurnOutcome::Failed {
-                    Some(1)
-                } else if self.unread.contains(&thread.entity_id()) {
-                    Some(2)
-                } else if state.is_running() {
-                    Some(3)
-                } else {
-                    None
-                }
-            })
-            .min()
-            .map(|rank| {
-                [
-                    theme.warning(),
-                    theme.error(),
-                    theme.success(),
-                    theme.text_accent,
-                ][rank]
-            });
-        let hover = theme.control_hover();
-        let active = theme.control_active();
-        div()
-            .id(key.clone())
-            .role(gpui::Role::Button)
-            .aria_label(name.clone())
-            .aria_expanded(!collapsed)
+            .map(|(_, label)| label.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let hover = theme.ghost_hover;
+        let active = theme.ghost_element_active;
+        let project_active = self.active_project(cx).as_deref() == Some(path);
+        let menu_open = self.context_menu.as_ref().is_some_and(
+            |menu| matches!(&menu.kind, MenuKind::ProjectFolder(open) if open == path),
+        );
+        ListHeader::new(key.clone())
+            .render(theme)
             .debug_selector(|| "sidebar-project-folder".into())
-            .tab_index(0)
             .group(key.clone())
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .mx(px(8.))
-            .when(follows_row, |row| row.mt(px(8.)))
-            .h(px(32.))
-            .gap(px(10.))
-            .px(px(10.))
-            .rounded(theme::RADIUS_MD)
-            .cursor_pointer()
+            .mx(theme.spacing(ROW_GUTTER))
+            .when(follows_row, |row| {
+                row.mt(theme.spacing(DynamicSpacing::Base12))
+            })
+            .h(theme.spacing(DynamicSpacing::Base32))
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .px(theme.spacing(DynamicSpacing::Base06))
+            .rounded(theme::sizes::RADIUS_SM)
             .hover(move |row| row.bg(hover))
             .active(move |row| row.bg(active))
-            .tooltip(tooltip(path.display().to_string()))
-            .on_click(cx.listener({
-                let project = project.clone();
-                move |this, _: &ClickEvent, _, cx| {
-                    if !this.collapsed_projects.remove(&project) {
-                        this.collapsed_projects.insert(project.clone());
-                    }
-                    this.state_changed(cx);
-                }
-            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener({
@@ -110,65 +102,123 @@ impl Workspace {
                     }
                 }),
             )
-            .child(project_monogram(&name, theme))
             .child(
                 div()
-                    .min_w_0()
+                    .id("project-disclosure")
+                    .debug_selector(|| "sidebar-project-disclosure".into())
+                    .role(gpui::Role::Button)
+                    .aria_label(name.clone())
+                    .aria_expanded(!collapsed)
+                    .tab_index(0)
                     .flex_1()
-                    .truncate()
-                    .text_size(px(14.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.text.opacity(0.9))
-                    .child(name.clone()),
-            )
-            .children(dot.map(|color| div().flex_none().size(px(6.)).rounded_full().bg(color)))
-            .child(
-                div()
-                    .flex_none()
-                    .relative()
+                    .min_w_0()
+                    .h_full()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .h(px(20.))
-                    .when(collapsed && !hidden.is_empty(), |slot| {
-                        slot.min_w(px(16.)).child(
+                    .gap(theme.spacing(DynamicSpacing::Base04))
+                    .cursor_pointer()
+                    .tooltip(tooltip(path.display().to_string()))
+                    .on_click(cx.listener({
+                        let project = project.clone();
+                        move |this, _: &ClickEvent, _, cx| {
+                            if !this.collapsed_projects.remove(&project) {
+                                this.collapsed_projects.insert(project.clone());
+                            }
+                            this.state_changed(cx);
+                        }
+                    }))
+                    .child(
+                        FadeText::new(name.clone(), theme.panel_background)
+                            .group(
+                                key.clone(),
+                                theme.panel_background.blend(hover),
+                                theme.panel_background.blend(active),
+                            )
+                            .render()
+                            .text_size(LabelSize::Default.rems())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(if project_active {
+                                theme.text
+                            } else {
+                                theme.text_muted
+                            }),
+                    )
+                    .child(icon(
+                        if collapsed {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        IconSize::XSmall.rems(),
+                        theme.text_muted,
+                    ))
+                    .when_some(activity_summary.first(), |row, (state, _)| {
+                        let (glyph, _, tint) = state.appearance(theme);
+                        row.child(
                             div()
-                                .text_size(px(12.))
-                                .text_color(theme.text_muted)
-                                .group_hover(key.clone(), |count| count.invisible())
-                                .child(hidden.len().to_string()),
+                                .id("project-activity")
+                                .debug_selector(|| "sidebar-project-activity".into())
+                                .role(gpui::Role::Image)
+                                .aria_label(activity_label.clone())
+                                .tooltip(tooltip(activity_label))
+                                .flex_none()
+                                .child(icon(glyph, IconSize::XSmall.rems(), tint)),
                         )
                     })
-                    .group_hover(key.clone(), |slot| slot.min_w(px(16.)))
-                    .child(
-                        icon_button(
-                            SharedString::from(format!("folder-new:{}", path.display())),
-                            "plus",
-                            theme,
+                    .when(collapsed && hidden > 0, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_color(theme.text_muted)
+                                .child(hidden.to_string()),
                         )
-                        .absolute()
-                        .right_0()
-                        .size(px(20.))
-                        .invisible()
-                        .group_hover(key, |button| button.visible())
-                        .tooltip(tooltip(format!("New thread in {name}")))
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.start_default_thread(Some(project.clone()), window, cx);
-                            },
-                        )),
-                    ),
+                    }),
             )
-            .child(icon(
-                if collapsed {
-                    "chevron-right"
-                } else {
-                    "chevron-down"
-                },
-                px(12.),
-                theme.text_muted,
-            ))
+            .child(
+                IconButton::new("project-new-thread", "plus")
+                    .size(ButtonSize::Default)
+                    .icon_size(IconSize::Small)
+                    .render(theme)
+                    .debug_selector(|| "sidebar-project-new-thread".into())
+                    .when(!menu_open, |button| {
+                        button
+                            .invisible()
+                            .group_hover(key.clone(), |button| button.visible())
+                    })
+                    .aria_label(format!("New thread in {name}"))
+                    .tooltip(tooltip(format!("New thread in {name}")))
+                    .on_click(cx.listener({
+                        let project = project.clone();
+                        move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.collapsed_projects.remove(&project);
+                            this.start_default_thread(Some(project.clone()), window, cx);
+                        }
+                    })),
+            )
+            .child(
+                IconButton::new("project-options", "ellipsis")
+                    .size(ButtonSize::Default)
+                    .icon_size(IconSize::Small)
+                    .toggled(menu_open)
+                    .render(theme)
+                    .debug_selector(|| "sidebar-project-options".into())
+                    .when(!menu_open, |button| {
+                        button
+                            .invisible()
+                            .group_hover(key, |button| button.visible())
+                    })
+                    .aria_label(format!("Options for {name}"))
+                    .tooltip(tooltip(format!("Options for {name}")))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_context_menu(
+                            MenuKind::ProjectFolder(project.clone()),
+                            event.position(),
+                            cx,
+                        );
+                    })),
+            )
             .into_any_element()
     }
 
@@ -180,8 +230,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let project = path.to_path_buf();
-        let hover = theme.control_hover();
-        let active = theme.control_active();
+        let hover = theme.ghost_hover;
+        let active = theme.ghost_element_active;
         div()
             .id(SharedString::from(format!(
                 "folder-reveal:{}",
@@ -190,20 +240,25 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(28.))
-            .gap(px(6.))
-            .mx(px(8.))
-            .px(px(10.))
-            .rounded(theme::RADIUS_MD)
+            .h(theme.spacing(DynamicSpacing::Base32))
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .mx(theme.spacing(ROW_GUTTER))
+            .px(theme.spacing(DynamicSpacing::Base06))
+            .rounded(theme::sizes::RADIUS_MD)
             .cursor_pointer()
             .hover(move |row| row.bg(hover))
             .active(move |row| row.bg(active))
-            .text_size(px(12.))
+            .text_size(LabelSize::Small.rems())
             .text_color(theme.text_muted)
             .child(
-                icon("chevron-down", px(16.), theme.text_muted).when(hidden == 0, |icon| {
-                    icon.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5)))
-                }),
+                icon("chevron-down", IconSize::Small.rems(), theme.text_muted).when(
+                    hidden == 0,
+                    |icon| {
+                        icon.with_transformation(gpui::Transformation::rotate(gpui::percentage(
+                            0.5,
+                        )))
+                    },
+                ),
             )
             .child(if hidden == 0 {
                 "Show less".into()
@@ -227,23 +282,32 @@ impl Workspace {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hover = theme.control_hover();
-        let active = theme.control_active();
+        let hover = theme.ghost_hover;
+        let active = theme.ghost_element_active;
         div()
             .id("settled-shelf")
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
-            .mx(px(8.))
-            .px(px(10.))
-            .h(px(32.))
-            .rounded(theme::RADIUS_MD)
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .mx(theme.spacing(ROW_GUTTER))
+            .px(theme.spacing(DynamicSpacing::Base06))
+            .h(theme.spacing(DynamicSpacing::Base32))
+            .rounded(theme::sizes::RADIUS_MD)
             .cursor_pointer()
             .hover(move |row| row.bg(hover))
             .active(move |row| row.bg(active))
             .text_color(theme.text_muted)
-            .text_size(px(12.))
+            .text_size(LabelSize::Small.rems())
+            .child(icon(
+                if self.settled_expanded {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                IconSize::Small.rems(),
+                theme.text_muted,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -251,15 +315,6 @@ impl Workspace {
                     .child("Settled"),
             )
             .child(count.to_string())
-            .child(icon(
-                if self.settled_expanded {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                px(12.),
-                theme.text_muted,
-            ))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.settled_expanded = !this.settled_expanded;
                 this.state_changed(cx);
@@ -296,8 +351,8 @@ impl Workspace {
         };
         let contains_active = selected.is_some_and(|id| group.tabs().contains(&id));
         let color = accent_color(group.color, theme);
-        let hover = theme.control_hover();
-        let active = theme.control_active();
+        let hover = theme.ghost_hover;
+        let active = theme.ghost_element_active;
         let accent = theme.text_accent;
         let hover_group = SharedString::from(format!("group-{}", id.element_id()));
         let renaming = self
@@ -310,20 +365,19 @@ impl Workspace {
         let count = group.tabs().len();
         let drop_zone = self.drop_zone(DropTarget::Group(id), cx);
 
-        div()
-            .id(("group", id.element_id()))
+        ListHeader::new(("group", id.element_id()))
+            .render(theme)
             .group(hover_group.clone())
             .relative()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
-            .h(px(28.))
-            .mt(px(4.))
-            .mx(px(6.))
-            .pl(px(6.))
-            .pr(px(4.))
-            .rounded(theme::RADIUS_MD)
+            .gap(theme.spacing(DynamicSpacing::Base06))
+            .mt(theme.spacing(crate::theme::DynamicSpacing::Base04))
+            .mx(theme.spacing(ROW_GUTTER))
+            .pl(theme.spacing(crate::theme::DynamicSpacing::Base06))
+            .pr(theme.spacing(crate::theme::DynamicSpacing::Base04))
+            .rounded(theme::sizes::RADIUS_MD)
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .active(move |style| style.bg(active))
@@ -394,23 +448,28 @@ impl Workspace {
                 } else {
                     "chevron-down"
                 },
-                theme::ICON_XSMALL,
+                IconSize::XSmall
+                    .rems()
+                    .to_pixels(SettingsStore::ui_rem_size(cx)),
                 theme.text_placeholder,
             ))
             .children(color.map(|color| div().flex_none().size(px(7.)).rounded_full().bg(color)))
             .child(match renaming {
                 Some(input) => div().flex_1().min_w_0().child(input).into_any_element(),
-                None => div()
+                None => FadeText::new(label, theme.panel_background)
+                    .group(
+                        hover_group.clone(),
+                        theme.panel_background.blend(hover),
+                        theme.panel_background.blend(active),
+                    )
+                    .render()
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(theme::TEXT_SMALL)
+                    .text_size(LabelSize::Small.rems())
                     .text_color(if contains_active {
                         theme.text
                     } else {
                         theme.text_muted
                     })
-                    .child(label)
                     .into_any_element(),
             })
             // The thread count shows at rest, the menu button on hover.
@@ -421,10 +480,10 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .size(px(20.))
+                    .size(theme.spacing(DynamicSpacing::Base20))
                     .child(
                         div()
-                            .text_size(theme::TEXT_SMALL)
+                            .text_size(LabelSize::Small.rems())
                             .text_color(theme.text_placeholder)
                             .group_hover(hover_group.clone(), |style| style.invisible())
                             .child(SharedString::from(count.to_string())),
@@ -433,7 +492,7 @@ impl Workspace {
                         icon_button(("group-menu", id.element_id()), "ellipsis", theme)
                             .absolute()
                             .inset_0()
-                            .size(px(20.))
+                            .size(theme.spacing(DynamicSpacing::Base20))
                             .invisible()
                             .group_hover(hover_group.clone(), |style| style.visible())
                             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -458,7 +517,6 @@ impl Workspace {
             return div().into_any_element();
         };
         let searching = variant == ThreadRow::Search;
-        let compact = variant != ThreadRow::Card;
         let multiline =
             variant == ThreadRow::Folder && SettingsStore::get(cx).sidebar_multiline_folder_rows;
         let entity_id = thread.entity_id();
@@ -468,142 +526,144 @@ impl Workspace {
         let title = SharedString::from(self.thread_title(&thread, cx));
         let state = thread.read(cx);
         let place = place_name(state);
-        let chat = state.state.chat;
         let age = relative_age(state.state.updated_at);
+        let status = ThreadActivity::for_thread(state, unread);
+        let mut row_label = title.to_string();
+        if style.pinned {
+            row_label.push_str(" · Pinned");
+        }
+        if let Some(status) = status {
+            row_label.push_str(" · ");
+            row_label.push_str(status.appearance(theme).1);
+        }
+        let provider_model = state.model_identity();
+        let model = provider_model.map(|_| state.model_label());
         let color = accent_color(style.color, theme);
-        let icon_color = color.unwrap_or(theme.text_muted);
-        let project_icon = if let Some(choice) = style.icon {
-            icon(choice.asset(), px(16.), icon_color).into_any_element()
-        } else if chat {
-            icon("message-square-text", px(16.), icon_color).into_any_element()
+        let icon_size = IconSize::Small.rems();
+        let icon_pixels = icon_size.to_pixels(SettingsStore::ui_rem_size(cx));
+        let glyph = if let Some(status) = status {
+            let (name, label, tint) = status.appearance(theme);
+            let glyph = match status {
+                ThreadActivity::Running => {
+                    spinner(("thread-spin", id.element_id()), icon_pixels, tint)
+                }
+                ThreadActivity::Unread => div()
+                    .debug_selector(|| "sidebar-unread-dot".into())
+                    .size(IconSize::Indicator.rems() * 0.6)
+                    .rounded_full()
+                    .bg(tint)
+                    .into_any_element(),
+                _ => icon(name, icon_size, tint).into_any_element(),
+            };
+            div()
+                .id(("thread-status", id.element_id()))
+                .when(status == ThreadActivity::Running, |badge| {
+                    badge.debug_selector(|| "sidebar-running-thread".into())
+                })
+                .role(gpui::Role::Image)
+                .aria_label(label)
+                .tooltip(tooltip(label))
+                .child(glyph)
+                .into_any_element()
+        } else if let Some((provider, model_id)) = provider_model.filter(|_| style.icon.is_none()) {
+            ProviderInstanceIcon::model(provider, model_id).render(icon_pixels, theme)
         } else {
-            project_monogram(&place, theme).into_any_element()
+            let name = style.icon.map_or_else(
+                || {
+                    if state.state.side_chat.is_some() {
+                        "messages-square"
+                    } else if state.state.delegated_by.is_some() {
+                        "bot"
+                    } else {
+                        "circle"
+                    }
+                },
+                |choice| choice.asset(),
+            );
+            let tint = color.unwrap_or(theme.text_muted);
+            icon(name, icon_size, tint).into_any_element()
         };
-        // The current status takes the place of the activity time.
-        let status = if state.needs_answer() {
-            Some(("circle-alert", "Input needed", theme.warning()))
-        } else if state.is_running() {
-            Some(("loader-circle", "Working", theme.text_accent))
-        } else if state.turn_outcome == crate::thread::TurnOutcome::Failed {
-            Some(("circle-x", "Failed", theme.error()))
-        } else if unread {
-            Some(("circle-check", "Done", theme.success()))
-        } else {
-            None
-        };
-        let provider_model = state
-            .info
-            .as_ref()
-            .map(|info| (info.provider.as_str(), info.model_id.as_str()))
-            .or_else(|| {
-                state
-                    .state
-                    .model
-                    .as_ref()
-                    .map(|(provider, id)| (provider.as_str(), id.as_str()))
-            });
-        let model = state
-            .info
-            .as_ref()
-            .map(|info| info.model_name.as_str())
-            .or(state.state.model_name.as_deref())
-            .or_else(|| state.state.model.as_ref().map(|(_, model)| model.as_str()));
         let group_color = group
             .and_then(|group| self.layout.group(group))
             .and_then(|group| accent_color(group.color, theme))
             .unwrap_or_else(|| theme.hairline());
-        let indent = if !searching && group.is_some() {
-            GROUP_INDENT
-        } else {
-            0.
-        };
-        let hover = theme.control_hover();
-        let active_press = theme.control_active();
-        let hairline = theme.hairline();
-        let accent = theme.text_accent;
-        let hover_group = SharedString::from(format!("thread-{}", id.element_id()));
+        let indented = !searching && group.is_some();
         let renaming = self
             .renaming
             .as_ref()
             .filter(|renaming| !renaming.in_titlebar && renaming.target == Target::Thread(id))
             .map(|renaming| renaming.input.clone());
+        let show_actions = self.sidebar_hovered_thread == Some(id) && renaming.is_none();
         let drop_zone = self.drop_zone(DropTarget::Thread(id), cx);
+        let accent = theme.text_accent;
 
+        let row_group = SharedString::from(format!("thread-row-{}", id.element_id()));
+        let selection = navigation_selection(theme);
+        let fade_text = |text| {
+            FadeText::new(
+                text,
+                if active {
+                    selection
+                } else {
+                    theme.panel_background
+                },
+            )
+            .group(
+                row_group.clone(),
+                theme.panel_background.blend(theme.ghost_hover),
+                theme.panel_background.blend(theme.ghost_element_active),
+            )
+            .render()
+        };
         let title_element = match renaming {
             Some(input) => div().flex_1().min_w_0().child(input).into_any_element(),
-            None => div()
+            None => fade_text(title.clone())
+                .id(("thread-title", id.element_id()))
+                .debug_selector(|| "sidebar-thread-title".into())
+                .tooltip(self.thread_title_tooltip(&thread, cx))
                 .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(14.))
-                .when(active || unread || status.is_some() || searching, |title| {
-                    title.font_weight(gpui::FontWeight::MEDIUM)
+                .text_size(LabelSize::Default.rems())
+                .when(active || unread, |title| {
+                    title.font_weight(gpui::FontWeight::SEMIBOLD)
                 })
-                .text_color(if active || unread || status.is_some() || searching {
-                    theme.text
-                } else {
-                    theme.text.opacity(0.75)
-                })
-                .group_hover(hover_group.clone(), {
-                    let text = theme.text;
-                    move |style| style.text_color(text)
-                })
-                .child(title.clone())
+                .text_color(theme.text)
                 .into_any_element(),
         };
-        let accessory = div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_end()
-            .min_w(px(32.))
-            .h(px(24.))
-            .child(
+        let accessory = if show_actions {
+            Some(
                 div()
+                    .debug_selector(|| "sidebar-thread-actions".into())
                     .flex()
+                    .gap(theme.spacing(DynamicSpacing::Base02))
+                    .flex_none()
                     .items_center()
-                    .gap(px(4.))
-                    .text_size(theme::TEXT_SMALL)
-                    .text_color(theme.text_muted)
-                    .group_hover(hover_group.clone(), |slot| slot.invisible())
-                    .child(match status {
-                        Some((name, label, tint)) if !searching => div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .text_color(tint)
-                            .child(if name == "loader-circle" {
-                                spinner(("thread-spin", id.element_id()), px(12.), tint)
-                            } else {
-                                icon(name, px(12.), tint).into_any_element()
-                            })
-                            .child(label)
-                            .into_any_element(),
-                        _ => div().child(age).into_any_element(),
-                    }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right_0()
-                    .flex()
-                    .items_center()
-                    .invisible()
-                    .group_hover(hover_group.clone(), |buttons| buttons.visible())
+                    .child(
+                        IconButton::new(("thread-rename", id.element_id()), "pencil")
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .render(theme)
+                            .debug_selector(|| "sidebar-thread-rename".into())
+                            .aria_label("Rename thread")
+                            .tooltip(tooltip("Rename thread"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.start_rename(Target::Thread(id), window, cx);
+                            })),
+                    )
                     .when(!searching, |buttons| {
                         let settled = style.settled;
                         buttons.child(
-                            icon_button(
+                            IconButton::new(
                                 ("thread-settle", id.element_id()),
                                 if settled {
                                     "rotate-ccw"
                                 } else {
                                     "circle-check"
                                 },
-                                theme,
                             )
-                            .size(px(18.))
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .render(theme)
                             .tooltip(tooltip(if settled {
                                 "Un-settle thread"
                             } else {
@@ -618,168 +678,154 @@ impl Workspace {
                         )
                     })
                     .child(
-                        icon_button(("thread-menu", id.element_id()), "ellipsis", theme)
-                            .size(px(18.))
+                        IconButton::new(("thread-menu", id.element_id()), "ellipsis")
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .render(theme)
                             .tooltip(tooltip("Thread options"))
                             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.open_context_menu(MenuKind::Thread(id), event.position(), cx);
                             })),
                     ),
-            );
+            )
+        } else if multiline {
+            None
+        } else {
+            Some(
+                div()
+                    .flex_none()
+                    .text_size(LabelSize::Small.rems())
+                    .text_color(theme.text_muted)
+                    .child(age.clone()),
+            )
+        };
         let count = state
             .transcript
             .delegated_agents()
             .into_iter()
             .filter(|child| child.status == micro_types::ChildAgentStatus::Running)
             .count();
-        let accessory = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .when(count > 0, |row| {
-                let noun = if count == 1 { "subagent" } else { "subagents" };
-                let label = format!("{count} {noun} running");
-                row.child(
-                    div()
-                        .id(("running-subagents", id.element_id()))
-                        .debug_selector(|| "sidebar-running-subagents".into())
-                        .role(gpui::Role::Image)
-                        .aria_label(label.clone())
-                        .tooltip(tooltip(label))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_size(px(12.))
-                        .text_color(theme.text_muted)
-                        .child(icon("bot", px(14.), theme.text_muted))
-                        .child(count.to_string()),
-                )
-            })
-            .child(accessory);
+        let subagent_badge = (count > 0).then(|| {
+            let noun = if count == 1 { "subagent" } else { "subagents" };
+            let label = format!("{count} {noun} running");
+            div()
+                .id(("running-subagents", id.element_id()))
+                .debug_selector(|| "sidebar-running-subagents".into())
+                .role(gpui::Role::Image)
+                .aria_label(label.clone())
+                .tooltip(tooltip(label))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(theme.spacing(DynamicSpacing::Base04))
+                .text_size(LabelSize::Small.rems())
+                .text_color(theme.text_muted)
+                .child(icon("bot", IconSize::Small.rems(), theme.text_muted))
+                .child(count.to_string())
+        });
+        let branch = SidebarBranches::branch(state, cx);
+        let details = [Some(place), branch.clone(), model]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
         let metadata = || {
             div()
+                .debug_selector(|| "sidebar-thread-metadata".into())
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .mt(px(2.))
-                .h(px(16.))
-                .text_size(theme::TEXT_SMALL)
+                .gap(theme.spacing(DynamicSpacing::Base04))
+                .h(theme.spacing(DynamicSpacing::Base16))
+                .pl(icon_size + theme.spacing(DynamicSpacing::Base08))
+                .text_size(LabelSize::Small.rems())
                 .text_color(theme.text_muted)
-                .child(icon(
-                    if state.state.worktree.is_some() {
-                        "git-branch"
-                    } else {
-                        "terminal"
-                    },
-                    px(14.),
-                    theme.text_placeholder,
-                ))
-                .child(
-                    div().min_w_0().truncate().child(
-                        state
-                            .state
-                            .worktree
-                            .as_ref()
-                            .map(|worktree| worktree.branch.clone())
-                            .unwrap_or_else(|| "Local".to_string()),
-                    ),
-                )
-                .child(div().flex_1())
-                .children(provider_model.map(|(provider, model_id)| {
-                    div()
-                        .id(("sidebar-provider", id.element_id()))
-                        .flex_none()
-                        .tooltip(tooltip(model.map_or_else(
-                            || provider.to_string(),
-                            |model| format!("{provider} · {model}"),
-                        )))
-                        .child(
-                            crate::components::ProviderInstanceIcon::model(provider, model_id)
-                                .render(px(14.), theme),
-                        )
-                }))
-        };
-        let contents = if compact {
-            let title_line = div()
-                .flex()
-                .w_full()
-                .min_w_0()
-                .h(px(if multiline { 24. } else { 36. }))
-                .items_center()
-                .gap(px(10.))
-                .when(
-                    variant != ThreadRow::Folder || style.icon.is_some(),
-                    |row| row.child(project_icon),
-                )
-                .child(title_element)
-                .when(style.pinned, |row| {
-                    row.child(icon("pin", px(12.), theme.text_placeholder))
+                .when_some(branch, |row, branch| {
+                    row.child(icon(
+                        "git-branch",
+                        IconSize::XSmall.rems(),
+                        theme.text_muted,
+                    ))
+                    .child(
+                        fade_text(branch.into()).debug_selector(|| "sidebar-thread-branch".into()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.text_placeholder)
+                            .child("·"),
+                    )
                 })
-                .child(accessory);
-            div()
-                .flex()
-                .flex_col()
-                .child(title_line)
-                .when(multiline, |col| col.child(metadata()))
-        } else {
-            div()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(20.))
-                        .child(project_icon)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(theme::TEXT_SMALL)
-                                .text_color(theme.text_muted)
-                                .child(place),
-                        )
-                        .when(style.pinned, |line| {
-                            line.child(icon("pin", theme::ICON_XSMALL, theme.text_placeholder))
-                        })
-                        .child(accessory),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .items_center()
-                        .mt(px(4.))
-                        .h(px(20.))
-                        .child(title_element),
-                )
-                .child(metadata())
+                .child(div().flex_none().child(age))
         };
+        let title_line = div()
+            .flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(DynamicSpacing::Base08.rems(cx))
+            .child(
+                div()
+                    .flex_none()
+                    .id(("thread-identity", id.element_id()))
+                    .size(icon_size)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .tooltip(tooltip(details))
+                    .child(glyph),
+            )
+            .child(title_element)
+            .when(style.pinned, |row| {
+                row.child(icon("pin", IconSize::XSmall.rems(), theme.text_placeholder))
+            })
+            .children(subagent_badge)
+            .children(accessory);
+        let contents = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(theme.spacing(DynamicSpacing::Base01))
+            .child(title_line)
+            .when(multiline, |col| col.child(metadata()));
+        let focused_border = theme.border_focused;
+        let gutter = theme.spacing(ROW_GUTTER);
+        let row_height = theme.spacing(if multiline {
+            DynamicSpacing::Base48
+        } else {
+            DynamicSpacing::Base32
+        });
 
         div()
             .id(("thread", id.element_id()))
             .when(state.state.side_chat.is_some(), |row| {
                 row.debug_selector(|| "sidebar-side-thread".into())
             })
-            .group(hover_group.clone())
+            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                let hovered = if *inside {
+                    Some(id)
+                } else if this.sidebar_hovered_thread == Some(id) {
+                    None
+                } else {
+                    return;
+                };
+                if this.sidebar_hovered_thread != hovered {
+                    this.sidebar_hovered_thread = hovered;
+                    cx.notify();
+                }
+            }))
             .relative()
             .flex()
             .flex_none()
-            .mx(px(8.))
-            .mb(if compact { px(1.) } else { px(4.) })
-            .pl(px(indent))
-            // A group's threads hang off a guide line in the group's color.
-            .when(!searching && group.is_some(), |row| {
+            .mx(gutter)
+            .when(indented, |row| row.pl(GROUP_INDENT))
+            // A group guide connects its nested threads.
+            .when(indented, |row| {
                 row.child(
                     div()
                         .absolute()
-                        .left(px(12.))
+                        .left(gutter + gpui::rems(1. / 16.))
                         .top_0()
                         .bottom_0()
                         .w(px(1.))
@@ -787,59 +833,33 @@ impl Workspace {
                 )
             })
             .child(
-                div()
-                    .id(("thread-body", id.element_id()))
+                ListItem::new(("thread-body", id.element_id()))
+                    .selected(active)
+                    .render(theme)
+                    .group(row_group)
                     .debug_selector(move || {
                         match variant {
                             ThreadRow::Folder => "sidebar-folder-row",
-                            ThreadRow::Card => "sidebar-thread-card",
+                            ThreadRow::Default => "sidebar-thread-row",
                             ThreadRow::Search | ThreadRow::Slim => "sidebar-slim-row",
                         }
                         .into()
                     })
                     .relative()
-                    .flex()
-                    .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .h(px(if multiline {
-                        54.
-                    } else if compact {
-                        36.
-                    } else {
-                        78.
-                    }))
-                    .when(multiline, |row| row.py(px(6.)))
-                    .when(!compact, |row| row.py(px(8.)))
-                    .px(px(10.))
-                    .when(variant == ThreadRow::Folder, |row| row.pl(px(36.)))
-                    .rounded(theme::RADIUS_MD)
+                    .h(row_height)
+                    .when(active, |row| row.bg(selection))
                     .cursor_pointer()
-                    .when(active, |row| {
-                        row.bg(theme.sidebar_active())
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded(theme::RADIUS_MD)
-                                    .border_1()
-                                    .border_color(hairline),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(3.))
-                                    .top(px(11.))
-                                    .h(px(14.))
-                                    .w(px(2.))
-                                    .rounded(theme::RADIUS_SM)
-                                    .bg(accent),
-                            )
+                    .role(gpui::Role::Button)
+                    .aria_label(row_label)
+                    .tab_index(0)
+                    .when_some(self.sidebar_thread_focus(id), |row, focus| {
+                        row.track_focus(focus)
                     })
-                    .when(!active, |row| {
-                        row.hover(move |style| style.bg(hover))
-                            .active(move |style| style.bg(active_press))
-                    })
+                    .border_0()
+                    .border_r_2()
+                    .focus_visible(move |row| row.border_color(focused_border))
                     .on_click(cx.listener({
                         let thread = thread.clone();
                         move |this, event: &ClickEvent, window, cx| {
@@ -886,8 +906,18 @@ impl Workspace {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            this.open_context_menu(MenuKind::Thread(id), event.position, cx);
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            if let Some(focus) = this.sidebar_thread_focus(id).cloned() {
+                                this.open_context_menu_from(
+                                    MenuKind::Thread(id),
+                                    event.position,
+                                    focus,
+                                    cx,
+                                );
+                                window.focus(&this.sidebar_navigation.menu, cx);
+                            } else {
+                                this.open_context_menu(MenuKind::Thread(id), event.position, cx);
+                            }
                         }),
                     )
                     .on_drag(
@@ -942,7 +972,7 @@ impl Workspace {
                             .top(px(7.))
                             .bottom(px(7.))
                             .w(px(2.))
-                            .rounded(theme::RADIUS_SM)
+                            .rounded(theme::sizes::RADIUS_SM)
                             .bg(color)
                     }))
                     .children(drop_zone.map(|zone| drop_indicator(zone, accent)))

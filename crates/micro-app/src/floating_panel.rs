@@ -6,6 +6,8 @@ use gpui::{
     WindowOptions,
 };
 
+use crate::settings::SettingsStore;
+
 /// Active floating window handle and its owner-window close subscription.
 pub(crate) struct FloatingPanelWindow {
     pub(crate) handle: AnyWindowHandle,
@@ -115,6 +117,7 @@ pub(crate) fn open_floating_panel<P>(
             {
                 let panel = panel.clone();
                 move |window, cx| {
+                    SettingsStore::apply_ui_rem_size(window, cx);
                     let handle = window.window_handle();
                     let weak = panel.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {

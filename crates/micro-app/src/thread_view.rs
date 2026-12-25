@@ -7,9 +7,8 @@
 //! once the work is done.
 
 use micro_runtime::attachments::{self, Attachment};
-mod child_composer;
 mod composer_controls;
-mod context_indicator;
+pub(crate) mod context_indicator;
 mod draft;
 mod effort;
 mod file_attachments;
@@ -22,8 +21,12 @@ mod subagent_link;
 mod task_update;
 mod thread_error_banner;
 mod thread_find;
+mod timeline;
 mod tool_details;
 mod topbar_scroll_fade;
+mod transcript_mode;
+pub(super) use transcript_mode::transcript_selector;
+mod turn_review;
 mod work_log;
 pub(super) use thread_find::{OpenThreadFind, PreviousThreadMatch};
 use work_log::TurnFold;
@@ -31,6 +34,7 @@ mod palettes;
 mod render;
 mod rows;
 use palettes::*;
+pub(crate) use palettes::{format_duration, work_duration};
 use rows::*;
 
 gpui::actions!(chat, [ToggleModelPicker, ChooseEffort]);
@@ -48,7 +52,7 @@ use gpui::{
     deferred, div, img, list, point, prelude::*, pulsating_between, px, relative, Anchor,
     Animation, AnimationExt, AnyElement, App, ClickEvent, ClipboardItem, Context, Entity,
     EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Hsla, Image,
-    ImageFormat, ListAlignment, ListState, MouseButton, MouseDownEvent, ObjectFit,
+    ImageFormat, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, ObjectFit,
     PathPromptOptions, Pixels, Point, ScrollHandle, SharedString, StyledImage, Subscription,
     Window,
 };
@@ -60,14 +64,14 @@ use crate::{
     composer_menus::{
         self, command_icon, effort_label, match_names, mention, row_count, slash_accept,
         slash_completion, slash_detail, slash_query, with_mentions, MenuList, MenuRow, MenuSection,
-        RowHandler, SlashAccept, ROW_HEIGHT, ROW_TEXT,
+        RowHandler, SlashAccept,
     },
     engine::{CommandSource, Prompt, SlashCommand},
     git,
     markdown::{Markdown, MarkdownStyle},
     mentions::{self, FileIndex, FileIndexes, FileMatch},
     model_picker::{ModelPickerEvent, ProviderModelPicker as ModelPicker},
-    settings::{Density, SettingsStore, ToolCallVisibility},
+    settings::{SettingsStore, ToolCallVisibility},
     text_input::{TextInput, TextInputEvent},
     theme::{self, ActiveThemeExt, Theme},
     thread::{Thread, ThreadEvent, ThreadStatus},
@@ -75,26 +79,24 @@ use crate::{
     transcript::{Block, Entry, NoticeKind, ToolCall, ToolStatus},
 };
 
-/// Finished runs of at least this many tool calls fold into one summary.
-const FOLD_AT: usize = 3;
+/// Consecutive tool calls fold into one summary when the agent moves on.
+const FOLD_AT: usize = 2;
 /// Steps of a running group shown before "N earlier steps".
 const RUNNING_STEPS_SHOWN: usize = 5;
-const PROMPT_PLACEHOLDER: &str = "Ask anything. @ files, / commands";
+const PROMPT_PLACEHOLDER: &str = "Ask anything, @ files, / commands";
 const STEER_PLACEHOLDER: &str = "Steer the agent while it works…";
 const QUEUE_PLACEHOLDER: &str = "Queue a follow-up…";
-/// Height of one step in the chain of tool calls.
-const STEP_HEIGHT: f32 = 24.;
-/// Rows of text the composer's card keeps room for when empty.
-const COMPOSER_MIN_TEXT_HEIGHT: f32 = 46.;
-const COMPOSER_RADIUS: f32 = 10.;
-const TOOLBAR_PADDING: f32 = 8.;
-const SEND_SIZE: f32 = 30.;
-const EFFORT_WIDTH: f32 = 192.;
 /// Side of an image attached in the composer.
 const ATTACHMENT_SIZE: f32 = 48.;
 
 pub enum ThreadViewEvent {
+    ImageGalleryVisibilityChanged,
+    ForkTurn {
+        entry: String,
+        regenerate: bool,
+    },
     OpenTurnDiff(crate::engine::TurnCheckpoint),
+    TurnFilesChanged,
     OpenAttachment {
         attachment: micro_types::FileAttachment,
         text: String,
@@ -107,7 +109,6 @@ pub enum ThreadViewEvent {
         session_id: String,
         position: Point<Pixels>,
     },
-    OpenParentSession(String),
     ChooseProject(Point<Pixels>),
     StartChat,
     SideQuestion {
@@ -127,8 +128,17 @@ struct RenderCaches {
 pub struct ThreadView {
     thread: Entity<Thread>,
     list: ListState,
+    composer_glass: crate::composer_glass::ComposerGlass,
+    composer_overlap: Pixels,
+    scrollbar_timeout: Option<gpui::Task<()>>,
+    scrollbar_fading: bool,
     lane: ChatLane,
     rows: Vec<Row>,
+    forking_turn: bool,
+    turn_diffs: HashMap<String, turn_review::TurnDiff>,
+    latest_reply: Option<usize>,
+    new_messages: usize,
+    timeline: timeline::Timeline,
     thread_find: thread_find::ThreadFind,
     composer: Entity<Composer>,
     follow_up_edit: Option<follow_ups::FollowUpEdit>,
@@ -136,6 +146,7 @@ pub struct ThreadView {
     answer: Entity<TextInput>,
     menu: Option<Menu>,
     readonly_focus: FocusHandle,
+    context_focus: FocusHandle,
     /// The anchor whose menu a click outside just closed, so that the same
     /// click on the anchor does not open it again.
     menu_dismissed: Option<MenuAnchor>,
@@ -177,11 +188,14 @@ pub struct ThreadView {
     attachment_intake: VecDeque<file_attachments::AttachmentInput>,
     loading_attachment_paths: bool,
     mention: Option<MentionMatches>,
+    mention_preview: Option<MentionPreview>,
+    hovered_mention: Option<String>,
     history: PromptHistory,
     /// The thread works in a git repository, so its branch is shown.
     in_repository: bool,
     embedded: bool,
     local_branch: Option<String>,
+    branch_lookup: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -190,7 +204,7 @@ impl EventEmitter<ThreadViewEvent> for ThreadView {}
 impl ThreadView {
     pub fn new(thread: Entity<Thread>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         thread.update(cx, |thread, cx| thread.refresh_model_metadata(cx));
-        let composer = cx.new(|cx| Composer::for_chat(PROMPT_PLACEHOLDER, cx));
+        let composer = cx.new(|cx| Composer::for_prompt(PROMPT_PLACEHOLDER, cx));
         let custom_answer = thread
             .read(cx)
             .questions
@@ -208,14 +222,41 @@ impl ThreadView {
         let rows = thread_rows(
             thread.read(cx),
             &toggled_work,
-            SettingsStore::get(cx).expand_tools,
-            SettingsStore::get(cx).tool_call_visibility,
+            thread.read(cx).expand_tool_activity(cx),
+            thread.read(cx).transcript_visibility(cx),
         );
+        let latest_reply = thread
+            .read(cx)
+            .transcript
+            .entries
+            .iter()
+            .rposition(timeline::reply_has_text);
         let list = ListState::new(rows.len(), ListAlignment::Top, px(1600.));
         list.set_follow_mode(FollowMode::Tail);
         let view = cx.weak_entity();
-        list.set_scroll_handler(move |_, _, cx| {
-            let _ = view.update(cx, |_, cx| cx.notify());
+        list.set_scroll_handler(move |event, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.timeline.clear_jump();
+                if event.is_following_tail {
+                    this.new_messages = 0;
+                }
+                this.scrollbar_fading = false;
+                this.scrollbar_timeout = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let _ = view.update(cx, |this, cx| {
+                        this.scrollbar_fading = true;
+                        cx.notify();
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    let _ = view.update(cx, |this, cx| {
+                        this.scrollbar_timeout = None;
+                        cx.notify();
+                    });
+                }));
+                cx.notify();
+            });
         });
         let thread_find = thread_find::ThreadFind::new(cx);
         let subscriptions = vec![
@@ -275,6 +316,10 @@ impl ThreadView {
                         None => this.submit(matches!(event, ComposerEvent::AlternateSubmit), cx),
                     },
                     ComposerEvent::Cancel => this.cancel(window, cx),
+                    ComposerEvent::HoveredMention(path) => {
+                        this.hovered_mention = path.clone();
+                        cx.notify();
+                    }
                     ComposerEvent::Changed => {
                         if matches!(this.menu, Some(Menu::Add)) {
                             this.menu = None;
@@ -334,18 +379,21 @@ impl ThreadView {
         if thread.read(cx).state.session_id.is_some() {
             thread.update(cx, |thread, cx| thread.restore_existing_session(cx));
         }
-        let in_repository = {
-            let thread = thread.read(cx);
-            !thread.state.chat && git::is_repository(&thread.project)
-        };
-        let local_branch = in_repository
-            .then(|| git::current_branch(&thread.read(cx).project))
-            .flatten();
+        let timeline = timeline::Timeline::new(&rows, &thread.read(cx).transcript.entries, cx);
         let mut view = Self {
             thread,
             list,
+            composer_glass: Default::default(),
+            composer_overlap: px(0.),
+            scrollbar_timeout: None,
+            scrollbar_fading: false,
             lane: ChatLane::for_width(window.viewport_size().width),
             rows,
+            forking_turn: false,
+            turn_diffs: HashMap::new(),
+            latest_reply,
+            new_messages: 0,
+            timeline,
             thread_find,
             composer,
             follow_up_edit: None,
@@ -353,6 +401,7 @@ impl ThreadView {
             answer,
             menu: None,
             readonly_focus: cx.focus_handle(),
+            context_focus: cx.focus_handle(),
             menu_dismissed: None,
             palette_kind: None,
             palette_selected: 0,
@@ -384,34 +433,54 @@ impl ThreadView {
             attachment_intake: VecDeque::new(),
             loading_attachment_paths: false,
             mention: None,
+            mention_preview: None,
+            hovered_mention: None,
             history: PromptHistory::default(),
-            in_repository,
+            in_repository: false,
             embedded: false,
-            local_branch,
+            local_branch: None,
+            branch_lookup: None,
             _subscriptions: subscriptions,
         };
+        view.refresh_local_branch(cx);
         view.restore_draft(cx);
         view.restore_unsent(cx);
         view
     }
 
     fn refresh_local_branch(&mut self, cx: &mut Context<Self>) {
-        if self.in_repository && self.thread.read(cx).state.worktree.is_none() {
-            let branch = git::current_branch(&self.thread.read(cx).project);
-            if branch != self.local_branch {
-                self.local_branch = branch;
-                cx.notify();
-            }
+        let thread = self.thread.read(cx);
+        if thread.state.worktree.is_some() {
+            self.in_repository = true;
+            return;
         }
+        if thread.state.chat || !self.rows.is_empty() {
+            return;
+        }
+        let project = thread.project.clone();
+        let lookup = cx
+            .background_executor()
+            .spawn(async move { git::repository_branch(&project) });
+        self.branch_lookup = Some(cx.spawn(async move |view, cx| {
+            let result = lookup.await;
+            let in_repository = result.is_ok();
+            let branch = result.ok().flatten();
+            let _ = view.update(cx, |view, cx| {
+                if in_repository != view.in_repository || branch != view.local_branch {
+                    view.in_repository = in_repository;
+                    view.local_branch = branch;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
-    /// Bring the list in line with the transcript. Rows before the first
-    /// difference keep their measurements; the last row, which may be
-    /// streaming, is always measured again.
+    /// Keep a reader's row and pixel offset when the transcript gains rows.
+    /// Remeasure existing streaming rows without replacing their scroll anchor.
     fn sync_list(&mut self, cx: &mut Context<Self>) {
-        let settings = SettingsStore::get(cx);
-        let expanded = settings.expand_tools;
-        let visibility = settings.tool_call_visibility;
+        self.update_new_message_count(cx);
+        let expanded = self.thread.read(cx).expand_tool_activity(cx);
+        let visibility = self.thread.read(cx).transcript_visibility(cx);
         let mut rows = thread_rows(
             self.thread.read(cx),
             &self.toggled_work,
@@ -446,22 +515,57 @@ impl ThreadView {
         if rows.len() < self.rows.len() && unchanged < rows.len() {
             self.markdown.clear();
         }
-        // The last transcript row may stream while the queue sits below it.
-        let tail = if self.rows.last() == Some(&Row::FollowUps) {
-            2
+        if unchanged != self.rows.len() || unchanged != rows.len() {
+            let restore = if self.list.is_following_tail() {
+                None
+            } else {
+                let offset = self.list.logical_scroll_top();
+                if offset.item_ix >= unchanged {
+                    transcript_anchor(&self.rows, &rows, offset)
+                } else {
+                    None
+                }
+            };
+            let edit_focus = self.follow_up_editor_focus(cx);
+            self.list.splice_focusable(
+                unchanged..self.rows.len(),
+                rows[unchanged..].iter().map(|row| match row {
+                    Row::FollowUps => edit_focus.clone(),
+                    _ => None,
+                }),
+            );
+            if let Some(offset) = restore {
+                self.list.scroll_to(offset);
+            }
+        }
+        let thread = self.thread.read(cx);
+        let last_user = rows[..unchanged]
+            .iter()
+            .rposition(|row| matches!(row, Row::Entry(ix) if matches!(thread.transcript.entries[*ix], Entry::User { .. })));
+        let start = if thread.is_running() {
+            last_user.unwrap_or(0)
         } else {
-            1
+            unchanged.saturating_sub(if rows.last() == Some(&Row::FollowUps) {
+                2
+            } else {
+                1
+            })
         };
-        let start = unchanged.min(self.rows.len().saturating_sub(tail));
-        let edit_focus = self.follow_up_editor_focus(cx);
-        self.list.splice_focusable(
-            start..self.rows.len(),
-            rows[start..].iter().map(|row| match row {
-                Row::FollowUps => edit_focus.clone(),
-                _ => None,
-            }),
-        );
+        if start < unchanged {
+            self.list.remeasure_items(start..unchanged);
+        }
+        self.timeline
+            .update(&rows, &self.thread.read(cx).transcript.entries);
         self.rows = rows;
+    }
+
+    pub(crate) fn set_forking_turn(&mut self, forking: bool, cx: &mut Context<Self>) -> bool {
+        if self.forking_turn == forking {
+            return false;
+        }
+        self.forking_turn = forking;
+        cx.notify();
+        true
     }
 
     #[cfg(all(test, feature = "dev-control"))]
@@ -497,6 +601,11 @@ impl ThreadView {
     pub(crate) fn side_question_test_submit(&mut self, cx: &mut Context<Self>) {
         self.composer
             .update(cx, |_, cx| cx.emit(ComposerEvent::Submit));
+    }
+
+    pub(super) fn titlebar_layer(&self, theme: &Theme) -> Option<AnyElement> {
+        (!self.rows.is_empty() && !self.embedded && theme.glass_opacity < 100)
+            .then(|| self.composer_glass.titlebar_layer(theme))
     }
 
     pub(super) fn set_canvas_width(
@@ -840,17 +949,23 @@ impl ThreadView {
     /// Find the files matching the `@` mention at the cursor, building the
     /// working directory's index when it is missing or stale.
     fn update_mention(&mut self, cx: &mut Context<Self>) {
-        let token = {
+        let (token, has_mentions) = {
             let composer = self.composer.read(cx);
-            mentions::mention_at(composer.text(), composer.cursor())
+            let text = composer.text();
+            let token = mentions::mention_at(text, composer.cursor());
+            (token, mentions::paths(text).next().is_some())
         };
-        let Some(token) = token else {
-            self.mention = None;
-            return;
+        let index = if token.is_some() || has_mentions {
+            let cwd = self.thread.read(cx).cwd();
+            self.ensure_file_index(&cwd, cx);
+            cx.default_global::<FileIndexes>().get(&cwd)
+        } else {
+            None
         };
-        let cwd = self.thread.read(cx).cwd();
-        self.ensure_file_index(&cwd, cx);
-        let Some(index) = cx.default_global::<FileIndexes>().get(&cwd) else {
+        self.composer.update(cx, |composer, cx| {
+            composer.set_mention_index(index.clone(), cx)
+        });
+        let (Some(token), Some(index)) = (token, index) else {
             self.mention = None;
             return;
         };
@@ -1168,6 +1283,10 @@ impl ThreadView {
                 self.menu = Some(Menu::Add);
                 window.focus(&self.composer.focus_handle(cx), cx);
             }
+            MenuAnchor::Context => {
+                self.menu = Some(Menu::Context);
+                window.focus(&self.context_focus, cx);
+            }
             MenuAnchor::Model => self.open_models(window, cx),
         }
         self.refresh_palette(false, cx);
@@ -1177,7 +1296,7 @@ impl ThreadView {
         let Some(menu) = self.menu.take() else {
             return;
         };
-        if matches!(menu, Menu::Models(_)) {
+        if matches!(menu, Menu::Context | Menu::Models(_)) {
             window.focus(&self.composer.focus_handle(cx), cx);
         }
         self.model_picker_subscription = None;
@@ -1219,10 +1338,9 @@ impl ThreadView {
             &picker,
             window,
             |this, _, event: &ModelPickerEvent, window, cx| match event {
-                ModelPickerEvent::Picked { provider, id } => {
-                    this.thread.update(cx, |thread, cx| {
-                        thread.set_model(provider.clone(), id.clone(), cx)
-                    });
+                ModelPickerEvent::Picked(model) => {
+                    this.thread
+                        .update(cx, |thread, cx| thread.set_model(model, cx));
                     this.focus_effort(window, cx);
                 }
                 ModelPickerEvent::OpenProviders => {
@@ -1323,6 +1441,34 @@ mod tests {
 
     #[cfg(feature = "dev-control")]
     #[test]
+    fn contextual_suggestion_populates_a_draft_without_sending() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::install_test_theme(cx);
+            crate::engine::init(micro_session::SessionStore::in_memory(), cx);
+            crate::bind_keys(cx);
+        });
+        let (view, cx) = app.add_window_view(|window, cx| {
+            let state = crate::store::ThreadState::new("Draft", None);
+            let thread = cx.new(|_| Thread::new(directory.path().to_owned(), state));
+            ThreadView::new(thread, window, cx)
+        });
+        cx.run_until_parked();
+        let suggestion = cx.debug_bounds("empty-suggestion-0").unwrap();
+        cx.simulate_click(suggestion.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            let draft = view.composer.read(cx).text();
+            assert!(draft.contains(&crate::store::project_name(directory.path())));
+            assert!(view.thread.read(cx).transcript.entries.is_empty());
+        });
+        assert!(cx.debug_bounds("empty-thread-suggestions").is_none());
+    }
+
+    #[cfg(feature = "dev-control")]
+    #[test]
     fn fresh_draft_accepts_typing_across_the_visible_composer() {
         let directory = tempfile::tempdir().unwrap();
         let mut app = gpui::TestAppContext::single();
@@ -1403,7 +1549,17 @@ mod tests {
         }
         cx.update(|_, cx| {
             thread.update(cx, |thread, cx| {
-                thread.set_model("test".into(), "writer".into(), cx)
+                thread.set_model(
+                    &crate::engine::ModelChoice {
+                        provider: "test".into(),
+                        provider_name: "Test".into(),
+                        id: "writer".into(),
+                        name: "writer".into(),
+                        context_window: 128_000,
+                        levels: Vec::new(),
+                    },
+                    cx,
+                )
             })
         });
         cx.run_until_parked();
@@ -1709,6 +1865,42 @@ mod tests {
     }
 
     #[test]
+    fn auto_folds_trailing_calls_and_preserves_the_last_reply() {
+        let entries = vec![
+            tool("first"),
+            Entry::Assistant {
+                blocks: vec![Block::Text("Answer".into())],
+                streaming: Default::default(),
+            },
+            tool("last"),
+        ];
+        let project = |running, toggled: &HashSet<usize>| {
+            rows::timeline_rows_visible(&entries, toggled, false, running, ToolCallVisibility::Auto)
+        };
+        let work = Row::Work {
+            index: 2,
+            seconds: None,
+        };
+        assert_eq!(
+            project(false, &HashSet::new()),
+            vec![work.clone(), Row::AnswerText(1)]
+        );
+        assert_eq!(
+            project(false, &HashSet::from([2])),
+            vec![work, Row::Tools(0..1), Row::Entry(1), Row::Tools(2..3)]
+        );
+        assert_eq!(
+            project(true, &HashSet::new()),
+            vec![
+                Row::Working,
+                Row::Tools(0..1),
+                Row::Entry(1),
+                Row::Tools(2..3)
+            ]
+        );
+    }
+
+    #[test]
     fn completed_turn_folds_work_before_its_answer_and_preserves_notices() {
         let entries = vec![
             tool("first"),
@@ -1886,12 +2078,6 @@ mod tests {
                 tool_details::EditLine::Added("z".into())
             ]
         );
-    }
-
-    #[test]
-    fn model_names_drop_the_vendor_prefix() {
-        assert_eq!(short_model_name("Z.ai: GLM 5.3"), "GLM 5.3");
-        assert_eq!(short_model_name("Claude Opus"), "Claude Opus");
     }
 
     #[test]

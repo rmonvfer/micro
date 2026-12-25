@@ -145,7 +145,7 @@ impl Prompt {
     }
 
     /// The prompt a queued message carried, including attachments.
-    fn from_message(message: &Message) -> Self {
+    pub(super) fn from_message(message: &Message) -> Self {
         let images = message
             .content()
             .iter()
@@ -288,6 +288,7 @@ pub struct SessionInfo {
     pub model_id: String,
     pub model_name: String,
     pub context_window: u32,
+    pub auto_compact_at: Option<usize>,
     pub thinking: ThinkingLevel,
     pub thinking_levels: Vec<ThinkingLevel>,
     pub commands: Vec<SlashCommand>,
@@ -475,6 +476,39 @@ pub struct ModelChoice {
     pub levels: Vec<ThinkingLevel>,
 }
 
+impl ModelChoice {
+    pub fn display_qualifier<'a>(
+        &self,
+        choices: impl IntoIterator<Item = &'a Self>,
+    ) -> Option<String> {
+        let mut duplicate_name = false;
+        let mut same_provider = false;
+        let mut same_provider_label = false;
+        for other in choices {
+            if (self.provider == other.provider && self.id == other.id)
+                || !self.name.eq_ignore_ascii_case(&other.name)
+            {
+                continue;
+            }
+            duplicate_name = true;
+            same_provider |= self.provider == other.provider;
+            same_provider_label |= self
+                .provider_name
+                .eq_ignore_ascii_case(&other.provider_name)
+                && self.provider != other.provider;
+        }
+        if same_provider_label {
+            Some(format!("{}/{}", self.provider, self.id))
+        } else if same_provider {
+            Some(self.id.clone())
+        } else if duplicate_name {
+            Some(self.provider_name.clone())
+        } else {
+            None
+        }
+    }
+}
+
 impl From<&micro_models::ModelDef> for ModelChoice {
     fn from(model: &micro_models::ModelDef) -> Self {
         Self {
@@ -483,7 +517,7 @@ impl From<&micro_models::ModelDef> for ModelChoice {
                 .map(|entry| entry.name.clone())
                 .unwrap_or_else(|| model.provider.clone()),
             id: model.id.clone(),
-            name: model.name.clone(),
+            name: display_model_def(model),
             context_window: model.context_window,
             levels: model.thinking_levels(),
         }
@@ -497,6 +531,57 @@ pub(super) struct DraftModel {
     pub id: String,
     pub name: String,
     pub levels: Vec<ThinkingLevel>,
+}
+
+impl From<&ModelChoice> for DraftModel {
+    fn from(model: &ModelChoice) -> Self {
+        Self {
+            provider: model.provider.clone(),
+            id: model.id.clone(),
+            name: model.name.clone(),
+            levels: model.levels.clone(),
+        }
+    }
+}
+
+pub(crate) fn friendly_model_name<'a>(name: &'a str, id: &str) -> Option<&'a str> {
+    let name = name.trim();
+    (!name.is_empty() && name != id).then_some(name)
+}
+
+pub(crate) fn known_model_name(provider: &str, id: &str) -> Option<String> {
+    if let Ok(cache) = CATALOG.try_lock()
+        && let Some(model) = cache
+            .as_ref()
+            .and_then(|cached| cached.catalog.get(provider, id))
+        && let Some(name) = friendly_model_name(model.display_name(), id)
+    {
+        return Some(name.to_owned());
+    }
+    bundled_model_name(provider, id).map(str::to_owned)
+}
+
+fn bundled_model_name(provider: &str, id: &str) -> Option<&'static str> {
+    static BUNDLED: OnceLock<Catalog> = OnceLock::new();
+    let bundled = BUNDLED.get_or_init(Catalog::bundled);
+    let name = |provider| {
+        let model = bundled.get(provider, id)?;
+        friendly_model_name(model.display_name(), id)
+    };
+    name(provider).or_else(|| {
+        if provider == micro_auth::OPENAI_CODEX {
+            name("openai")
+        } else {
+            None
+        }
+    })
+}
+
+fn display_model_def(model: &micro_models::ModelDef) -> String {
+    friendly_model_name(model.display_name(), &model.id)
+        .or_else(|| bundled_model_name(&model.provider, &model.id))
+        .unwrap_or(&model.id)
+        .to_owned()
 }
 
 fn model_selection(
@@ -543,9 +628,9 @@ fn draft_model(
                 .get(&model.provider, &model.id)
                 .map(ModelDef::thinking_levels)
                 .unwrap_or_default(),
+            name: display_model_def(&model),
             provider: model.provider,
             id: model.id,
-            name: model.name,
         });
     }
     // If the configured default (or first catalog model) belongs to a provider that is not
@@ -575,7 +660,7 @@ fn draft_model(
         levels: model.thinking_levels(),
         provider: model.provider.clone(),
         id: model.id.clone(),
-        name: model.name.clone(),
+        name: display_model_def(model),
     })
 }
 
@@ -618,18 +703,8 @@ pub(super) fn draft_model_metadata(selected: Option<&(String, String)>) -> Draft
                 .ok()?;
             draft_model(&local, &selection, &settings)
         })
-        .or_else(|| {
-            selected?;
-            let written = selection.model.as_deref()?;
-            let (provider, id) = written
-                .split_once('/')
-                .or_else(|| Some((selection.provider.as_deref()?, written)))?;
-            Some(DraftModel {
-                provider: provider.to_owned(),
-                id: id.to_owned(),
-                name: id.to_owned(),
-                levels: Vec::new(),
-            })
+        .filter(|model| {
+            selected.is_none_or(|(provider, id)| model.provider == *provider && model.id == *id)
         });
     DraftMetadata {
         model,
@@ -879,8 +954,9 @@ async fn info(live: &Live) -> SessionInfo {
         id: live.session.lock().await.id().to_string(),
         provider: live.model.provider.clone(),
         model_id: live.model.id.clone(),
-        model_name: live.model.name.clone(),
+        model_name: display_model_def(&live.model),
         context_window: live.model.context_window,
+        auto_compact_at: live.agent.auto_compact_at(),
         thinking: runtime.thinking,
         thinking_levels: runtime.thinking_levels(),
         commands: live.slash_commands.clone(),
@@ -1825,6 +1901,24 @@ async fn boot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_labels_borrow_the_exact_openai_name_for_codex_ids() {
+        let catalog = Catalog::bundled();
+        let openai = catalog.get("openai", "gpt-6.2-sol").unwrap();
+        assert_eq!(
+            known_model_name(micro_auth::OPENAI_CODEX, &openai.id).as_deref(),
+            Some(openai.display_name())
+        );
+        let mut codex = openai.clone();
+        codex.provider = micro_auth::OPENAI_CODEX.to_owned();
+        codex.name = codex.id.clone();
+        let choice = ModelChoice::from(&codex);
+        assert_eq!(choice.name, openai.display_name());
+        assert_eq!(choice.provider, codex.provider);
+        assert_eq!(choice.id, codex.id);
+        assert_eq!(known_model_name("test", "unknown-model"), None);
+    }
 
     #[tokio::test]
     async fn reopening_a_draft_ignores_a_reserved_id_until_it_has_a_transcript() {

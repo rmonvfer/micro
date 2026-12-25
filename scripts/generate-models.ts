@@ -351,7 +351,7 @@ function getEffortThinkingLevelMap(
 }
 
 /** The thinking levels OpenRouter's listing says a model offers. */
-function getOpenRouterThinkingLevelMap(
+export function getOpenRouterThinkingLevelMap(
 	reasoning: OpenRouterReasoningMetadata | undefined,
 ): NonNullable<Model<any>["thinkingLevelMap"]> | undefined {
 	if (!reasoning) return undefined;
@@ -359,7 +359,7 @@ function getOpenRouterThinkingLevelMap(
 
 	const map = getEffortThinkingLevelMap([{ type: "effort", values: reasoning.supported_efforts }]);
 	if (!map) return reasoning.mandatory === true ? { off: null } : undefined;
-	return { ...map, off: reasoning.mandatory === true ? null : "none" };
+	return reasoning.mandatory === true ? { ...map, off: null } : map;
 }
 
 const modelsDevReasoningOptions = new Map<string, ModelsDevReasoningOption[]>();
@@ -392,17 +392,32 @@ function supportsDirectReasoningEffort(model: Model<Api>): boolean {
 }
 
 /** Take the levels a model offers from what models.dev verified about it. */
-function applyModelsDevReasoningOptionMetadata(model: Model<Api>): void {
-	const reasoningOptions = modelsDevReasoningOptions.get(`${model.provider}:${model.id}`);
-	if (!reasoningOptions) return;
-	if (isGoogleThinkingApi(model)) {
-		const thinkingLevelMap = getEffortThinkingLevelMap(reasoningOptions);
-		if (thinkingLevelMap) mergeThinkingLevelMap(model, thinkingLevelMap);
-		return;
+export function applyModelsDevReasoningOptionMetadata(
+	model: Model<Api>,
+	reasoningOptions: ModelsDevReasoningOption[] | undefined,
+): void {
+	if (!model.reasoning || !reasoningOptions) return;
+	const map = getEffortThinkingLevelMap(reasoningOptions);
+	if (!map) return;
+
+	if (model.api === "openai-completions" && (model.provider === "xai" || model.provider === "github-copilot")) {
+		// xAI accepts aliases on these models but they do not represent distinct effort levels.
+		// https://docs.grok.com/developers/model-capabilities/text/reasoning
+		if (model.provider === "xai" && model.id === "grok-4.3") map.high = null;
+		if (model.provider === "xai" && (model.id === "grok-4.3" || model.id === "grok-4.5")) map.xhigh = null;
+		mergeOpenAICompletionsCompat(model, { supportsReasoningEffort: true });
 	}
-	if (!supportsDirectReasoningEffort(model)) return;
-	const thinkingLevelMap = getEffortThinkingLevelMap(reasoningOptions);
-	if (thinkingLevelMap) mergeThinkingLevelMap(model, thinkingLevelMap);
+	if (
+		model.api === "anthropic-messages" &&
+		(isAnthropicAdaptiveThinkingModel(model.id) ||
+			(/^claude-(haiku|opus)-5/.test(model.id) && !reasoningOptions.some((option) => option.type === "budget_tokens")))
+	) {
+		mergeAnthropicMessagesCompat(model, { forceAdaptiveThinking: true });
+		if (reasoningOptions.some((option) => option.type === "toggle")) map.off = "none";
+	}
+	if (isGoogleThinkingApi(model) || supportsDirectReasoningEffort(model)) {
+		mergeThinkingLevelMap(model, map);
+	}
 }
 
 function getTogetherCompat(modelId: string, reasoning: boolean): OpenAICompletionsCompat {
@@ -2510,7 +2525,8 @@ async function generateModels() {
 	allModels.push(...azureOpenAiModels);
 
 	for (const model of allModels) {
-		applyModelsDevReasoningOptionMetadata(model);
+		const source = model.provider === "azure-openai-responses" ? "openai" : model.provider;
+		applyModelsDevReasoningOptionMetadata(model, modelsDevReasoningOptions.get(`${source}:${model.id}`));
 		applyThinkingLevelMetadata(model);
 		applyOpenAICompletionsCompatMetadata(model);
 		applyOpenAIToolSearchMetadata(model);
@@ -2740,7 +2756,9 @@ async function generateModels() {
 }
 
 // Run the generator
-generateModels().catch((error) => {
-	console.error("Model generation failed:", error);
-	process.exitCode = 1;
-});
+if (import.meta.main) {
+	generateModels().catch((error) => {
+		console.error("Model generation failed:", error);
+		process.exitCode = 1;
+	});
+}

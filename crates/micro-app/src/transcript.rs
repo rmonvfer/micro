@@ -116,6 +116,7 @@ fn restore_nested(parent: &mut ToolCall, saved: &NestedToolCalls) {
 pub enum Block {
     Text(String),
     Thinking(String),
+    Image(Arc<Image>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +142,7 @@ pub enum Entry {
         streaming: BTreeMap<usize, Block>,
     },
     Tool(ToolCall),
+    ToolImages(Vec<Arc<Image>>),
     Notice {
         text: String,
         kind: NoticeKind,
@@ -320,7 +322,10 @@ impl Transcript {
         self.entries.iter().any(|entry| {
             matches!(
                 entry,
-                Entry::User { .. } | Entry::Assistant { .. } | Entry::Tool(_)
+                Entry::User { .. }
+                    | Entry::Assistant { .. }
+                    | Entry::Tool(_)
+                    | Entry::ToolImages(_)
             )
         })
     }
@@ -355,7 +360,7 @@ impl Transcript {
                 self.observe_model(&message.provider, &message.model, false);
                 self.usage = self.usage.plus(message.usage);
                 self.last_usage = message.usage;
-                let blocks = blocks_of(&message.content);
+                let blocks = self.assistant_blocks(&message.content);
                 if !blocks.is_empty() {
                     self.entries.push(Entry::Assistant {
                         blocks,
@@ -384,7 +389,57 @@ impl Transcript {
                         restore_nested(call, saved);
                     }
                 }
+                self.push_tool_images(content);
             }
+        }
+    }
+
+    fn image_shown_in_turn(&self, image: &Image) -> bool {
+        self.entries
+            .iter()
+            .rev()
+            .take_while(|entry| {
+                !matches!(
+                    entry,
+                    Entry::User { .. } | Entry::Worked { .. } | Entry::Interrupted { .. }
+                )
+            })
+            .any(|entry| match entry {
+                Entry::ToolImages(images) => images.iter().any(|shown| same_image(shown, image)),
+                Entry::Assistant { blocks, .. } => blocks
+                    .iter()
+                    .any(|block| matches!(block, Block::Image(shown) if same_image(shown, image))),
+                _ => false,
+            })
+    }
+
+    fn assistant_blocks(&self, content: &[ContentBlock]) -> Vec<Block> {
+        let mut blocks = Vec::new();
+        for block in content.iter().filter_map(block_of) {
+            if let Block::Image(image) = &block
+                && (self.image_shown_in_turn(image)
+                    || blocks.iter().any(
+                        |block| matches!(block, Block::Image(shown) if same_image(shown, image)),
+                    ))
+            {
+                continue;
+            }
+            blocks.push(block);
+        }
+        blocks
+    }
+
+    fn push_tool_images(&mut self, content: &[ContentBlock]) {
+        let mut images: Vec<Arc<Image>> = Vec::new();
+        for image in content.iter().filter_map(image_of) {
+            if !self.image_shown_in_turn(&image)
+                && !images.iter().any(|shown| same_image(shown, &image))
+            {
+                images.push(image);
+            }
+        }
+        if !images.is_empty() {
+            self.entries.push(Entry::ToolImages(images));
         }
     }
 
@@ -415,12 +470,12 @@ impl Transcript {
     /// Tokens the last model request read, which is how much of the
     /// context the conversation fills.
     pub fn last_input_tokens(&self) -> Option<u64> {
-        (self.last_usage.input > 0 || self.last_usage.cache_read > 0).then(|| {
-            self.last_usage
-                .input
-                .saturating_add(self.last_usage.cache_read)
-                .saturating_add(self.last_usage.cache_write)
-        })
+        let tokens = self
+            .last_usage
+            .input
+            .saturating_add(self.last_usage.cache_read)
+            .saturating_add(self.last_usage.cache_write);
+        (tokens > 0).then_some(tokens)
     }
 
     /// Mark the end of a turn that took `seconds`.
@@ -595,7 +650,7 @@ impl Transcript {
                 self.retry = None;
                 self.usage = self.usage.plus(message.usage);
                 self.last_usage = message.usage;
-                let blocks = blocks_of(&message.content);
+                let blocks = self.assistant_blocks(&message.content);
                 match self.entries.last_mut() {
                     Some(Entry::Assistant {
                         blocks: shown,
@@ -625,6 +680,9 @@ impl Transcript {
                 }
                 self.push_failure(message.stop_reason, message.error.as_deref());
             }
+            AgentEvent::MessageEnd {
+                message: Message::ToolResult { content, .. },
+            } => self.push_tool_images(&content),
             AgentEvent::MessageEnd { .. } => {}
             AgentEvent::ToolStart {
                 id,
@@ -722,6 +780,7 @@ impl Transcript {
                     .or_insert_with(|| Block::Text(String::new()))
                 {
                     Block::Text(text) | Block::Thinking(text) => text.push_str(&delta),
+                    Block::Image(_) => {}
                 }
             }
             StreamEvent::TextEnd { index, text } => {
@@ -736,6 +795,7 @@ impl Transcript {
                     .or_insert_with(|| Block::Thinking(String::new()))
                 {
                     Block::Text(text) | Block::Thinking(text) => text.push_str(&delta),
+                    Block::Image(_) => {}
                 }
             }
             StreamEvent::ThinkingEnd { index, thinking } => {
@@ -755,6 +815,9 @@ impl Transcript {
 /// message inside it, so "gemini returned 400: {\"error\": {\"message\":
 /// \"Bad level\"}}" reads "gemini returned 400: Bad level".
 pub(super) fn readable_error(text: &str) -> String {
+    if text.trim().starts_with("gemini stream failed:") {
+        return "Gemini’s response was interrupted. Try again.".into();
+    }
     let Some(start) = text.find('{') else {
         return text.trim().to_string();
     };
@@ -796,13 +859,7 @@ fn user_entry(content: &[ContentBlock], timestamp: i64) -> Entry {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let images = content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Image { data, mime_type } => decode_image(data, mime_type),
-            _ => None,
-        })
-        .collect();
+    let images = content.iter().filter_map(image_of).collect();
     let files = content
         .iter()
         .filter_map(|block| match block {
@@ -842,19 +899,25 @@ fn text_of(content: &[ContentBlock]) -> String {
         .join("\n")
 }
 
-fn blocks_of(content: &[ContentBlock]) -> Vec<Block> {
-    content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } if !text.trim().is_empty() => {
-                Some(Block::Text(text.clone()))
-            }
-            ContentBlock::Thinking { thinking, .. } if !thinking.trim().is_empty() => {
-                Some(Block::Thinking(thinking.clone()))
-            }
-            _ => None,
-        })
-        .collect()
+fn image_of(block: &ContentBlock) -> Option<Arc<Image>> {
+    match block {
+        ContentBlock::Image { data, mime_type } => decode_image(data, mime_type),
+        _ => None,
+    }
+}
+
+fn same_image(left: &Image, right: &Image) -> bool {
+    left.id() == right.id() && left == right
+}
+
+fn block_of(block: &ContentBlock) -> Option<Block> {
+    match block {
+        ContentBlock::Text { text } if !text.trim().is_empty() => Some(Block::Text(text.clone())),
+        ContentBlock::Thinking { thinking, .. } if !thinking.trim().is_empty() => {
+            Some(Block::Thinking(thinking.clone()))
+        }
+        _ => image_of(block).map(Block::Image),
+    }
 }
 
 #[cfg(test)]
@@ -883,6 +946,95 @@ mod tests {
 
     fn delta(event: StreamEvent) -> AgentEvent {
         AgentEvent::MessageDelta { event }
+    }
+
+    fn png() -> ContentBlock {
+        ContentBlock::Image {
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+2gAAAABJRU5ErkJggg==".into(),
+            mime_type: "image/png".into(),
+        }
+    }
+
+    #[test]
+    fn assistant_images_keep_their_order_live_and_after_replay() {
+        let response = Message::Assistant(assistant(
+            vec![
+                ContentBlock::text("Before"),
+                png(),
+                ContentBlock::text("After"),
+            ],
+            StopReason::Stop,
+        ));
+        let mut live = Transcript::default();
+        live.apply(AgentEvent::MessageStart {
+            message: Message::Assistant(assistant(Vec::new(), StopReason::Stop)),
+        });
+        live.apply(AgentEvent::MessageEnd {
+            message: response.clone(),
+        });
+        let restored = Transcript::from_history(&[response]);
+        assert_eq!(live.entries, restored.entries);
+        assert!(matches!(
+            restored.entries[0].assistant_blocks().as_slice(),
+            [Block::Text(before), Block::Image(image), Block::Text(after)]
+                if before == "Before" && after == "After" && image.format == ImageFormat::Png
+        ));
+    }
+
+    #[test]
+    fn tool_images_are_deduplicated_within_a_turn_live_and_after_replay() {
+        let prompt = Message::User {
+            content: vec![ContentBlock::text("Show image")],
+            timestamp: 0,
+        };
+        let result = Message::ToolResult {
+            tool_call_id: "read".to_owned(),
+            tool_name: "read".to_owned(),
+            content: vec![png(), png()],
+            is_error: false,
+            timestamp: 1,
+            nested_calls: None,
+            usage: None,
+        };
+        let response = Message::Assistant(assistant(
+            vec![png(), ContentBlock::text("Done")],
+            StopReason::Stop,
+        ));
+        let mut live = Transcript::default();
+        live.apply(AgentEvent::MessageStart {
+            message: prompt.clone(),
+        });
+        live.apply(AgentEvent::MessageEnd {
+            message: result.clone(),
+        });
+        live.apply(AgentEvent::MessageEnd {
+            message: response.clone(),
+        });
+        let restored = Transcript::from_history(&[prompt.clone(), result.clone(), response]);
+        assert_eq!(live.entries, restored.entries);
+        assert!(matches!(&restored.entries[1], Entry::ToolImages(images) if images.len() == 1));
+        assert!(matches!(
+            restored.entries[2].assistant_blocks().as_slice(),
+            [Block::Text(_)]
+        ));
+
+        live.apply(AgentEvent::MessageStart { message: prompt });
+        live.apply(AgentEvent::MessageEnd { message: result });
+        assert!(
+            matches!(live.entries.last(), Some(Entry::ToolImages(images)) if images.len() == 1)
+        );
+    }
+
+    #[test]
+    fn context_usage_includes_cache_writes_and_excludes_output() {
+        let mut transcript = Transcript::default();
+        transcript.last_usage.output = 80;
+        assert_eq!(transcript.last_input_tokens(), None);
+        transcript.last_usage.cache_write = 120;
+        assert_eq!(transcript.last_input_tokens(), Some(120));
+        transcript.last_usage.input = 40;
+        transcript.last_usage.cache_read = 60;
+        assert_eq!(transcript.last_input_tokens(), Some(220));
     }
 
     #[test]
@@ -1052,6 +1204,10 @@ mod tests {
                 "summarization failed: gemini returned 400: {\n \"error\": {\"code\": 400, \"message\": \"Thinking level MINIMAL is not supported.\"}}"
             ),
             "summarization failed: gemini returned 400: Thinking level MINIMAL is not supported."
+        );
+        assert_eq!(
+            readable_error("gemini stream failed: error decoding response body"),
+            "Gemini’s response was interrupted. Try again."
         );
         assert_eq!(readable_error("plain failure"), "plain failure");
         assert_eq!(readable_error("bad {json"), "bad {json");

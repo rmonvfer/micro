@@ -1,10 +1,40 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use micro_types::ThinkingLevel;
 use serde::{Deserialize, Serialize};
 
 use crate::cost::{ModelCost, ModelPricingExt, RequestCost, TokenUsage};
 use crate::error::{Error, Result};
+
+/// Map an advertised list to selectable levels without assuming any unlisted levels.
+pub(crate) fn advertised_efforts(
+    efforts: impl IntoIterator<Item = String>,
+) -> BTreeMap<String, Option<String>> {
+    let mut map: BTreeMap<_, _> = ThinkingLevel::ALL
+        .into_iter()
+        .map(|level| (level.as_str().to_owned(), None))
+        .collect();
+    for effort in efforts {
+        let level = match effort.as_str() {
+            "none" => Some(ThinkingLevel::Off),
+            "x_high" | "x-high" => Some(ThinkingLevel::XHigh),
+            name => ThinkingLevel::named(name),
+        };
+        if let Some(level) = level {
+            map.entry(level.as_str().to_owned())
+                .or_default()
+                .get_or_insert(effort);
+        }
+    }
+    map
+}
+
+pub(crate) fn has_advertised_reasoning(thinking: &BTreeMap<String, Option<String>>) -> bool {
+    thinking
+        .iter()
+        .any(|(level, wire)| level != ThinkingLevel::Off.as_str() && wire.is_some())
+}
 
 /// Providers are listed in this order wherever the catalog is presented as a whole.
 const PROVIDER_ORDER: &[&str] = &[
@@ -132,6 +162,15 @@ pub struct ModelDef {
 }
 
 impl ModelDef {
+    pub fn display_name(&self) -> &str {
+        let name = self.name.trim();
+        if name.is_empty() {
+            &self.id
+        } else {
+            name
+        }
+    }
+
     /// The `provider/id` form, which is unique across the catalog.
     pub fn qualified_id(&self) -> String {
         format!("{}/{}", self.provider, self.id)
@@ -417,6 +456,10 @@ impl Catalog {
         for mut incoming in listing {
             let kind = incoming.kind();
             if let Some(existing) = self.get_of_type(kind, &incoming.provider, &incoming.id) {
+                if incoming.display_name() == incoming.id && existing.display_name() != existing.id
+                {
+                    incoming.name.clone_from(&existing.name);
+                }
                 if incoming.headers.is_empty() {
                     incoming.headers = existing.headers.clone();
                 }
@@ -425,6 +468,17 @@ impl Catalog {
                 }
                 if incoming.cost.is_free() {
                     incoming.cost = existing.cost.clone();
+                }
+                if incoming.compat.is_empty() {
+                    incoming.compat.clone_from(&existing.compat);
+                }
+                if incoming.thinking.is_empty()
+                    && matches!(
+                        incoming.provider.as_str(),
+                        "openai-codex" | "github-copilot"
+                    )
+                {
+                    incoming.reasoning = existing.reasoning;
                 }
                 let mut thinking = existing.thinking.clone();
                 thinking.extend(std::mem::take(&mut incoming.thinking));

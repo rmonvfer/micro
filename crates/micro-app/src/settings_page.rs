@@ -17,7 +17,7 @@ mod labs;
 mod layout;
 pub(super) mod maintenance;
 mod model_control;
-mod navigation;
+pub(crate) mod navigation;
 mod oauth_flow;
 mod preferences;
 mod projects;
@@ -25,6 +25,7 @@ mod providers;
 mod thread_defaults;
 mod usage_page;
 mod widgets;
+use crate::components::UI_LABEL_LINE_HEIGHT;
 use automations_section::AutomationForm;
 use widgets::*;
 
@@ -44,9 +45,9 @@ use std::{
 };
 
 use gpui::{
-    anchored, deferred, div, point, prelude::*, px, relative, Anchor, AnchoredPositionMode,
+    anchored, deferred, div, point, prelude::*, px, relative, rems, Anchor, AnchoredPositionMode,
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    MouseButton, PathPromptOptions, Pixels, ScrollHandle, SharedString, Size, Stateful,
+    MouseButton, PathPromptOptions, Pixels, Rems, ScrollHandle, SharedString, Size, Stateful,
     Subscription, Task, Window,
 };
 use micro_auth::{AuthMethod, CredentialSource, ProviderStatus};
@@ -56,7 +57,8 @@ use crate::{
     automations::{self, Automation, Automations, Day, Schedule, TimeOfDay, HOURS_RANGE},
     components::{
         button, icon, icon_button, input_frame as field_frame, menu_surface, outline_button,
-        spinner, tooltip, Switch,
+        spinner, tooltip, Button, Checkbox, ContextMenu, IconButton, KeyBinding, ListHeader,
+        ListItem, ListItemSpacing, ListSubHeader, MenuEntry, Switch,
     },
     composer::{Composer, ComposerEvent},
     engine::{self, ModelChoice},
@@ -64,13 +66,18 @@ use crate::{
     micro_settings::{self, MicroChange, MicroSettings},
     process_info::shorten_home,
     settings::{
-        ChatWidth, Density, NewThreadMode, ProjectOrder, SendShortcut, Settings, SettingsStore,
+        ChatWidth, NewThreadMode, ProjectOrder, SendShortcut, Settings, SettingsStore, UiDensity,
         DEFAULT_WORKTREE_PREFIX, FONT_SIZE_RANGE, LINE_HEIGHT_RANGE, TERMINAL_PADDING_RANGE,
         UI_FONT_SIZE_RANGE,
     },
     store::{self, now_ms},
     text_input::{TextInput, TextInputEvent},
-    theme::{self, ActiveTheme, ActiveThemeExt, Appearance, Theme, ThemeRegistry, ThemeSource},
+    theme::{
+        self,
+        sizes::{RADIUS_LG, RADIUS_MD, RADIUS_SM},
+        ActiveTheme, ActiveThemeExt, Appearance, ButtonSize, DynamicSpacing, IconSize, LabelSize,
+        Theme, ThemeRegistry, ThemeSource,
+    },
     usage::{self, Totals, UsageReport},
 };
 
@@ -81,32 +88,14 @@ const MODIFIER: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl"
 };
-const NAV_WIDTH: f32 = 240.;
-const COMPACT_NAV_WIDTH: f32 = 56.;
-
-pub(crate) fn navigation_width(viewport_width: Pixels) -> Pixels {
-    px(if viewport_width < px(768.) {
-        COMPACT_NAV_WIDTH
-    } else {
-        NAV_WIDTH
-    })
-}
-fn settings_content_width(viewport: Pixels) -> Pixels {
-    let insets = if viewport >= px(1024.) {
-        px(80.)
-    } else {
-        px(48.)
-    };
-    let dialog = (viewport - insets).min(px(1280.));
-    ((dialog - px(2.) - navigation_width(viewport)).min(px(CONTENT_MAX_WIDTH)) - px(48.))
-        .max(px(0.))
-}
+const NAV_WIDTH: Rems = rems(16.5);
+const COMPACT_NAV_WIDTH: Rems = rems(3.5);
+const COMPACT_NAV_BREAKPOINT: Pixels = px(768.);
 
 const CONTENT_MAX_WIDTH: f32 = 896.;
-const CONTROL_HEIGHT: f32 = 28.;
-const TEXT_FIELD_WIDTH: f32 = 220.;
-const DROPDOWN_WIDTH: f32 = 240.;
-const DROPDOWN_MENU_MAX_HEIGHT: f32 = 320.;
+const TEXT_FIELD_WIDTH: Rems = rems(13.75);
+const DROPDOWN_WIDTH: Rems = rems(15.);
+const DROPDOWN_MENU_MAX_HEIGHT: Rems = rems(20.);
 /// Theme cards shown before "Show more"; Ghostty alone ships hundreds.
 const THEME_PAGE_SIZE: usize = 24;
 /// How often the provider list re-reads credentials while it is shown, so
@@ -114,10 +103,10 @@ const THEME_PAGE_SIZE: usize = 24;
 const PROVIDER_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const BUDGET_RANGE: (f32, f32) = (0., 500.);
 const USAGE_CHART_HEIGHT: f32 = 146.;
-const USAGE_TOKENS_COLUMN_WIDTH: f32 = 72.;
-const USAGE_COST_COLUMN_WIDTH: f32 = 72.;
-const TIME_FIELD_WIDTH: f32 = 72.;
-const PROMPT_FIELD_MIN_HEIGHT: f32 = 72.;
+const USAGE_TOKENS_COLUMN_WIDTH: Rems = rems(4.5);
+const USAGE_COST_COLUMN_WIDTH: Rems = rems(4.5);
+const TIME_FIELD_WIDTH: Rems = rems(4.5);
+const PROMPT_FIELD_MIN_HEIGHT: Rems = rems(4.5);
 
 /// What the page asks of the workspace around it.
 pub enum SettingsPageEvent {
@@ -200,6 +189,7 @@ pub struct SettingsPage {
     worktree_prefix: Entity<TextInput>,
     /// The dropdown whose menu is open.
     open_dropdown: Option<&'static str>,
+    preference_menu: Option<Entity<ContextMenu>>,
     model_control: SettingsModelControl,
     /// The switch flipped last, which animates its knob.
     toggled: Option<SharedString>,
@@ -256,6 +246,35 @@ impl Focusable for SettingsPage {
 }
 
 impl SettingsPage {
+    pub(crate) fn navigation_width(&self, viewport_width: Pixels, rem_size: Pixels) -> Pixels {
+        if self.compact_navigation(viewport_width) {
+            COMPACT_NAV_WIDTH.to_pixels(rem_size)
+        } else {
+            NAV_WIDTH
+                .to_pixels(rem_size)
+                .min((viewport_width - px(48.)).max(px(0.)) * 0.48)
+        }
+    }
+
+    fn compact_navigation(&self, viewport_width: Pixels) -> bool {
+        viewport_width < COMPACT_NAV_BREAKPOINT && !self.compact_search_open
+    }
+
+    fn content_width(&self, theme: &Theme) -> Pixels {
+        let viewport = self.viewport.width;
+        let insets = if viewport >= px(1024.) {
+            px(80.)
+        } else {
+            px(48.)
+        };
+        let dialog = (viewport - insets).min(px(1280.));
+        let navigation_width = self.navigation_width(viewport, theme.ui_rem_size);
+        let padding = theme
+            .spacing(DynamicSpacing::Base24)
+            .to_pixels(theme.ui_rem_size);
+        ((dialog - px(2.) - navigation_width).min(px(CONTENT_MAX_WIDTH)) - padding * 2.).max(px(0.))
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = SettingsStore::get(cx).clone();
         let section_search = cx.new(|cx| TextInput::new("Search", cx));
@@ -440,6 +459,7 @@ impl SettingsPage {
             code_font,
             worktree_prefix,
             open_dropdown: None,
+            preference_menu: None,
             model_control: SettingsModelControl::new(cx),
             toggled: None,
             diagnostics: maintenance::Diagnostics::default(),
@@ -516,6 +536,7 @@ impl SettingsPage {
             return;
         }
         if self.open_dropdown.take().is_some() {
+            self.preference_menu = None;
             window.focus(&self.focus_handle, cx);
             cx.notify();
             return;
@@ -591,6 +612,7 @@ impl SettingsPage {
         self.sync_device_settings(cx);
         self.search_target = None;
         self.open_dropdown = None;
+        self.preference_menu = None;
         self.model_control.picker = None;
         self.reset_armed = false;
         self.automation_delete_armed = None;
@@ -854,7 +876,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn open_search_result(
+    pub(crate) fn open_search_result(
         &mut self,
         result: SearchResult,
         window: &mut Window,
@@ -900,20 +922,21 @@ impl SettingsPage {
         description: impl Into<SharedString>,
         theme: &Theme,
     ) -> Stateful<Div> {
-        self.layout_setting_row(label, SettingsRow::render(label, description, theme))
+        self.layout_setting_row(label, SettingsRow::render(label, description, theme), theme)
     }
 
-    fn layout_setting_row(&self, label: &'static str, row: Div) -> Stateful<Div> {
-        row.when(
-            settings_content_width(self.viewport.width) - px(32.) < px(512.),
-            |row| row.flex_col().items_start().gap(px(12.)),
-        )
+    fn layout_setting_row(&self, label: &'static str, row: Div, theme: &Theme) -> Stateful<Div> {
+        row.when(self.content_width(theme) - px(32.) < px(512.), |row| {
+            row.flex_col()
+                .items_start()
+                .gap(theme.spacing(DynamicSpacing::Base12))
+        })
         .id(label)
         .anchor_scroll(self.search_anchor_for(label))
     }
 
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.compact_search_open = navigation_width(self.viewport.width) == px(COMPACT_NAV_WIDTH);
+        self.compact_search_open = self.viewport.width < COMPACT_NAV_BREAKPOINT;
         window.focus(&self.section_search.focus_handle(cx), cx);
         cx.notify();
     }
@@ -990,7 +1013,7 @@ impl SettingsPage {
                     .child(
                         div()
                             .flex()
-                            .gap(px(4.))
+                            .gap(theme.spacing(DynamicSpacing::Base04))
                             .children(["⌃", "⇧", "⌘", "4"].iter().map(|key| keycap(*key, theme))),
                     )
                     .into_any_element(),
@@ -1052,7 +1075,7 @@ impl SettingsPage {
             .find(|(choice, _)| *choice == value)
             .map(|(_, label)| *label)
             .unwrap_or_default();
-        self.dropdown(id, current.into(), items, theme, cx, move |index, _, cx| {
+        self.preference_dropdown(id, current.into(), items, theme, cx, move |index, _, cx| {
             if let Some((choice, _)) = choices.get(index) {
                 SettingsStore::update(cx, |settings| apply(*choice, settings));
             }
@@ -1147,7 +1170,7 @@ impl Render for SettingsPage {
                     Load::Ready(integrations) => cards.extend(integrations.render(&theme)),
                     Load::Failed(error) => cards.push(
                         div()
-                            .px(px(16.))
+                            .px(theme.spacing(DynamicSpacing::Base16))
                             .text_color(theme.error_foreground())
                             .child(error.clone())
                             .into_any_element(),
@@ -1282,24 +1305,32 @@ impl Render for SettingsPage {
                             .flex()
                             .items_center()
                             .flex_none()
-                            .gap(px(8.))
-                            .h(px(48.))
-                            .pl(px(20.))
-                            .pr(px(8.))
+                            .gap(theme.spacing(DynamicSpacing::Base06))
+                            .debug_selector(|| "settings-content-header".into())
+                            .h(theme.panel_toolbar_height())
+                            .pl(theme.spacing(DynamicSpacing::Base06) * 2.)
+                            .pr(theme.spacing(DynamicSpacing::Base06))
                             .border_b_1()
-                            .border_color(theme.hairline())
-                            .text_size(px(14.))
+                            .border_color(theme.border_variant)
+                            .bg(theme.panel_background)
+                            .text_size(LabelSize::Default.rems())
+                            .line_height(UI_LABEL_LINE_HEIGHT)
                             .child(div().text_color(theme.text_muted).child("Settings"))
-                            .child(div().px(px(4.)).text_color(theme.text_muted).child("/"))
                             .child(
                                 div()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .px(theme.spacing(DynamicSpacing::Base04))
+                                    .text_color(theme.text_muted)
+                                    .child("/"),
+                            )
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(section.label()),
                             )
                             .child(div().flex_1())
                             .child(
-                                icon_button("close-settings", "x", &theme)
-                                    .size(px(32.))
+                                IconButton::new("close-settings", "x")
+                                    .render(&theme)
                                     .tooltip(tooltip("Close settings"))
                                     .on_click(|_, window, cx| {
                                         window.dispatch_action(
@@ -1322,12 +1353,10 @@ impl Render for SettingsPage {
                                     .mx_auto()
                                     .w_full()
                                     .max_w(px(CONTENT_MAX_WIDTH))
-                                    .px(px(24.))
-                                    .pt(px(24.))
-                                    .pb(px(48.))
+                                    .p(theme.spacing(DynamicSpacing::Base24))
                                     .flex()
                                     .flex_col()
-                                    .gap(px(32.))
+                                    .gap(theme.spacing(DynamicSpacing::Base24))
                                     .children(body),
                             ),
                     ),
@@ -1365,6 +1394,28 @@ mod tests {
             assert!(search_settings(section.label())
                 .iter()
                 .any(|entry| entry.section == *section));
+        }
+    }
+
+    #[test]
+    fn settings_section_search_uses_short_labels_and_returns_each_section_once() {
+        for (query, section, label) in [
+            ("scheduled tasks", Section::Automations, "Automations"),
+            ("source control", Section::SourceControl, "Git"),
+            ("pull requests", Section::Diffs, "Diffs"),
+            ("snapshots", Section::SnapShots, "Screenshots"),
+            ("diffs", Section::Diffs, "Diffs"),
+        ] {
+            let results = search_settings(query);
+            let section_results: Vec<_> = results
+                .into_iter()
+                .filter(|result| result.section == section)
+                .collect();
+            assert_eq!(
+                section_results,
+                vec![SearchResult { section, label }],
+                "{query}"
+            );
         }
     }
 
@@ -1506,6 +1557,73 @@ mod layout_tests {
     }
 
     #[test]
+    fn preference_dropdown_accepts_keyboard_selection() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::init(cx);
+            crate::automations::init(cx);
+            engine::init(micro_session::SessionStore::in_memory(), cx);
+        });
+        let (page, cx) = app.add_window_view(SettingsPage::new);
+        cx.simulate_resize(gpui::size(px(1320.), px(840.)));
+        cx.run_until_parked();
+
+        let notifications = cx.debug_bounds("notifications").unwrap();
+        cx.simulate_click(notifications.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(page.read(cx).preference_menu.is_some()));
+
+        cx.simulate_keystrokes("home enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(!SettingsStore::get(cx).notifications);
+            assert!(page.read(cx).preference_menu.is_none());
+        });
+    }
+
+    #[test]
+    fn interface_scale_updates_every_open_window() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::init(cx);
+            crate::automations::init(cx);
+            engine::init(micro_session::SessionStore::in_memory(), cx);
+        });
+        for _ in 0..2 {
+            let (_, cx) = app.add_window_view(|window, cx| {
+                SettingsStore::apply_ui_rem_size(window, cx);
+                SettingsPage::new(window, cx)
+            });
+            cx.update(|window, _| assert_eq!(window.rem_size(), px(16.)));
+        }
+        app.update(|cx| {
+            SettingsStore::update(cx, |settings| {
+                settings.ui_font_size = 18.;
+                settings.density = UiDensity::Comfortable;
+            });
+        });
+        app.update(|cx| {
+            let windows = cx.windows();
+            assert_eq!(windows.len(), 2);
+            for handle in windows {
+                handle
+                    .update(cx, |_, window, cx| {
+                        assert_eq!(
+                            LabelSize::Default.rems().to_pixels(window.rem_size()),
+                            px(18.)
+                        );
+                        assert_eq!(DynamicSpacing::Base32.px(cx), window.rem_size() * 2.25);
+                    })
+                    .unwrap();
+            }
+        });
+    }
+
+    #[test]
     fn settings_routes_keep_the_scroll_area_inside_the_window_at_both_widths() {
         let directory = tempfile::tempdir().unwrap();
         let mut app = TestAppContext::single();
@@ -1516,7 +1634,16 @@ mod layout_tests {
             engine::init(micro_session::SessionStore::in_memory(), cx);
         });
         let (page, cx) = app.add_window_view(SettingsPage::new);
-        for (width, height) in [(640., 420.), (1320., 840.)] {
+        for (width, height, ui_font_size, density) in [
+            (640., 420., 12., UiDensity::Compact),
+            (1320., 840., 18., UiDensity::Comfortable),
+        ] {
+            cx.update(|_, cx| {
+                SettingsStore::update(cx, |settings| {
+                    settings.ui_font_size = ui_font_size;
+                    settings.density = density;
+                });
+            });
             cx.simulate_resize(gpui::size(px(width), px(height)));
             for section in Section::all() {
                 page.update_in(cx, |page, _, cx| page.select_section(section, cx));
@@ -1524,11 +1651,21 @@ mod layout_tests {
                 let content = cx
                     .debug_bounds("settings-content")
                     .unwrap_or_else(|| panic!("{}", section.label()));
-                assert!(content.top() >= px(48.), "{section:?} covers the header");
+                let nav_header = cx.debug_bounds("settings-nav-header").unwrap();
+                let content_header = cx.debug_bounds("settings-content-header").unwrap();
+                let search = cx.debug_bounds("settings-search-area").unwrap();
+                assert_eq!(nav_header.top(), content_header.top());
+                assert_eq!(nav_header.bottom(), content_header.bottom());
+                assert!(search.top() > nav_header.top());
+                assert!(search.bottom() < nav_header.bottom());
                 assert!(
-                    content.left() >= navigation_width(px(width)),
-                    "{section:?} covers navigation"
+                    content.top() >= content_header.bottom(),
+                    "{section:?} covers the header"
                 );
+                cx.update(|window, cx| {
+                    let nav_width = page.read(cx).navigation_width(px(width), window.rem_size());
+                    assert!(content.left() >= nav_width, "{section:?} covers navigation");
+                });
                 assert!(
                     content.right() <= px(width) && content.size.width > px(0.),
                     "{section:?} width {content:?}"

@@ -81,7 +81,7 @@ impl DevicePanel {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(8.))
+            .gap(theme.spacing(crate::theme::DynamicSpacing::Base08))
             .text_color(theme.text)
             .child("Device is in a floating window")
             .child(

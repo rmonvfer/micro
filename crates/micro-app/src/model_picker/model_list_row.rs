@@ -1,18 +1,20 @@
+use crate::components::TruncateText;
 use gpui::{
-    div, prelude::*, px, AnyElement, ClickEvent, Context, FontWeight, HighlightStyle, MouseButton,
-    SharedString, StyledText, Window,
+    div, prelude::*, AnyElement, ClickEvent, Context, HighlightStyle, MouseButton, SharedString,
+    StyledText, Window,
 };
 
-use super::{context_label, ModelPickerDelegate, PickerEntry, MODEL_ROW_HEIGHT};
+use super::{context_label, ModelPickerDelegate, PickerEntry};
 use crate::{
-    components::{icon, tooltip, ProviderInstanceIcon},
+    components::{icon, tooltip, KeyBinding, ListItem, ListItemSpacing, ProviderInstanceIcon},
     engine::ModelChoice,
     picker::Picker,
-    theme::{self, ActiveThemeExt},
+    theme::{sizes::RADIUS_SM, ActiveThemeExt, ButtonSize, DynamicSpacing, IconSize, LabelSize},
 };
 
 pub(super) struct ModelListRow<'a> {
     pub model: &'a ModelChoice,
+    pub qualifier: Option<String>,
     pub ix: usize,
     pub entry: &'a PickerEntry,
     pub highlighted: bool,
@@ -23,12 +25,12 @@ pub(super) struct ModelListRow<'a> {
 impl ModelListRow<'_> {
     pub fn render(
         self,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Picker<ModelPickerDelegate>>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let highlight = HighlightStyle {
-            font_weight: Some(FontWeight::SEMIBOLD),
+            color: Some(theme.text_accent),
             ..Default::default()
         };
         let highlights = self
@@ -36,155 +38,123 @@ impl ModelListRow<'_> {
             .highlights
             .iter()
             .map(|range| (range.clone(), highlight));
-        let group = SharedString::from(format!("model-row-{}", self.ix));
         let is_favorite = self.entry.is_favorite;
         let toggle_model = self.model.clone();
-        let star_size = if window.viewport_size().width < px(640.) {
-            14.
-        } else {
-            12.
-        };
-        let description = if self.model.context_window > 0 {
-            format!(
-                "{} · {} · {} context",
-                self.model.name,
-                self.model.provider_name,
+        let qualified = format!("{}/{}", self.model.provider, self.model.id);
+        let mut description = format!(
+            "{} · {} · {qualified}",
+            self.model.name, self.model.provider_name,
+        );
+        if self.model.context_window > 0 {
+            description.push_str(&format!(
+                " · {} context",
                 context_label(self.model.context_window)
-            )
+            ));
+        }
+        let accessible_name = self.qualifier.as_ref().map_or_else(
+            || format!("{}, {}", self.model.name, self.model.provider_name),
+            |qualifier| format!("{}, {qualifier}", self.model.name),
+        );
+
+        let star_hover = theme.ghost_hover;
+        let star_active = theme.ghost_element_active;
+        let favorite_label = if is_favorite {
+            "Remove from favorites"
         } else {
-            format!("{} · {}", self.model.name, self.model.provider_name)
+            "Add to favorites"
         };
-
-        let row_hover = theme.control_hover();
-        let row_active = theme.control_active();
-        let star_hover = theme.control_hover();
-        let star_active = theme.control_active();
-        let hairline = theme.hairline();
-        let badge_fill = theme.badge_fill();
-
-        div()
-            .id(("model-option", self.ix))
-            .role(gpui::Role::ListBoxOption)
-            .aria_label(format!("{}, {}", self.model.name, self.model.provider_name))
-            .aria_selected(self.current)
-            .group(group.clone())
+        let reveal_favorite = !self.highlighted && (!is_favorite || self.favorites_tab);
+        let favorite = div()
+            .id(("toggle-favorite", self.ix))
+            .role(gpui::Role::Button)
+            .aria_label(favorite_label)
+            .aria_toggled(is_favorite.into())
             .flex()
+            .flex_none()
             .items_center()
-            .gap(px(8.))
-            .h(px(MODEL_ROW_HEIGHT))
-            .mx(px(4.))
-            .mb(px(2.))
-            .px(px(8.))
-            .rounded(theme::RADIUS_MD)
-            .border_1()
-            .border_color(if self.highlighted {
-                hairline
-            } else {
-                gpui::transparent_black()
+            .justify_center()
+            .size(ButtonSize::Compact.rems())
+            .rounded(RADIUS_SM)
+            .cursor_pointer()
+            .when(self.ix < 9 && reveal_favorite, |star| {
+                star.invisible()
+                    .group_hover("list-item", |star| star.visible())
             })
-            .when(self.highlighted, |row| row.bg(row_active))
-            .when(!self.highlighted, |row| row.hover(move |s| s.bg(row_hover)))
-            .active(move |s| s.bg(row_active))
-            .child(
+            .hover(move |style| style.bg(star_hover))
+            .active(move |style| style.bg(star_active))
+            .tooltip(tooltip(favorite_label))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |picker, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                picker.delegate.toggle_favorite(&toggle_model);
+                picker.refresh_preserving_scroll(window, cx);
+            }))
+            .child(icon(
+                if is_favorite { "star-filled" } else { "star" },
+                IconSize::XSmall.rems(),
+                if is_favorite {
+                    theme.warning()
+                } else {
+                    theme.text_muted
+                },
+            ));
+
+        ListItem::new(("model-option", self.ix))
+            .spacing(ListItemSpacing::Sparse)
+            .inset(true)
+            .selected(self.highlighted)
+            .start_slot(
                 ProviderInstanceIcon::provider(&self.model.provider, &self.model.provider_name)
-                    .render(px(16.), &theme),
+                    .render(IconSize::Medium.px(&theme), &theme),
             )
+            .content(
+                div()
+                    .id(("model-name", self.ix))
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(theme.spacing(DynamicSpacing::Base06))
+                    .tooltip(tooltip(description))
+                    .child(
+                        div().min_w_0().truncate_text().child(
+                            StyledText::new(SharedString::from(self.model.name.clone()))
+                                .with_highlights(highlights),
+                        ),
+                    )
+                    .children(self.qualifier.map(|qualifier| {
+                        div()
+                            .min_w_0()
+                            .max_w(gpui::rems(8.))
+                            .truncate_text()
+                            .text_size(LabelSize::Small.rems())
+                            .text_color(theme.text_muted)
+                            .child(qualifier)
+                    }))
+                    .when(self.current, |name| {
+                        name.child(icon("check", IconSize::Small.rems(), theme.text_accent))
+                    }),
+            )
+            .end_slot_on_hover(self.ix >= 9 && reveal_favorite)
+            .end_slot(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.spacing(DynamicSpacing::Base04))
+                    .child(favorite)
+                    .when(self.ix < 9, |end| {
+                        end.child(KeyBinding::new(format!("cmd-{}", self.ix + 1)).render(&theme))
+                    }),
+            )
+            .render(&theme)
+            .role(gpui::Role::ListBoxOption)
+            .aria_label(accessible_name)
+            .aria_selected(self.current)
             .debug_selector({
                 let ix = self.ix;
                 move || format!("model-option-{ix}")
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .gap(px(8.))
-                    .items_center()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .id(("model-name", self.ix))
-                            .min_w_0()
-                            .truncate()
-                            .tooltip(tooltip(description))
-                            .text_size(px(14.))
-                            .text_color(theme.text)
-                            .font_weight(FontWeight::NORMAL)
-                            .child(
-                                StyledText::new(SharedString::from(self.model.name.clone()))
-                                    .with_highlights(highlights),
-                            ),
-                    )
-                    .when(self.current, |name| {
-                        name.child(icon("check", px(14.), theme.controls.ink))
-                    }),
-            )
-            .child(
-                div()
-                    .id(("toggle-favorite", self.ix))
-                    .role(gpui::Role::Button)
-                    .aria_label(if is_favorite {
-                        "Remove from favorites"
-                    } else {
-                        "Add to favorites"
-                    })
-                    .aria_toggled(is_favorite.into())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(20.))
-                    .rounded(theme::RADIUS_SM)
-                    .cursor_pointer()
-                    .when(
-                        !self.highlighted && (!is_favorite || self.favorites_tab),
-                        |star| star.invisible().group_hover(group, |star| star.visible()),
-                    )
-                    .hover(move |style| style.bg(star_hover))
-                    .active(move |style| style.bg(star_active))
-                    .tooltip(tooltip(if is_favorite {
-                        "Remove from favorites"
-                    } else {
-                        "Add to favorites"
-                    }))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(move |picker, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        picker.delegate.toggle_favorite(&toggle_model);
-                        picker.refresh_preserving_scroll(window, cx);
-                    }))
-                    .child(icon(
-                        if is_favorite { "star-filled" } else { "star" },
-                        px(star_size),
-                        if is_favorite {
-                            theme.warning()
-                        } else {
-                            theme.controls.ink
-                        },
-                    )),
-            )
-            .when(self.ix < 9, |row| {
-                row.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .h(px(20.))
-                        .min_w(px(20.))
-                        .px(px(4.))
-                        .rounded(theme::RADIUS_SM)
-                        .border_1()
-                        .border_color(hairline)
-                        .bg(badge_fill)
-                        .text_size(px(12.))
-                        .text_color(theme.controls.ink)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(format!("⌘{}", self.ix + 1)),
-                )
             })
             .into_any_element()
     }

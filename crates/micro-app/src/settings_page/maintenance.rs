@@ -51,7 +51,14 @@ impl MaintenanceSettingsPanel {
                 "This local agent requires you to resume interrupted work after a restart.",
                 theme,
             )
-            .child(version_label("Unavailable", theme))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(LabelSize::Default.rems())
+                    .line_height(UI_LABEL_LINE_HEIGHT)
+                    .text_color(theme.text_muted)
+                    .child("Unavailable"),
+            )
             .into_any_element(),
         );
         let background = page.select_preference(
@@ -190,6 +197,9 @@ mod tests {
         cx.run_until_parked();
         assert!(micro_settings::load_from(&config).unwrap().live_models);
         let open = cx.debug_bounds("view-diagnostics").unwrap();
+        let activity = cx.debug_bounds("background-activity").unwrap();
+        assert_eq!(activity.size.height, open.size.height);
+        assert_eq!(open.size.height, px(28.));
         cx.simulate_click(open.center(), Modifiers::default());
         cx.run_until_parked();
         page.read_with(cx, |page, _| {

@@ -3,14 +3,40 @@ use super::{
     controls::{caption, DetailRow, DetailsSection, UsageRow},
     data, visible, Action, Density, Menu, ThreadDetails,
 };
+use crate::components::TruncateText;
+use crate::theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize};
 use crate::{
     automations::Automations,
-    components::{button, icon},
+    components::{button, icon, tooltip, FadeText},
     text_input::TextInput,
     theme::{self, Theme},
+    thread_view::context_indicator::ContextIndicator,
+    transcript::Entry,
 };
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Entity};
 use micro_runtime::tasks::TaskStatus;
+
+fn activity_title(entries: &[Entry], fallback: &str) -> String {
+    let start = entries
+        .iter()
+        .rposition(|entry| matches!(entry, Entry::User { .. }))
+        .unwrap_or(0);
+    if let Some(update) = crate::task_list::latest(&entries[start..])
+        && let Some(list) = update.list()
+        && let Some((step, _)) = list
+            .steps
+            .iter()
+            .find(|(_, status)| *status == TaskStatus::Running)
+    {
+        return step.trim().to_owned();
+    }
+    if let Some(Entry::User { text, .. }) = entries.get(start)
+        && let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty())
+    {
+        return line.chars().take(180).collect();
+    }
+    fallback.to_owned()
+}
 
 impl ThreadDetails {
     fn workspace_rows(
@@ -193,9 +219,9 @@ impl ThreadDetails {
         let field = |view: Entity<TextInput>| {
             div()
                 .min_w_0()
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(theme::RADIUS_MD)
+                .px(theme.spacing(DynamicSpacing::Base08))
+                .py(theme.spacing(DynamicSpacing::Base06))
+                .rounded(theme::sizes::RADIUS_MD)
                 .border_1()
                 .border_color(theme.control_border())
                 .bg(theme.control_fill())
@@ -204,15 +230,15 @@ impl ThreadDetails {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .px(px(8.))
-            .py(px(4.))
+            .gap(theme.spacing(DynamicSpacing::Base06))
+            .px(theme.spacing(DynamicSpacing::Base08))
+            .py(theme.spacing(DynamicSpacing::Base04))
             .child(field(self.script_name.clone()))
             .child(field(self.script_command.clone()))
             .child(
                 div()
                     .flex()
-                    .gap(px(4.))
+                    .gap(theme.spacing(DynamicSpacing::Base04))
                     .justify_end()
                     .child(
                         button("thread-cancel-script", None, "Cancel", theme).on_click(
@@ -299,19 +325,16 @@ impl ThreadDetails {
                 self.row_with_menu(trigger, options, theme, cx),
             ));
         }
-        let quiet_draft = self.thread.read(cx).transcript.entries.is_empty()
-            && checkout.changed == 0
-            && worktree.is_none();
-        if density == Density::Full && visible("gitActions", cx) && !quiet_draft {
+        let has_changes = checkout.changed > 0;
+        if density == Density::Full
+            && visible("gitActions", cx)
+            && (has_changes || worktree.is_some())
+        {
             let trigger = DetailRow::new(
                 "thread-git",
                 "git-fork",
-                if checkout.changed > 0 {
-                    "Commit"
-                } else {
-                    "Git actions"
-                },
-                if checkout.changed > 0 {
+                if has_changes { "Commit" } else { "Git actions" },
+                if has_changes {
                     Action::Changes
                 } else {
                     Action::Menu(Menu::Git)
@@ -374,13 +397,23 @@ impl ThreadDetails {
                 self.row_with_menu(trigger, options, theme, cx),
             ));
         }
-        if visible("changes", cx) && !quiet_draft {
+        if visible("changes", cx) && has_changes {
+            let noun = if checkout.changed == 1 {
+                "file"
+            } else {
+                "files"
+            };
             rows.push((
                 BlockId::Git,
-                DetailRow::new("thread-changes", "file-diff", "Changes", Action::Changes)
-                    .changes(checkout.additions, checkout.deletions)
-                    .hint(format!("{} changed files", checkout.changed))
-                    .render(theme, cx),
+                DetailRow::new(
+                    "thread-changes",
+                    "file-diff",
+                    format!("Review {} {noun}", checkout.changed),
+                    Action::Changes,
+                )
+                .changes(checkout.additions, checkout.deletions)
+                .hint(format!("Review changes in {} {noun}", checkout.changed))
+                .render(theme, cx),
             ));
         }
         if density != Density::Essential
@@ -427,7 +460,7 @@ impl ThreadDetails {
             let sections = self.data_sections(density, theme, window, cx);
             let visible: Vec<_> = sections
                 .iter()
-                .map(|section| section.fitting_height())
+                .map(|section| section.fitting_height(theme, cx))
                 .filter(|height| *height > px(0.))
                 .collect();
             let height = visible.iter().fold(px(0.), |sum, height| sum + *height)
@@ -456,7 +489,93 @@ impl ThreadDetails {
             .chain(self.git_rows(density, theme, cx))
             .map(|(id, row)| (id, DetailsSection::new(None, vec![row])))
             .collect();
-        if density == Density::Full && visible("servers", cx) {
+        if thread.is_running() || thread.needs_answer() {
+            let (stage, tool) = thread.activity();
+            let (glyph, action, tint) = if let Some(tool) = tool {
+                let label = crate::tool_label::describe(tool, true);
+                let mut action = label.verb;
+                if let Some(target) = label.target {
+                    action.push(' ');
+                    action.push_str(target.lines().next().unwrap_or_default());
+                }
+                (label.icon, action, theme.text_accent)
+            } else if thread.needs_answer() {
+                ("circle-alert", stage.to_owned(), theme.warning())
+            } else {
+                ("loader-circle", stage.to_owned(), theme.text_accent)
+            };
+            let title = activity_title(&thread.transcript.entries, &thread.state.title);
+            let description = format!("{title}\n{action}");
+            let line = ButtonSize::Compact.rems();
+            let glyph = div().flex().flex_none().items_center().h(line).child(icon(
+                glyph,
+                IconSize::XSmall.rems(),
+                tint,
+            ));
+            let row = div()
+                .id("details-active-agent")
+                .debug_selector(|| "details-active-agent".into())
+                .role(gpui::Role::Status)
+                .aria_label(description.clone())
+                .tooltip(tooltip(description))
+                .flex()
+                .min_w_0()
+                .gap(theme.spacing(DynamicSpacing::Base06))
+                .pr(theme.spacing(DynamicSpacing::Base04))
+                .pb(theme.spacing(DynamicSpacing::Base08))
+                .line_height(line)
+                .child(glyph)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .debug_selector(|| "activity-title".into())
+                                .h(line)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_size(LabelSize::Default.rems())
+                                .text_color(theme.text)
+                                .child(FadeText::new(title, theme.elevated_surface).render()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "activity-status".into())
+                                .h(line)
+                                .text_size(LabelSize::Small.rems())
+                                .text_color(theme.text_muted)
+                                .child(FadeText::new(action, theme.elevated_surface).render()),
+                        ),
+                );
+            sections.push((
+                BlockId::Agent,
+                DetailsSection::activity(row.into_any_element(), theme),
+            ));
+        }
+        if !self.terminals.is_empty() {
+            let rows = self.terminals.iter().map(|(dock, title, running)| {
+                let name = match dock {
+                    crate::store::TerminalDock::Bottom => "Drawer",
+                    crate::store::TerminalDock::Right => "Panel",
+                };
+                DetailRow::new(
+                    format!("thread-terminal-{name}"),
+                    "terminal",
+                    title.clone(),
+                    Action::FocusTerminal(*dock),
+                )
+                .trailing(if *running { "Running" } else { name })
+                .hint(format!("Focus terminal in {}", name.to_lowercase()))
+                .render(theme, cx)
+            });
+            sections.push((
+                BlockId::Terminals,
+                DetailsSection::new(Some("Terminals"), rows.collect()).fitting_rows(0),
+            ));
+        }
+        if visible("servers", cx) {
             sections.push((
                 BlockId::Servers,
                 DetailsSection::new(
@@ -503,13 +622,12 @@ impl ThreadDetails {
                 .fitting_rows(0),
             ));
         }
-        if density == Density::Full
-            && visible("lineage", cx)
+        if visible("lineage", cx)
             && let Some(section) = self.lineage_section(theme, cx)
         {
             sections.push((BlockId::Relationships, section.fitting_rows(0)));
         }
-        if density == Density::Full && visible("sideChats", cx) && !self.side_chats.is_empty() {
+        if visible("sideChats", cx) && !self.side_chats.is_empty() {
             let running = self.side_chats.iter().filter(|chat| chat.running).count();
             let title = if running > 0 {
                 format!("Side chats · {running} running")
@@ -552,17 +670,17 @@ impl ThreadDetails {
                             .flex()
                             .min_w_0()
                             .items_center()
-                            .h(px(24.))
-                            .gap(px(8.))
-                            .px(px(10.))
-                            .text_size(px(12.))
+                            .h(ButtonSize::Default.rems())
+                            .gap(theme.spacing(DynamicSpacing::Base08))
+                            .px(theme.spacing(DynamicSpacing::Base08))
+                            .text_size(LabelSize::Small.rems())
                             .text_color(theme.text_muted)
                             .child("Tasks")
                             .child(
                                 div()
                                     .min_w_0()
                                     .flex_1()
-                                    .truncate()
+                                    .truncate_text()
                                     .text_color(theme.text)
                                     .child(current.to_owned()),
                             )
@@ -600,14 +718,14 @@ impl ThreadDetails {
                                     .flex()
                                     .min_w_0()
                                     .items_start()
-                                    .gap(px(8.))
-                                    .px(px(10.))
-                                    .py(px(4.))
-                                    .child(icon(glyph, px(14.), color))
+                                    .gap(theme.spacing(DynamicSpacing::Base08))
+                                    .px(theme.spacing(DynamicSpacing::Base08))
+                                    .py(theme.spacing(DynamicSpacing::Base04))
+                                    .child(icon(glyph, IconSize::Small.px(theme), color))
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .text_size(px(12.))
+                                            .text_size(LabelSize::Small.rems())
                                             .child((*label).to_owned()),
                                     )
                                     .into_any_element()
@@ -637,29 +755,11 @@ impl ThreadDetails {
             }
         }
         if visible("context", cx)
-            && let Some(fraction) = thread.context_used()
+            && let Some(meter) = ContextIndicator::for_thread(thread)
         {
-            let capacity = u64::from(thread.info.as_ref().map_or(0, |info| info.context_window));
-            let used = thread.transcript.last_input_tokens().unwrap_or_default();
-            let value = format!(
-                "{} / {}",
-                data::format_context_tokens(used),
-                data::format_context_tokens(capacity)
-            );
             sections.push((
                 BlockId::Context,
-                UsageRow::section(
-                    vec![UsageRow::new("Context", Some(fraction), value)
-                        .hint(format!(
-                            "{used} of {capacity} tokens · {:.0}% used",
-                            fraction * 100.
-                        ))
-                        .context_tone()],
-                    None,
-                    theme,
-                    window,
-                    cx,
-                ),
+                DetailsSection::meters(vec![self.context_meter(meter, theme, cx)]),
             ));
         }
         if visible("machineLoad", cx) {
@@ -696,5 +796,34 @@ impl ThreadDetails {
             sections,
             &crate::settings::SettingsStore::get(cx).thread_details_order,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcript::{ToolCall, ToolStatus};
+    use serde_json::json;
+
+    #[test]
+    fn activity_names_the_running_step_and_stays_within_the_current_prompt() {
+        let mut entries = vec![Entry::Tool(ToolCall {
+            id: "plan".into(),
+            name: "update_plan".into(),
+            arguments: json!({"plan":[{"step":"Review", "status":"completed"},{"step":"Verify tests", "status":"in_progress"}]}),
+            status: ToolStatus::Done,
+            output: String::new(),
+            nested: Vec::new(),
+            child: None,
+        })];
+        assert_eq!(activity_title(&entries, "Release"), "Verify tests");
+        entries.push(Entry::User {
+            timestamp: 0,
+            text: "\n Check the build\nInclude logs".into(),
+            files: Vec::new(),
+            images: Vec::new(),
+        });
+        assert_eq!(activity_title(&entries, "Release"), "Check the build");
+        assert_eq!(activity_title(&[], "Release"), "Release");
     }
 }

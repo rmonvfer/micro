@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::{DynamicSpacing, IconSize};
 
 pub(super) fn proposed_plan_text(call: &ToolCall) -> Option<String> {
     if call.name != "propose_plan" || call.status != ToolStatus::Done {
@@ -22,7 +23,7 @@ impl ThreadView {
         let Some(markdown) = proposed_plan_text(call) else {
             return div().child("Plan unavailable").into_any_element();
         };
-        let open = self.open_steps.contains(&call.id);
+        let open = self.tool_details_open(&call.id, cx);
         let id = call.id.clone();
         let copy = markdown.clone();
         let save = markdown.clone();
@@ -39,11 +40,12 @@ impl ThreadView {
                     .insert(call.id.clone(), (markdown.clone(), parsed));
             }
             self.caches.proposed_plan.get(&call.id).map(|(_, parsed)| {
-                parsed.render_with_matches(
+                parsed.render_with_capture(
                     SharedString::from(format!("proposed-plan-markdown-{}", call.id)),
                     theme,
                     &markdown_style(cx),
                     &|_| crate::markdown::TextMatches::default(),
+                    Some(&self.composer_glass),
                 )
             })
         } else {
@@ -53,48 +55,34 @@ impl ThreadView {
             .min_w_0()
             .flex()
             .flex_col()
-            .rounded(theme::RADIUS_LG)
-            .border_1()
-            .border_color(theme.hairline())
-            .bg(theme.card_surface())
-            .overflow_hidden()
             .child(
-                div()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .when(open, |header| {
-                        header.border_b_1().border_color(theme.hairline())
-                    })
-                    .child(
-                        work_log::WorkLogRow::render(
-                            format!("proposed-plan-{}", call.id),
-                            icon("clipboard-list", px(16.), theme.text_muted),
-                            div().child("Proposed plan"),
-                            "Proposed plan".into(),
-                            Some(open),
-                            theme,
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if !view.open_steps.remove(&id) {
-                                view.open_steps.insert(id.clone());
-                            }
-                            view.relayout(cx);
-                        })),
+                work_log::WorkLogRow::render(
+                    format!("proposed-plan-{}", call.id),
+                    icon(
+                        "clipboard-list",
+                        IconSize::Small.px(theme),
+                        theme.text_muted,
                     ),
+                    div().child("Proposed plan"),
+                    "Proposed plan".into(),
+                    Some(open),
+                    theme,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.toggle_tool_details(&id, cx);
+                })),
             )
             .when(open, |card| {
                 card.when_some(rendered, |card, rendered| {
-                    card.child(div().px(px(14.)).py(px(10.)).child(rendered))
+                    card.child(work_log::WorkLogRow::detail(theme).child(rendered))
                 })
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.))
-                        .px(px(10.))
-                        .py(px(6.))
-                        .border_t_1()
-                        .border_color(theme.hairline())
+                        .gap(theme.spacing(DynamicSpacing::Base04))
+                        .ml(work_log::WorkLogRow::label_inset(theme))
+                        .py(theme.spacing(DynamicSpacing::Base06))
                         .child(
                             icon_button(
                                 SharedString::from(format!("copy-plan-{}", call.id)),
@@ -120,6 +108,9 @@ impl ThreadView {
                             )),
                         ),
                 )
+            })
+            .when(open && self.full_transcript(cx), |card| {
+                card.child(self.render_step_details(call, theme, cx))
             })
             .into_any_element()
     }

@@ -369,10 +369,16 @@ mod tests {
                 .thread_search
                 .update(cx, |search, cx| search.set_text("", cx));
         });
-        assert!(cx.debug_bounds("subagent-composer").is_some());
-        let open_parent = cx.debug_bounds("open-parent-thread").unwrap().center();
-        cx.simulate_click(open_parent, gpui::Modifiers::default());
         assert!(cx.debug_bounds("subagent-composer").is_none());
+        crate::panel_motion::settle_panels(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.close_surface(SurfaceTab::SideChat(tab_id(&child)), window, cx);
+        });
+        crate::panel_motion::settle_panels(cx);
+        assert!(
+            workspace.read_with(cx, |workspace, _| workspace.active.as_ref()
+                == Some(&source))
+        );
         let open_menu =
             |workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
                 workspace.open_child_session_menu(
@@ -399,10 +405,12 @@ mod tests {
                 workspace.active.as_ref() == Some(&source)
                     && workspace.panel_display == PanelDisplay::Tabs
                     && workspace.surface_tab == SurfaceTab::SideChat(tab_id(&child))
-            }) && cx.debug_bounds("open-parent-thread").is_some()
+            }) && cx.debug_bounds("open-parent-thread").is_none()
         });
-        let open_parent = cx.debug_bounds("open-parent-thread").unwrap().center();
-        cx.simulate_click(open_parent, gpui::Modifiers::default());
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.close_surface(SurfaceTab::SideChat(tab_id(&child)), window, cx);
+        });
+        crate::panel_motion::settle_panels(cx);
         workspace.update_in(cx, open_menu);
         cx.run_until_parked();
         let main = cx.debug_bounds("open-child-in-main").unwrap().center();

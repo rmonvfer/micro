@@ -964,12 +964,12 @@ mod tests {
             .iter()
             .map(|item| item.label.clone())
             .collect();
-        assert_eq!(listed, ["off", "minimal", "low", "medium", "high", "max"]);
+        assert_eq!(listed, ["off", "low", "medium", "high", "max"]);
 
         let refused = thinking(Some("xhigh"), Some(sonnet));
         assert_eq!(
             text(&refused),
-            "unknown thinking level `xhigh`: available levels are off, minimal, low, medium, high, max"
+            "unknown thinking level `xhigh`: available levels are off, low, medium, high, max"
         );
 
         let opus = catalog.get("anthropic", "claude-opus-4-7").unwrap();

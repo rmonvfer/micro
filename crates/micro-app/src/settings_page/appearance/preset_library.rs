@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::TruncateText;
 
 /// A preview of the theme's canvas, accent surface, and action color.
 pub(super) fn preset_card(candidate: Arc<Theme>, selected: bool, chrome: &Theme) -> Stateful<Div> {
@@ -48,7 +49,7 @@ pub(super) fn preset_card(candidate: Arc<Theme>, selected: bool, chrome: &Theme)
         .flex()
         .flex_col()
         .min_w_0()
-        .rounded(theme::RADIUS_LG)
+        .rounded(RADIUS_LG)
         .border_1()
         .border_color(if selected {
             chrome.text_accent
@@ -70,7 +71,7 @@ pub(super) fn preset_card(candidate: Arc<Theme>, selected: bool, chrome: &Theme)
                 .flex()
                 .justify_center()
                 .items_center()
-                .pt(px(12.))
+                .pt(chrome.spacing(DynamicSpacing::Base12))
                 .child(
                     div()
                         .relative()
@@ -110,11 +111,11 @@ pub(super) fn preset_card(candidate: Arc<Theme>, selected: bool, chrome: &Theme)
                                     .items_center()
                                     .justify_center()
                                     .size(px(18.))
-                                    .rounded(theme::RADIUS_SM)
+                                    .rounded(RADIUS_SM)
                                     .bg(chrome.surface)
                                     .border_1()
                                     .border_color(chrome.hairline())
-                                    .child(icon("check", px(12.), chrome.text)),
+                                    .child(icon("check", IconSize::XSmall.rems(), chrome.text)),
                             )
                         }),
                 ),
@@ -123,28 +124,27 @@ pub(super) fn preset_card(candidate: Arc<Theme>, selected: bool, chrome: &Theme)
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .px(px(12.))
-                .pt(px(8.))
-                .pb(px(12.))
+                .gap(chrome.spacing(DynamicSpacing::Base08))
+                .px(chrome.spacing(DynamicSpacing::Base12))
+                .pt(chrome.spacing(DynamicSpacing::Base08))
+                .pb(chrome.spacing(DynamicSpacing::Base12))
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(14.))
+                        .truncate_text()
+                        .text_size(LabelSize::Default.rems())
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(candidate.name.clone()),
                 )
                 .children(source.map(|source| {
                     div()
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(theme::RADIUS_SM)
+                        .px(chrome.spacing(DynamicSpacing::Base06))
+                        .py(chrome.spacing(DynamicSpacing::Base02))
+                        .rounded(RADIUS_SM)
                         .border_1()
                         .border_color(chrome.hairline())
                         .bg(chrome.badge_fill())
-                        .text_size(px(11.))
+                        .text_size(LabelSize::Small.rems())
                         .text_color(chrome.text_muted)
                         .child(source)
                 })),

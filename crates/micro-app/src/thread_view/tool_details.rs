@@ -1,5 +1,6 @@
 use super::*;
 use crate::highlight;
+use crate::theme::{DynamicSpacing, LabelSize};
 use gpui::{Div, StyledText};
 use std::borrow::Cow;
 
@@ -75,7 +76,7 @@ fn mono(theme: &Theme, font: &SharedString) -> Div {
     div()
         .min_w_0()
         .font_family(font.clone())
-        .text_size(px(11.))
+        .text_size(LabelSize::Small.rems())
         .line_height(relative(1.625))
         .text_color(theme.text_muted)
 }
@@ -93,17 +94,19 @@ fn shell_body(
     let mut body = mono(theme, font)
         .flex()
         .flex_col()
-        .rounded(theme::RADIUS_LG)
-        .border_1()
-        .border_color(theme.hairline())
         .bg(theme.code_background())
         .overflow_hidden()
         .child(
-            div().w_full().min_w_0().px(px(10.)).py(px(6.)).child(
-                labeled_block(format!("tool-command-{}", call.id))
-                    .text_color(theme.code_foreground())
-                    .child(StyledText::new(command.into_owned()).with_highlights(highlighted)),
-            ),
+            div()
+                .w_full()
+                .min_w_0()
+                .pr(theme.spacing(DynamicSpacing::Base08))
+                .py(theme.spacing(DynamicSpacing::Base06))
+                .child(
+                    labeled_block(format!("tool-command-{}", call.id))
+                        .text_color(theme.code_foreground())
+                        .child(StyledText::new(command.into_owned()).with_highlights(highlighted)),
+                ),
         );
     if !output.output.is_empty() || call.status != ToolStatus::Running {
         let id = format!("tool-output-{}", call.id);
@@ -124,8 +127,8 @@ fn shell_body(
             div()
                 .w_full()
                 .min_w_0()
-                .px(px(10.))
-                .py(px(6.))
+                .pr(theme.spacing(DynamicSpacing::Base08))
+                .py(theme.spacing(DynamicSpacing::Base06))
                 .border_t_1()
                 .border_color(theme.hairline())
                 .child(area),
@@ -136,8 +139,8 @@ fn shell_body(
             div()
                 .w_full()
                 .min_w_0()
-                .px(px(10.))
-                .py(px(4.))
+                .pr(theme.spacing(DynamicSpacing::Base08))
+                .py(theme.spacing(DynamicSpacing::Base04))
                 .border_t_1()
                 .border_color(theme.hairline())
                 .child(
@@ -152,53 +155,63 @@ fn shell_body(
 
 fn argument_rows(call: &ToolCall, theme: &Theme, font: &SharedString) -> Option<Div> {
     let arguments = call.arguments.as_object()?;
-    if arguments.is_empty() {
+    let show = |key: &str| key != "command" || command(call).is_none();
+    if !arguments.keys().any(|key| show(key)) {
         return None;
     }
     Some(
         mono(theme, font)
             .w_full()
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(theme::RADIUS_LG)
-            .border_1()
-            .border_color(theme.hairline())
+            .pr(theme.spacing(DynamicSpacing::Base08))
+            .py(theme.spacing(DynamicSpacing::Base06))
             .bg(theme.code_background())
             .text_color(theme.code_foreground())
-            .children(arguments.iter().map(|(key, value)| {
-                let value_text = value
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| value.to_string());
-                let prefix = format!("{key} ");
-                let mut spans = vec![(
-                    0..prefix.len(),
-                    gpui::HighlightStyle {
-                        color: Some(theme.text_muted),
-                        ..Default::default()
-                    },
-                )];
-                if !value.is_string() {
-                    spans.extend(
-                        highlight::highlight(&value_text, Some("json"), theme)
-                            .into_iter()
-                            .map(|(range, style)| {
-                                (range.start + prefix.len()..range.end + prefix.len(), style)
-                            }),
-                    );
-                }
-                let text = format!("{prefix}{value_text}");
-                div()
-                    .min_w_0()
-                    .w_full()
-                    .child(StyledText::new(text).with_highlights(spans))
-            })),
+            .children(
+                arguments
+                    .iter()
+                    .filter(|(key, _)| show(key))
+                    .map(|(key, value)| {
+                        let value_text = value
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("{value:#}"));
+                        let prefix = if value_text.contains('\n') {
+                            format!("{key}\n")
+                        } else {
+                            format!("{key} ")
+                        };
+                        let mut spans = vec![(
+                            0..prefix.len(),
+                            gpui::HighlightStyle {
+                                color: Some(theme.text_muted),
+                                ..Default::default()
+                            },
+                        )];
+                        if !value.is_string() {
+                            spans.extend(
+                                highlight::highlight(&value_text, Some("json"), theme)
+                                    .into_iter()
+                                    .map(|(range, style)| {
+                                        (
+                                            range.start + prefix.len()..range.end + prefix.len(),
+                                            style,
+                                        )
+                                    }),
+                            );
+                        }
+                        let text = format!("{prefix}{value_text}");
+                        div()
+                            .min_w_0()
+                            .w_full()
+                            .child(StyledText::new(text).with_highlights(spans))
+                    }),
+            ),
     )
 }
 
 fn raw_body(
     call: &ToolCall,
-    text: String,
+    text: impl IntoElement,
     handle: &ScrollHandle,
     theme: &Theme,
     font: &SharedString,
@@ -207,11 +220,8 @@ fn raw_body(
     div()
         .w_full()
         .min_w_0()
-        .px(px(10.))
-        .py(px(6.))
-        .rounded(theme::RADIUS_LG)
-        .border_1()
-        .border_color(theme.hairline())
+        .pr(theme.spacing(DynamicSpacing::Base08))
+        .py(theme.spacing(DynamicSpacing::Base06))
         .bg(theme.code_background())
         .overflow_hidden()
         .child(
@@ -245,55 +255,44 @@ impl ThreadView {
             .or_default()
             .clone();
         let id = format!("tool-details-{}", call.id);
-        let mut column = div()
+        let mut column = work_log::WorkLogRow::detail(theme)
             .debug_selector(move || id.clone())
-            .min_w_0()
             .flex()
             .flex_col()
-            .ml(px(4.))
-            .mt(px(2.))
-            .gap(px(6.));
-        let compact = matches!(call.name.as_str(), "edit" | "multi_edit" | "write");
-        column = if compact {
-            column.mb(px(2.))
-        } else {
-            column.mb(px(6.)).pb(px(8.))
-        };
+            .gap(theme.spacing(DynamicSpacing::Base04));
+        let full = self.full_transcript(cx);
+        let edits = edit_lines(call);
+        let show_arguments = full
+            || tool_label::is_dynamic(&call.name)
+            || (call.output.is_empty() && edits.is_empty() && call.nested.is_empty());
+        if show_arguments {
+            if let Some(arguments) = argument_rows(call, theme, &font) {
+                column = column.child(arguments);
+            } else if !call.arguments.is_object() && !call.arguments.is_null() {
+                column = column.child(mono(theme, &font).child(call.arguments.to_string()));
+            }
+        }
+        let visibility = self.thread.read(cx).transcript_visibility(cx);
+        for nested in &call.nested {
+            if tool_visible(nested, visibility) {
+                column = column.child(self.render_step(nested, theme, cx));
+            }
+        }
         if let Some(command) = command(call) {
             if handle.max_offset().y + handle.offset().y <= px(8.) {
                 handle.scroll_to_bottom();
             }
-            return column
-                .child(shell_body(call, command, theme, &handle, &font))
-                .into_any_element();
-        }
-        if let Some(excerpt) = file_read_result::FileReadResult::from_call(call) {
+            column = column.child(shell_body(call, command, theme, &handle, &font));
+        } else if let Some(excerpt) = file_read_result::FileReadResult::from_call(call) {
             let cwd = self.thread.read(cx).cwd();
-            return column
-                .child(excerpt.render(&call.id, &cwd, &handle, theme, &font))
-                .into_any_element();
-        }
-        let edits = edit_lines(call);
-        let show_arguments = tool_label::is_dynamic(&call.name);
-        if !edits.is_empty() {
-            column = column.child(diff_box(call, &edits, theme, &font));
-        }
-        if show_arguments && let Some(arguments) = argument_rows(call, theme, &font) {
-            column = column.child(arguments);
-        }
-        for nested in &call.nested {
-            if tool_visible(nested, SettingsStore::get(cx).tool_call_visibility) {
-                column = column.child(self.render_step(nested, theme, cx));
+            column = column.child(excerpt.render(&call.id, &cwd, &handle, theme, &font));
+        } else {
+            if !edits.is_empty() {
+                column = column.child(diff_box(call, &edits, theme, &font));
             }
-        }
-        if !call.output.is_empty() {
-            column = column.child(raw_body(call, call.output.clone(), &handle, theme, &font));
-        } else if !show_arguments
-            && edits.is_empty()
-            && call.nested.is_empty()
-            && let Some(arguments) = argument_rows(call, theme, &font)
-        {
-            column = column.child(arguments);
+            if !call.output.is_empty() {
+                column = column.child(raw_body(call, call.output.clone(), &handle, theme, &font));
+            }
         }
         column.into_any_element()
     }
@@ -311,9 +310,15 @@ fn diff_box(
             .flex_none()
             .flex()
             .items_start()
-            .px(px(8.))
+            .px(theme.spacing(DynamicSpacing::Base08))
             .bg(color.opacity(0.1))
-            .child(div().w(px(14.)).flex_none().text_color(color).child(marker))
+            .child(
+                div()
+                    .w(LabelSize::Default.rems())
+                    .flex_none()
+                    .text_color(color)
+                    .child(marker),
+            )
             .child(
                 div()
                     .min_w_0()
@@ -326,11 +331,8 @@ fn diff_box(
         .id(SharedString::from(format!("tool-diff-{}", call.id)))
         .max_h(px(320.))
         .overflow_y_scroll()
-        .rounded(theme::RADIUS_LG)
-        .border_1()
-        .border_color(theme.hairline())
         .bg(theme.code_background())
-        .py(px(4.))
+        .py(theme.spacing(DynamicSpacing::Base04))
         .children(lines.iter().map(|line| match line {
             EditLine::Context(text) => row(" ", text, theme.text_muted),
             EditLine::Removed(text) => row("−", text, theme.error()),
@@ -449,6 +451,9 @@ mod tests {
         let mut app = gpui::TestAppContext::single();
         app.update(|cx| {
             SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            SettingsStore::update(cx, |settings| {
+                settings.tool_call_visibility = ToolCallVisibility::ShowAll;
+            });
             theme::install_test_theme(cx);
             crate::engine::init(micro_session::SessionStore::in_memory(), cx);
             crate::bind_keys(cx);
@@ -489,6 +494,9 @@ mod tests {
             view
         });
         cx.run_until_parked();
+        let group = cx.debug_bounds("tool-group-0").expect("grouped tool calls");
+        cx.simulate_click(group.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
         let header = cx.debug_bounds("step-shell").expect("collapsed command");
         assert!(cx.debug_bounds("tool-details-shell").is_none());
         cx.simulate_click(header.center(), gpui::Modifiers::default());
@@ -504,7 +512,10 @@ mod tests {
             let command = cx.debug_bounds("tool-command-shell").unwrap();
             let output = cx.debug_bounds("tool-output-shell").unwrap();
             let exit = cx.debug_bounds("tool-exit-shell").unwrap();
-            assert_eq!(details.left() - header.left(), px(4.));
+            assert_eq!(
+                details.left(),
+                cx.debug_bounds("step-shell-marker").unwrap().center().x
+            );
             assert!(header.bottom() <= command.top());
             assert!(command.bottom() <= output.top() && output.bottom() <= exit.top());
             assert_eq!(command.left(), output.left());
@@ -532,7 +543,10 @@ mod tests {
         cx.simulate_click(header.center(), gpui::Modifiers::default());
         let details = cx.debug_bounds("tool-details-excerpt").unwrap();
         let viewport = cx.debug_bounds("tool-output-excerpt").unwrap();
-        assert_eq!(details.left() - header.left(), px(4.));
+        assert_eq!(
+            details.left(),
+            cx.debug_bounds("step-shell-marker").unwrap().center().x
+        );
         assert_eq!(viewport.size.height, px(256.));
         assert!(viewport.top() > details.top());
         let scroll = view.read_with(cx, |view, _| view.detail_scrolls["excerpt"].clone());

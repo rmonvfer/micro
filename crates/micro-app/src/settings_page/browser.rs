@@ -50,7 +50,7 @@ pub(super) fn render(
                 store::project_name(&project),
                 theme,
             )
-            .child(page.dropdown(
+            .child(page.preference_dropdown(
                 "browser-agent-project-access",
                 selection.into(),
                 options,
@@ -221,7 +221,7 @@ fn choices<T: Copy + PartialEq + 'static, const COUNT: usize>(
             selected: *value == selection,
         })
         .collect();
-    page.dropdown(id, chosen.into(), menu, theme, cx, move |index, _, cx| {
+    page.preference_dropdown(id, chosen.into(), menu, theme, cx, move |index, _, cx| {
         if let Some((value, _)) = options.get(index) {
             SettingsStore::update(cx, |settings| change(settings, *value));
         }

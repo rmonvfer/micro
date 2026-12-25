@@ -1,6 +1,6 @@
 //! The review pane: every change in a thread's checkout as a syntax
 //! highlighted unified diff, with per-file collapse, revert and staging,
-//! line comments that go to the agent as one prompt, and committing.
+//! review progress, inline comments for the agent, and committing.
 //!
 //! Loading and syntax highlighting run on the background executor. The pane
 //! flattens the diff into rows and hands them to a virtualized list, so each
@@ -24,7 +24,7 @@ use gpui::{
 };
 
 use crate::{
-    components::{button, icon, icon_button, toolbar_button, tooltip, tree_row_icon},
+    components::{button, icon, icon_button, tooltip, tree_row_icon, ContextMenu},
     composer::{Composer, ComposerEvent},
     diff::{self, DiffLine, FileDiff, FileStatus, LineKind, StageState},
     highlight,
@@ -32,6 +32,7 @@ use crate::{
     settings::SettingsStore,
     text_input::{TextInput, TextInputEvent},
     theme::{self, ActiveThemeExt, Appearance, Theme},
+    thread::Thread,
 };
 
 mod comparison;
@@ -48,7 +49,7 @@ const MORE_LINES_STEP: usize = 2000;
 /// the scroll position, so the code on screen is colored first.
 const HIGHLIGHT_BATCH_LINES: usize = 1500;
 const LIST_OVERDRAW: Pixels = px(600.);
-const LINE_HEIGHT: Pixels = px(17.);
+const LINE_HEIGHT: gpui::Rems = gpui::rems(17. / 16.);
 const GUTTER_WIDTH: Pixels = px(44.);
 const MARKER_WIDTH: Pixels = px(16.);
 const TAB_WIDTH: usize = 4;
@@ -65,7 +66,10 @@ pub enum DiffViewEvent {
     /// The file list or its line counts changed.
     Changed,
     /// The user asked the agent working in this checkout to act on a prompt.
-    SendPrompt(String),
+    SendPrompt {
+        recipient: WeakEntity<Thread>,
+        prompt: String,
+    },
 }
 
 /// A diff line ready to draw: tabs expanded, with its syntax highlights.
@@ -159,6 +163,12 @@ struct HighlightJob {
     lines: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReviewPosition {
+    file: usize,
+    hunk: Option<usize>,
+}
+
 enum LoadState {
     Loading,
     Loaded,
@@ -185,18 +195,24 @@ impl DiffColors {
 
 pub struct DiffView {
     dir: PathBuf,
+    agent_thread: Option<WeakEntity<Thread>>,
+    _agent_subscription: Option<Subscription>,
     checkpoint: Option<crate::engine::TurnCheckpoint>,
     latest_checkpoint: Option<crate::engine::TurnCheckpoint>,
     comparison: Option<diff::Comparison>,
     comparison_picker: Option<ComparisonPicker>,
+    toolbar_menu: Option<Entity<ContextMenu>>,
     files: Vec<Arc<FileDiff>>,
     /// Added and removed lines per file, parallel to `files`.
     line_counts: Vec<(usize, usize)>,
     rows: Vec<Row>,
     file_tree_open: bool,
+    compact_toolbar: bool,
     collapsed_folders: HashSet<PathBuf>,
     tree_rows: Vec<(PathBuf, Option<usize>)>,
     list_state: ListState,
+    review_position: Option<ReviewPosition>,
+    viewed_files: HashSet<String>,
     word_wrap: bool,
     scroll_left: Pixels,
     widest_line: Rc<Cell<Pixels>>,
@@ -246,19 +262,33 @@ impl Focusable for DiffView {
 
 impl DiffView {
     pub fn new(dir: PathBuf, cx: &mut Context<Self>) -> Self {
+        let list_state = ListState::new(0, ListAlignment::Top, LIST_OVERDRAW);
+        let entity = cx.weak_entity();
+        list_state.set_scroll_handler(move |_, _, cx| {
+            let _ = entity.update(cx, |view, cx| {
+                view.review_position = None;
+                cx.notify();
+            });
+        });
         let mut view = Self {
             dir,
+            agent_thread: None,
+            _agent_subscription: None,
             checkpoint: None,
             latest_checkpoint: None,
             comparison: None,
             comparison_picker: None,
+            toolbar_menu: None,
             files: Vec::new(),
             line_counts: Vec::new(),
             rows: Vec::new(),
             file_tree_open: false,
+            compact_toolbar: false,
             collapsed_folders: HashSet::new(),
             tree_rows: Vec::new(),
-            list_state: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW),
+            list_state,
+            review_position: None,
+            viewed_files: HashSet::new(),
             word_wrap: SettingsStore::get(cx).diff_word_wrap,
             scroll_left: Pixels::ZERO,
             widest_line: Rc::default(),
@@ -298,6 +328,48 @@ impl DiffView {
         };
         view.refresh(cx);
         view
+    }
+
+    pub(crate) fn set_agent_thread(&mut self, thread: &Entity<Thread>, cx: &mut Context<Self>) {
+        if self
+            .agent_thread
+            .as_ref()
+            .is_some_and(|owner| owner == thread)
+        {
+            return;
+        }
+        let mut can_send = thread.read(cx).child_accepts_input();
+        self.agent_thread = Some(thread.downgrade());
+        self._agent_subscription = Some(cx.observe(thread, move |_, thread, cx| {
+            let accepts_input = thread.read(cx).child_accepts_input();
+            if accepts_input != can_send {
+                can_send = accepts_input;
+                cx.notify();
+            }
+        }));
+        cx.notify();
+    }
+
+    fn can_send_to_agent(&self, cx: &App) -> bool {
+        self.agent_thread
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|thread| thread.read(cx).child_accepts_input())
+    }
+
+    fn emit_agent_prompt(&self, prompt: String, cx: &mut Context<Self>) -> bool {
+        let Some(recipient) = self
+            .agent_thread
+            .as_ref()
+            .filter(|_| self.can_send_to_agent(cx))
+        else {
+            return false;
+        };
+        cx.emit(DiffViewEvent::SendPrompt {
+            recipient: recipient.clone(),
+            prompt,
+        });
+        true
     }
 
     /// Show the changes of another checkout.
@@ -342,9 +414,11 @@ impl DiffView {
     fn reset_target(&mut self, cx: &mut Context<Self>) {
         self.state = LoadState::Loading;
         self.comparison_picker = None;
+        self.toolbar_menu = None;
         self.git_error = None;
         self.incomplete_preview = false;
         self.collapsed.clear();
+        self.viewed_files.clear();
         self.collapsed_folders.clear();
         self.scroll_left = Pixels::ZERO;
         self.line_limits.clear();
@@ -515,6 +589,8 @@ impl DiffView {
             .map(|file| file.path.clone())
             .collect();
         self.highlights.retain(|path, _| unchanged.contains(path));
+        self.viewed_files.retain(|path| unchanged.contains(path));
+        self.review_position = None;
         self.highlight_generation += 1;
         self.line_counts = files
             .iter()
@@ -704,6 +780,127 @@ impl DiffView {
         cx.notify();
     }
 
+    fn current_review_position(&self) -> ReviewPosition {
+        self.review_position.unwrap_or_else(|| {
+            let top = self
+                .list_state
+                .logical_scroll_top()
+                .item_ix
+                .min(self.rows.len().saturating_sub(1));
+            let Some(row) = self.rows.get(top) else {
+                return ReviewPosition {
+                    file: 0,
+                    hunk: None,
+                };
+            };
+            let file = row.file();
+            let hunk = self.rows[..=top]
+                .iter()
+                .rev()
+                .take_while(|row| row.file() == file)
+                .find_map(|row| match row {
+                    Row::Hunk { hunk, .. } | Row::Line { hunk, .. } => Some(*hunk),
+                    _ => None,
+                });
+            ReviewPosition { file, hunk }
+        })
+    }
+
+    fn adjacent_review_position(&self, hunks: bool, forward: bool) -> Option<ReviewPosition> {
+        let current = self.current_review_position();
+        if !hunks {
+            let file = if forward {
+                current.file.checked_add(1)?
+            } else {
+                current.file.checked_sub(1)?
+            };
+            return self
+                .files
+                .get(file)
+                .map(|_| ReviewPosition { file, hunk: None });
+        }
+        let (files, start) = if forward {
+            (self.files.get(current.file..)?, current.file)
+        } else {
+            (self.files.get(..=current.file)?, 0)
+        };
+        let targets = files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| !file.binary)
+            .flat_map(|(file, diff)| {
+                (0..diff.hunks.len()).map(move |hunk| (start + file, Some(hunk)))
+            });
+        let current = (current.file, current.hunk);
+        let (file, hunk) = if forward {
+            targets.into_iter().find(|&target| target > current)
+        } else {
+            targets.rev().find(|&target| target < current)
+        }?;
+        Some(ReviewPosition { file, hunk })
+    }
+
+    fn navigate_review(&mut self, target: ReviewPosition, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get(target.file) else {
+            return;
+        };
+        let changed = self.collapsed.remove(&file.path);
+        let mut reveal_more = false;
+        if let Some(hunk) = target.hunk {
+            let lines_before: usize = file
+                .hunks
+                .iter()
+                .take(hunk)
+                .map(|hunk| hunk.lines.len())
+                .sum();
+            if line_limit(&self.line_limits, &file.path) <= lines_before {
+                self.line_limits.insert(
+                    file.path.clone(),
+                    lines_before.saturating_add(MORE_LINES_STEP),
+                );
+                reveal_more = true;
+            }
+        }
+        if changed || reveal_more {
+            self.sync_rows();
+            self.schedule_highlights(cx);
+        }
+        let row = self.rows.iter().position(|row| match (row, target.hunk) {
+            (Row::File { file }, None) => *file == target.file,
+            (Row::Hunk { file, hunk }, Some(target_hunk)) => {
+                *file == target.file && *hunk == target_hunk
+            }
+            _ => false,
+        });
+        if let Some(item_ix) = row {
+            self.review_position = Some(target);
+            self.list_state.scroll_to(gpui::ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        }
+    }
+
+    fn toggle_viewed(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.viewed_files.remove(path) {
+            self.viewed_files.insert(path.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn next_unviewed_file(&self) -> Option<ReviewPosition> {
+        let current = self.current_review_position().file;
+        (current.saturating_add(1)..self.files.len())
+            .chain(0..=current)
+            .find(|&index| {
+                self.files
+                    .get(index)
+                    .is_some_and(|file| !self.viewed_files.contains(&file.path))
+            })
+            .map(|file| ReviewPosition { file, hunk: None })
+    }
+
     /// Recompute the file line indices covered by comments and the draft.
     fn sync_spans(&mut self) {
         let files: HashMap<&str, &FileDiff> = self
@@ -843,6 +1040,14 @@ impl DiffView {
             &composer,
             window,
             |view, _, event: &ComposerEvent, window, cx| match event {
+                ComposerEvent::Submit
+                    if view
+                        .draft
+                        .as_ref()
+                        .is_some_and(|draft| draft.editing.is_none()) =>
+                {
+                    view.send_draft(window, cx);
+                }
                 ComposerEvent::Submit => view.save_draft(window, cx),
                 ComposerEvent::Cancel => view.close_draft(window, cx),
                 ComposerEvent::Changed => cx.notify(),
@@ -863,32 +1068,67 @@ impl DiffView {
     }
 
     fn save_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = self.draft.as_ref() else {
+        let Some(comment) = self.draft_comment(cx) else {
             return;
         };
-        let text = draft.composer.read(cx).text().trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        match draft.editing {
-            Some(id) => {
-                if let Some(comment) = self.comments.iter_mut().find(|comment| comment.id == id) {
-                    comment.text = text;
-                }
-            }
-            None => {
-                let id = self.next_comment_id;
-                self.next_comment_id += 1;
-                self.comments.push(Comment {
-                    id,
-                    path: draft.path.clone(),
-                    start: draft.start,
-                    end: draft.end,
-                    text,
-                });
-            }
+        if let Some(saved) = self
+            .comments
+            .iter_mut()
+            .find(|saved| saved.id == comment.id)
+        {
+            *saved = comment;
+        } else {
+            self.next_comment_id += 1;
+            self.comments.push(comment);
         }
         self.close_draft(window, cx);
+    }
+
+    fn draft_comment(&self, cx: &App) -> Option<Comment> {
+        let draft = self.draft.as_ref()?;
+        let text = draft.composer.read(cx).text().trim();
+        if text.is_empty() {
+            return None;
+        }
+        Some(Comment {
+            id: draft.editing.unwrap_or(self.next_comment_id),
+            path: draft.path.clone(),
+            start: draft.start,
+            end: draft.end,
+            text: text.to_owned(),
+        })
+    }
+
+    fn send_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(comment) = self.draft_comment(cx) else {
+            return;
+        };
+        if self.emit_comment(&comment, cx) {
+            self.comments.retain(|saved| saved.id != comment.id);
+            self.close_draft(window, cx);
+        }
+    }
+
+    fn send_comment(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(comment) = self.comments.iter().find(|comment| comment.id == id) else {
+            return;
+        };
+        if self.emit_comment(comment, cx) {
+            self.delete_comment(id, cx);
+        }
+    }
+
+    fn emit_comment(&self, comment: &Comment, cx: &mut Context<Self>) -> bool {
+        let Some(file) = self.files.iter().find(|file| file.path == comment.path) else {
+            return false;
+        };
+        if review::span(file, comment.start, comment.end).is_none() {
+            return false;
+        }
+        self.emit_agent_prompt(
+            review::format_prompt(std::slice::from_ref(comment), [file.as_ref()]),
+            cx,
+        )
     }
 
     fn close_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -934,13 +1174,14 @@ impl DiffView {
 
     /// Hand every comment to the agent as one prompt, then clear them.
     fn send_comments(&mut self, cx: &mut Context<Self>) {
-        if self.comments.is_empty() {
+        if self.comments.is_empty() || self.draft.is_some() {
             return;
         }
         let prompt =
             review::format_prompt(&self.comments, self.files.iter().map(|file| file.as_ref()));
-        cx.emit(DiffViewEvent::SendPrompt(prompt));
-        self.clear_comments(cx);
+        if self.emit_agent_prompt(prompt, cx) {
+            self.clear_comments(cx);
+        }
     }
 
     fn stage_state(&self, path: &str) -> StageState {
@@ -1116,8 +1357,9 @@ impl DiffView {
 
     /// Ask the agent to write the message and commit the staged changes.
     fn ask_agent_to_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DiffViewEvent::SendPrompt(COMMIT_PROMPT.to_string()));
-        self.close_commit_box(window, cx);
+        if self.any_staged() && self.emit_agent_prompt(COMMIT_PROMPT.to_string(), cx) {
+            self.close_commit_box(window, cx);
+        }
     }
 
     /// Ask before discarding a file's changes, then revert and reload.
@@ -1216,16 +1458,25 @@ mod tests {
             name: "Test".into(),
             appearance,
             source: ThemeSource::Bundled,
+            ui_density: Default::default(),
+            ui_rem_size: px(16.),
             surface: color,
             elevated_surface: color,
             glass_opacity: 80,
             title_bar: color,
             status_bar: color,
+            panel_background: color,
+            tab_bar_background: color,
+            tab_active_background: color,
+            tab_inactive_background: color,
             border: color,
             border_variant: color,
+            border_focused: color,
             element_background: color,
             ghost_hover: color,
+            ghost_element_active: color,
             ghost_selected: color,
+            scrollbar_thumb: color,
             controls: crate::theme::ControlColors::new(color, color, color, color),
             content: None,
             text: color,
@@ -1295,6 +1546,161 @@ mod tests {
         view.read_with(cx, |diff, _| {
             assert!(matches!(diff.state, LoadState::Loaded));
             assert_eq!(diff.files[0].path, "file");
+        });
+    }
+
+    #[cfg(feature = "dev-control")]
+    #[test]
+    fn review_navigation_reveals_hunks_and_viewed_state_follows_patches() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::install_test_theme(cx);
+        });
+        let (view, cx) = app.add_window_view(|_, cx| DiffView::new(directory.path().into(), cx));
+        cx.simulate_resize(gpui::size(px(280.), px(480.)));
+        cx.run_until_parked();
+        let first = file("first.rs", &[INITIAL_LINES, 12]);
+        let mut binary = file("image.png", &[]).as_ref().clone();
+        binary.binary = true;
+        let last = file("last.rs", &[4]);
+        view.update(cx, |diff, cx| {
+            diff.set_files(vec![
+                first.as_ref().clone(),
+                binary.clone(),
+                last.as_ref().clone(),
+            ]);
+            diff.state = LoadState::Loaded;
+            cx.notify();
+        });
+        let modifiers = gpui::Modifiers::default();
+        let viewed = cx.debug_bounds("diff-file-viewed-0").unwrap();
+        cx.simulate_click(viewed.center(), modifiers);
+        assert!(view.read_with(cx, |diff, _| diff.viewed_files.contains("first.rs")));
+        assert!(cx.debug_bounds("diff-review-progress").is_some());
+
+        let next_hunk = cx.debug_bounds("diff-next-hunk").unwrap();
+        cx.simulate_click(next_hunk.center(), modifiers);
+        view.read_with(cx, |diff, _| {
+            assert_eq!(diff.current_review_position().hunk, Some(0));
+            assert!(!diff.rows.contains(&Row::Hunk { file: 0, hunk: 1 }));
+        });
+        cx.simulate_click(next_hunk.center(), modifiers);
+        view.read_with(cx, |diff, _| {
+            assert_eq!(diff.current_review_position().hunk, Some(1));
+            assert!(diff.rows.contains(&Row::Hunk { file: 0, hunk: 1 }));
+        });
+        cx.simulate_click(next_hunk.center(), modifiers);
+        assert_eq!(
+            view.read_with(cx, |diff, _| diff.current_review_position().file),
+            2
+        );
+
+        let previous_file = cx.debug_bounds("diff-previous-file").unwrap();
+        cx.simulate_click(previous_file.center(), modifiers);
+        assert_eq!(
+            view.read_with(cx, |diff, _| diff.current_review_position().file),
+            1
+        );
+        view.update(cx, |diff, cx| {
+            diff.set_files(vec![
+                first.as_ref().clone(),
+                binary.clone(),
+                last.as_ref().clone(),
+            ]);
+            assert!(diff.viewed_files.contains("first.rs"));
+            let mut changed = first.as_ref().clone();
+            changed.hunks[0].lines[0].text = "Changed after review".into();
+            diff.set_files(vec![changed, binary, last.as_ref().clone()]);
+            assert!(diff.viewed_files.is_empty());
+            cx.notify();
+        });
+    }
+
+    #[cfg(feature = "dev-control")]
+    #[test]
+    fn inline_diff_comment_sends_directly_without_submitting_pending_review() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::install_test_theme(cx);
+        });
+        let (view, cx) = app.add_window_view(|_, cx| DiffView::new(directory.path().into(), cx));
+        cx.simulate_resize(gpui::size(px(280.), px(520.)));
+        cx.run_until_parked();
+        let owner = cx.update(|_, cx| {
+            cx.new(|_| {
+                Thread::new(
+                    directory.path().into(),
+                    crate::store::ThreadState::new("Diff review", None),
+                )
+            })
+        });
+        let prompts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let prompts = prompts.clone();
+            let expected = owner.downgrade();
+            cx.subscribe(&view, move |_, event, _| {
+                if let DiffViewEvent::SendPrompt { recipient, prompt } = event {
+                    assert_eq!(*recipient, expected);
+                    prompts.borrow_mut().push(prompt.clone());
+                }
+            })
+        });
+        view.update_in(cx, |diff, window, cx| {
+            diff.set_agent_thread(&owner, cx);
+            let mut source = file("src/lib.rs", &[2]).as_ref().clone();
+            for (index, line) in source.hunks[0].lines.iter_mut().enumerate() {
+                line.new_line = Some(index as u32 + 1);
+            }
+            let anchor = LineAnchor::of(&source.hunks[0].lines[0]).unwrap();
+            diff.set_files(vec![source]);
+            diff.state = LoadState::Loaded;
+            diff.open_draft(
+                "src/lib.rs".into(),
+                anchor,
+                anchor,
+                None,
+                "Pending review".into(),
+                window,
+                cx,
+            );
+            diff.save_draft(window, cx);
+            cx.notify();
+        });
+        let modifiers = gpui::Modifiers::default();
+        let add_comment = cx.debug_bounds("diff-comment-line-0-1").unwrap();
+        cx.simulate_click(add_comment.center(), modifiers);
+        view.update(cx, |diff, cx| {
+            let draft = diff.draft.as_ref().unwrap();
+            draft.composer.update(cx, |composer, cx| {
+                composer.set_text("Explain this change", cx)
+            });
+            cx.notify();
+        });
+        let send = cx.debug_bounds("diff-draft-send").unwrap();
+        owner.update(cx, |thread, cx| {
+            thread.state.delegated_by = Some("parent-thread".into());
+            cx.notify();
+        });
+        cx.simulate_click(send.center(), modifiers);
+        assert!(prompts.borrow().is_empty());
+        assert!(view.read_with(cx, |diff, _| diff.draft.is_some()));
+        owner.update(cx, |thread, cx| {
+            thread.state.delegated_by = None;
+            cx.notify();
+        });
+        cx.simulate_click(send.center(), modifiers);
+        let prompts = prompts.borrow();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("src/lib.rs:2"));
+        assert!(prompts[0].contains("Explain this change"));
+        assert!(!prompts[0].contains("Pending review"));
+        view.read_with(cx, |diff, _| {
+            assert!(diff.draft.is_none());
+            assert_eq!(diff.comments.len(), 1);
         });
     }
 
@@ -1552,14 +1958,14 @@ mod tests {
             assert_eq!(code.left(), CODE_INDENT);
             for gutter in &children[1..3] {
                 assert_eq!(gutter.top(), code.top());
-                assert_eq!(gutter.size.height, LINE_HEIGHT);
+                assert_eq!(gutter.size.height, px(17.));
             }
             code.size.height
         };
         let narrow = measure(240., true);
         let wide = measure(600., true);
-        assert!(narrow > wide && wide > LINE_HEIGHT);
-        assert_eq!(measure(240., false), LINE_HEIGHT);
+        assert!(narrow > wide && wide > px(17.));
+        assert_eq!(measure(240., false), px(17.));
         assert!(widest.get() > px(1000.));
     }
 

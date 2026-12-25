@@ -13,6 +13,7 @@ use micro_types::Usage;
 use serde_json::json;
 use serde_json::Map;
 use serde_json::Value;
+use std::error::Error;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -219,7 +220,23 @@ async fn run(request: Run<'_>) -> Result<(), String> {
         }
     })
     .await
-    .map_err(|error| format!("gemini stream failed: {error}"))?;
+    .map_err(|error| {
+        let mut cause = error.source();
+        let mut reason = error.is_timeout().then_some(std::io::ErrorKind::TimedOut);
+        while let Some(source) = cause {
+            if let Some(io) = source.downcast_ref::<std::io::Error>() {
+                if io.kind() != std::io::ErrorKind::Other {
+                    reason.get_or_insert(io.kind());
+                }
+            }
+            cause = source.source();
+        }
+        let error = error.without_url();
+        match reason {
+            Some(kind) => format!("gemini stream failed: {error} ({kind})"),
+            None => format!("gemini stream failed: {error}"),
+        }
+    })?;
 
     if !state.finished {
         state.finish(sender);

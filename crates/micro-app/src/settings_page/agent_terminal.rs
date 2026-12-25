@@ -238,7 +238,7 @@ impl SettingsPage {
                         div()
                             .flex()
                             .flex_none()
-                            .gap(px(8.))
+                            .gap(theme.spacing(DynamicSpacing::Base08))
                             .child({
                                 let path = settings_path.clone();
                                 button("reveal-settings", Some("folder"), "Reveal", theme)

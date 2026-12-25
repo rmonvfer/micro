@@ -1,3 +1,4 @@
+use crate::theme::{DynamicSpacing, LabelSize};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -5,7 +6,7 @@ use std::{
 };
 
 use chrono::{DateTime, Local, Utc};
-use gpui::{div, prelude::*, px, AnyElement, App, Entity, FontWeight, Global};
+use gpui::{div, prelude::*, AnyElement, App, Entity, FontWeight, Global};
 use micro_auth::{AuthError, AuthStore, OPENAI_CODEX};
 use serde::Deserialize;
 
@@ -121,8 +122,8 @@ impl QuotaCache {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_x(px(16.))
-                        .gap_y(px(4.))
+                        .gap_x(theme.spacing(DynamicSpacing::Base16))
+                        .gap_y(theme.spacing(DynamicSpacing::Base04))
                         .child(
                             div()
                                 .font_weight(FontWeight::MEDIUM)
@@ -138,12 +139,12 @@ impl QuotaCache {
                 .debug_selector(|| "subscription-limits".into())
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .text_size(px(12.))
+                .gap(theme.spacing(DynamicSpacing::Base08))
+                .text_size(LabelSize::Small.rems())
                 .text_color(theme.text_muted)
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(LabelSize::Default.rems())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
                         .child("Codex subscription limits"),
@@ -576,7 +577,7 @@ mod tests {
         });
         cx.run_until_parked();
         let meter = cx.debug_bounds("thread-meter-Session").unwrap();
-        assert_eq!(meter.size.height, gpui::px(24.));
+        assert_eq!(meter.size.height, gpui::px(22.));
         assert_eq!(
             cx.debug_bounds("thread-meter-track-Session")
                 .unwrap()

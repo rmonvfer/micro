@@ -30,7 +30,7 @@ impl ProviderSettingsPanel {
         };
         let settings = SettingsStore::get(cx);
         let interval = settings.provider_health_interval_secs;
-        let wide = settings_content_width(page.viewport.width) >= px(768.);
+        let wide = page.content_width(theme) >= px(768.);
         let current = statuses
             .iter()
             .find(|status| Some(&status.provider) == page.selected_provider.as_ref());
@@ -53,12 +53,12 @@ impl ProviderSettingsPanel {
         let header = div()
             .flex()
             .items_center()
-            .gap(px(4.))
-            .px(px(16.))
-            .min_h(px(28.))
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .px(theme.spacing(DynamicSpacing::Base16))
+            .min_h(ButtonSize::Medium.rems())
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(LabelSize::Large.rems())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Providers"),
             )
@@ -110,14 +110,14 @@ impl ProviderSettingsPanel {
                         .cursor_pointer()
                         .flex()
                         .items_center()
-                        .gap(px(12.))
-                        .px(px(16.))
-                        .py(px(12.))
-                        .text_size(px(14.))
+                        .gap(theme.spacing(DynamicSpacing::Base12))
+                        .px(theme.spacing(DynamicSpacing::Base16))
+                        .py(theme.spacing(DynamicSpacing::Base12))
+                        .text_size(LabelSize::Default.rems())
                         .text_color(theme.text_muted)
                         .hover(move |row| row.bg(hover).text_color(hover_text))
                         .active(move |row| row.bg(active))
-                        .child(icon("plus", px(16.), theme.text_muted))
+                        .child(icon("plus", IconSize::Medium.rems(), theme.text_muted))
                         .child("Add provider")
                         .on_click(cx.listener(|page, _, _, cx| page.open_add_provider(cx))),
                 )
@@ -133,8 +133,8 @@ impl ProviderSettingsPanel {
                     ProviderInstanceCard::editor(page, status, theme, window, cx).into_any_element()
                 }
                 None => div()
-                    .p(px(24.))
-                    .text_size(px(14.))
+                    .p(theme.spacing(DynamicSpacing::Base24))
+                    .text_size(LabelSize::Default.rems())
                     .text_color(theme.text_muted)
                     .child("No providers configured.")
                     .into_any_element(),
@@ -152,7 +152,7 @@ impl ProviderSettingsPanel {
             .anchor_scroll(page.search_anchor_for("Providers"))
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .child(header)
             .when_some(page.provider_errors.refresh.as_deref(), |panel, error| {
                 panel.child(status_failure(page, error, false, theme, cx))
@@ -182,11 +182,11 @@ impl ProviderSettingsPanel {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .child(interval_input)
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(LabelSize::Small.rems())
                             .text_color(theme.text_muted)
                             .child("seconds"),
                     ),

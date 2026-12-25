@@ -36,7 +36,7 @@ actions!(
 pub const KEY_CONTEXT: &str = "Panes";
 
 /// Width of the grabbable strip between panes.
-const DIVIDER_HIT_SIZE: f32 = 5.;
+const DIVIDER_HIT_SIZE: f32 = 4.;
 
 pub enum PaneGroupEvent {
     /// The focused pane changed, or its title, directory, or branch did.
@@ -525,7 +525,7 @@ impl PaneGroup {
                         Edge::Bottom => zone.bottom_0().left_0().right_0().h(relative(0.5)),
                     })
                     .bg(accent.opacity(0.14))
-                    .rounded(theme::RADIUS_MD)
+                    .rounded(theme::sizes::RADIUS_MD)
                     .border_1()
                     .border_color(accent.opacity(0.6))
             }))
@@ -566,13 +566,13 @@ impl PaneGroup {
             .child(
                 div()
                     .id(("pane-handle", id))
-                    .mt(px(3.))
+                    .mt(theme.spacing(crate::theme::DynamicSpacing::Base03))
                     .w(px(44.))
                     .h(px(12.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(theme::RADIUS_MD)
+                    .rounded(theme::sizes::RADIUS_MD)
                     .cursor(CursorStyle::OpenHand)
                     .opacity(0.35)
                     .group_hover(hover_group.clone(), |style| style.opacity(1.))
@@ -588,7 +588,7 @@ impl PaneGroup {
                         div()
                             .w(px(28.))
                             .h(px(3.))
-                            .rounded(theme::RADIUS_SM)
+                            .rounded(theme::sizes::RADIUS_SM)
                             .bg(handle_color),
                     ),
             )
@@ -598,7 +598,7 @@ impl PaneGroup {
                     .top(px(4.))
                     .right(px(6.))
                     .size(px(18.))
-                    .rounded(theme::RADIUS_SM)
+                    .rounded(theme::sizes::RADIUS_SM)
                     .invisible()
                     .group_hover(hover_group.clone(), |style| style.visible())
                     .on_click(cx.listener(move |group, _: &ClickEvent, window, cx| {
@@ -661,7 +661,7 @@ impl PaneGroup {
                                 cx.notify();
                             }
                         }))
-                        .child(div().bg(theme.hairline()).map(|line| {
+                        .child(div().bg(theme.border).map(|line| {
                             if horizontal {
                                 line.w(px(1.)).h_full()
                             } else {

@@ -2,7 +2,7 @@ use super::*;
 use crate::draft::DraftImage;
 
 impl ThreadView {
-    pub(super) fn load_edit_draft(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
+    pub(crate) fn load_edit_draft(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
         self.thread.update(cx, |thread, cx| {
             thread.state.draft.files = prompt.files;
             thread.state.draft.text = prompt.text.clone();

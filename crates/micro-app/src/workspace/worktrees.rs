@@ -1,4 +1,5 @@
 use super::*;
+use crate::toast;
 
 impl Workspace {
     pub(super) fn active_worktree(&self, cx: &App) -> Option<(Entity<Thread>, Worktree)> {
@@ -25,11 +26,15 @@ impl Workspace {
             if answer.await != Ok(0) {
                 return;
             }
+            let Ok(progress) = cx.update(|_, cx| toast::pending("Merging worktree…", cx)) else {
+                return;
+            };
             let merging = worktree.clone();
             let merged = cx
                 .background_executor()
                 .spawn(async move { git::merge_worktree(&merging, &title) })
                 .await;
+            let _ = cx.update(|_, cx| toast::finish(progress, None, cx));
             let _ = this.update_in(cx, |this, window, cx| match merged {
                 Ok(()) => {
                     if let Some(diff) = &this.diff {
@@ -66,10 +71,16 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.leave_worktree(&thread, window, cx);
             });
+            let Ok(progress) = cx.update(|_, cx| toast::pending("Removing worktree…", cx)) else {
+                return;
+            };
             let removed = cx
                 .background_executor()
                 .spawn(async move { git::discard_worktree(&worktree) })
                 .await;
+            let _ = cx.update(|_, cx| {
+                toast::finish(progress, removed.is_ok().then_some("Worktree removed"), cx)
+            });
             if let Err(error) = removed {
                 let _ = this.update_in(cx, |_, window, cx| {
                     inform(window, cx, "Couldn't remove the worktree", &error)
@@ -106,10 +117,15 @@ impl Workspace {
         };
         let title = self.thread_title(&thread, cx);
         cx.spawn_in(window, async move |_, cx| {
+            let Ok(progress) = cx.update(|_, cx| toast::pending("Opening pull request…", cx))
+            else {
+                return;
+            };
             let opened = cx
                 .background_executor()
                 .spawn(async move { git::open_pull_request(&worktree, &title) })
                 .await;
+            let _ = cx.update(|_, cx| toast::finish(progress, None, cx));
             let _ = cx.update(|window, cx| match opened {
                 Ok(url) => cx.open_url(&url),
                 Err(error) => inform(window, cx, "Couldn't open a pull request", &error),
@@ -142,10 +158,16 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.forget_thread(&thread, window, cx);
             });
+            let Ok(progress) = cx.update(|_, cx| toast::pending("Removing worktree…", cx)) else {
+                return;
+            };
             let removed = cx
                 .background_executor()
                 .spawn(async move { git::discard_worktree(&worktree) })
                 .await;
+            let _ = cx.update(|_, cx| {
+                toast::finish(progress, removed.is_ok().then_some("Worktree removed"), cx)
+            });
             if let Err(error) = removed {
                 let _ = this.update_in(cx, |_, window, cx| {
                     inform(window, cx, "Couldn't discard the worktree", &error)
@@ -157,7 +179,6 @@ impl Workspace {
 }
 
 /// Tell the user an operation failed; no answer is needed.
-pub(super) fn inform(window: &mut Window, cx: &mut App, title: &str, error: &anyhow::Error) {
-    let detail = format!("{error:#}");
-    let _acknowledged = window.prompt(PromptLevel::Warning, title, Some(&detail), &["OK"], cx);
+pub(super) fn inform(_window: &mut Window, cx: &mut App, title: &str, error: &anyhow::Error) {
+    toast::error(title.to_owned(), format!("{error:#}"), cx);
 }

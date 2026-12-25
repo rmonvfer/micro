@@ -1,4 +1,6 @@
 use super::*;
+use crate::components::{file_icon, TruncateText, UI_LABEL_LINE_HEIGHT};
+use crate::theme::{DynamicSpacing, IconSize, LabelSize};
 use gpui::Div;
 use micro_runtime::runtime::attachment_read::{FOLDER, PREFIX};
 use micro_types::FileAttachment;
@@ -354,49 +356,94 @@ impl ThreadView {
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let files = self.thread.read(cx).state.draft.files.clone();
+    ) -> Vec<AnyElement> {
+        let files = &self.thread.read(cx).state.draft.files;
         let hover = theme.control_hover();
         let active = theme.control_active();
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(8.))
-            .children(files.iter().enumerate().map(|(index, file)| {
-                file_chip(file, theme).child(
-                    div()
-                        .id(("composer-file-remove", index))
-                        .cursor_pointer()
-                        .rounded(theme::RADIUS_SM)
-                        .p(px(2.))
-                        .hover(move |style| style.bg(hover))
-                        .active(move |style| style.bg(active))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.remove_file(index, cx);
-                        }))
-                        .child(icon("x", px(12.), theme.text_muted)),
-                )
-            }))
+        files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| {
+                let size = if file.size_bytes < 1024 {
+                    format!("{} B", file.size_bytes)
+                } else if file.size_bytes < 1024 * 1024 {
+                    format!("{:.1} KiB", file.size_bytes as f64 / 1024.)
+                } else {
+                    format!("{:.1} MiB", file.size_bytes as f64 / (1024. * 1024.))
+                };
+                let preview = file.clone();
+                file_chip_frame(theme)
+                    .line_height(UI_LABEL_LINE_HEIGHT)
+                    .id(("composer-file", index))
+                    .debug_selector(move || format!("composer-file-{index}"))
+                    .tooltip(tooltip(format!("{} · {size}", file.name)))
+                    .child(file_icon(&file.name, IconSize::Medium.px(theme), theme))
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .flex_col()
+                            .child(div().truncate_text().child(file.name.clone()))
+                            .child(
+                                div()
+                                    .truncate_text()
+                                    .text_size(LabelSize::XSmall.rems())
+                                    .text_color(theme.text_muted)
+                                    .child(size),
+                            ),
+                    )
+                    .child(
+                        icon_button(("composer-file-preview", index), "eye", theme)
+                            .debug_selector(move || format!("composer-file-preview-{index}"))
+                            .aria_label("Preview attached file")
+                            .tooltip(tooltip("Preview attached file"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.preview_file(preview.clone(), false, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(("composer-file-remove", index))
+                            .cursor_pointer()
+                            .role(gpui::Role::Button)
+                            .aria_label("Remove attached file")
+                            .tab_index(0)
+                            .rounded(theme::sizes::RADIUS_SM)
+                            .p(theme.spacing(DynamicSpacing::Base02))
+                            .hover(move |style| style.bg(hover))
+                            .active(move |style| style.bg(active))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.remove_file(index, cx);
+                            }))
+                            .child(icon("x", IconSize::XSmall.px(theme), theme.text_muted)),
+                    )
+                    .into_any_element()
+            })
+            .collect()
     }
 }
 
 pub(super) fn file_chip(attachment: &FileAttachment, theme: &Theme) -> Div {
+    file_chip_frame(theme)
+        .child(icon("file", IconSize::Small.px(theme), theme.text_muted))
+        .child(div().truncate_text().child(attachment.name.clone()))
+}
+
+fn file_chip_frame(theme: &Theme) -> Div {
     div()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(theme.spacing(DynamicSpacing::Base06))
         .max_w(px(256.))
         .min_w_0()
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(theme::RADIUS_MD)
+        .px(theme.spacing(DynamicSpacing::Base08))
+        .py(theme.spacing(DynamicSpacing::Base04))
+        .rounded(theme::sizes::RADIUS_MD)
         .border_1()
         .border_color(theme.hairline())
         .bg(theme.badge_fill())
-        .text_size(theme::TEXT_SMALL)
+        .text_size(LabelSize::Small.rems())
         .text_color(theme.text)
-        .child(icon("file", px(14.), theme.text_muted))
-        .child(div().min_w_0().truncate().child(attachment.name.clone()))
 }
 
 fn open_published_file(root: &Path, attachment: &FileAttachment) -> io::Result<fs::File> {
@@ -405,6 +452,10 @@ fn open_published_file(root: &Path, attachment: &FileAttachment) -> io::Result<f
     if !attachment.published || !directory.join("published").is_file() {
         return Err(io::Error::other("This attachment is unavailable"));
     }
+    open_attachment_snapshot(attachment)
+}
+
+fn open_attachment_snapshot(attachment: &FileAttachment) -> io::Result<fs::File> {
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
@@ -484,12 +535,23 @@ impl ThreadView {
     }
 
     fn open_sent_file(&self, attachment: FileAttachment, cx: &mut Context<Self>) {
+        self.preview_file(attachment, true, cx);
+    }
+
+    fn preview_file(&self, attachment: FileAttachment, sent: bool, cx: &mut Context<Self>) {
         let root = crate::engine::session_store(cx).root().to_owned();
         cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let file = open_published_file(&root, &attachment)?;
+                    let file = if sent {
+                        open_published_file(&root, &attachment)?
+                    } else {
+                        backing_directory(&root, &attachment.path).ok_or_else(|| {
+                            io::Error::other("The draft attachment is unavailable")
+                        })?;
+                        open_attachment_snapshot(&attachment)?
+                    };
                     let text =
                         crate::workspace::attachment_preview_text(file, attachment.size_bytes)?;
                     Ok::<_, io::Error>((attachment, text))
@@ -590,6 +652,121 @@ mod tests {
 
     #[cfg(feature = "dev-control")]
     #[test]
+    fn composer_attachments_share_the_text_inset_and_wrap_with_even_padding() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let paths = [
+            "preview-one.png",
+            "preview-two.png",
+            "implementation-notes-with-a-long-filename.txt",
+            "regression-checklist-with-a-long-filename.txt",
+        ]
+        .map(|name| workspace.path().join(name));
+        for path in &paths[..2] {
+            image::DynamicImage::new_rgba8(8, 8).save(path).unwrap();
+        }
+        for path in &paths[2..] {
+            fs::write(path, "Draft attachment").unwrap();
+        }
+
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(root.path().join("settings.json"), cx);
+            theme::install_test_theme(cx);
+            crate::engine::init(micro_session::SessionStore::new(root.path()), cx);
+        });
+        let (view, cx) = app.add_window_view(|window, cx| {
+            let thread = cx.new(|_| {
+                let state = crate::store::ThreadState::new("Attachments", None);
+                Thread::new(workspace.path().to_owned(), state)
+            });
+            ThreadView::new(thread, window, cx)
+        });
+        view.update(cx, |view, cx| {
+            view.enqueue_attachment_paths(paths.into(), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.images.len()), 2);
+
+        for width in [760., 320.] {
+            cx.simulate_resize(gpui::size(px(width), px(690.)));
+            view.update(cx, |view, cx| view.set_canvas_width(px(width), false, cx));
+            cx.run_until_parked();
+            let editor = cx.debug_bounds("message-editor").unwrap();
+            let text = cx.debug_bounds("composer-text-area").unwrap();
+            let row = cx.debug_bounds("composer-attachments").unwrap();
+            let previews = cx.debug_bounds("composer-attachment-previews").unwrap();
+            let image = cx.debug_bounds("composer-image-preview-0").unwrap();
+            let remove = cx.debug_bounds("composer-image-remove-0").unwrap();
+            assert!(image.contains(&remove.origin));
+            assert!(remove.right() <= image.right());
+            let first_file = cx.debug_bounds("composer-file-0").unwrap();
+            let last_file = cx.debug_bounds("composer-file-1").unwrap();
+            let (gutter, vertical) = view.read_with(cx, |_, cx| {
+                (DynamicSpacing::Base12.px(cx), DynamicSpacing::Base06.px(cx))
+            });
+            assert_eq!(row.left(), text.left());
+            assert_eq!(row.right(), text.right());
+            assert_eq!(row.left() - editor.left(), gutter + px(1.));
+            assert_eq!(editor.right() - row.right(), gutter + px(1.));
+            assert_eq!(row.bottom(), text.top());
+            assert_eq!(previews.top() - row.top(), vertical);
+            assert_eq!(row.bottom() - previews.bottom(), vertical);
+            assert_eq!(image.left(), row.left());
+            assert!(last_file.right() <= row.right());
+            if width < 400. {
+                assert!(first_file.top() > image.bottom());
+                assert!(last_file.top() > first_file.bottom());
+            } else {
+                assert!((first_file.center().y - image.center().y).abs() <= px(1.));
+                assert_eq!(first_file.top(), last_file.top());
+            }
+        }
+    }
+
+    #[cfg(feature = "dev-control")]
+    #[test]
+    fn short_composer_scrolls_the_attachment_strip_to_the_last_file() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("notes-for-the-implementation-plan.md");
+        fs::write(&file, "Draft attachment").unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(root.path().join("settings.json"), cx);
+            theme::install_test_theme(cx);
+            crate::engine::init(micro_session::SessionStore::new(root.path()), cx);
+        });
+        let (view, cx) = app.add_window_view(|window, cx| {
+            let thread = cx.new(|_| {
+                let state = crate::store::ThreadState::new("Attachments", None);
+                Thread::new(root.path().to_owned(), state)
+            });
+            ThreadView::new(thread, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(320.), px(400.)));
+        view.update(cx, |view, cx| {
+            view.set_canvas_width(px(320.), false, cx);
+            view.enqueue_attachment_paths(vec![file; 8], cx);
+        });
+        cx.run_until_parked();
+        let viewport = cx.debug_bounds("composer-attachment-scroll").unwrap();
+        let last = cx.debug_bounds("composer-file-7").unwrap();
+        assert!(last.top() > viewport.bottom());
+        assert!((viewport.size.height - px(104.)).abs() <= px(1.));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: viewport.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-600.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        let last = cx.debug_bounds("composer-file-7").unwrap();
+        assert!(viewport.contains(&last.center()));
+    }
+
+    #[cfg(feature = "dev-control")]
+    #[test]
     fn sent_chips_open_text_and_save_the_exact_published_binary() {
         let root = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
@@ -657,5 +834,29 @@ mod tests {
         dialog.simulate_new_path_selection(|_| Some(target.clone()));
         cx.run_until_parked();
         assert_eq!(fs::read(target).unwrap(), binary);
+
+        let staged = stage_contents(
+            root.path(),
+            "draft-notes.txt".into(),
+            "an unsent note".as_bytes(),
+        )
+        .unwrap();
+        let file = staged.attachment;
+        let _ = staged.dir.keep();
+        view.update(cx, |view, cx| {
+            view.thread.update(cx, |thread, cx| {
+                thread.state.draft.files.push(file.clone());
+                cx.emit(ThreadEvent::Updated);
+            });
+        });
+        cx.run_until_parked();
+        let open = cx.debug_bounds("composer-file-preview-0").unwrap().center();
+        cx.simulate_click(open, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            *preview.borrow(),
+            Some(("draft-notes.txt".into(), "an unsent note".into()))
+        );
+        assert!(!file.path.parent().unwrap().join("published").exists());
     }
 }

@@ -74,6 +74,38 @@ pub fn mention_text(path: &str, is_dir: bool) -> String {
     }
 }
 
+/// Paths in standalone mention tokens, with their byte ranges in the prompt.
+pub fn paths(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    let mut remaining = text;
+    std::iter::from_fn(move || {
+        while !remaining.is_empty() {
+            remaining = remaining.trim_start();
+            let start = text.len() - remaining.len();
+            if let Some(after_at) = remaining.strip_prefix('@') {
+                let mention = match after_at.strip_prefix('"') {
+                    Some(quoted) => quoted.split_once('"'),
+                    None => {
+                        let end = after_at.find(char::is_whitespace).unwrap_or(after_at.len());
+                        Some(after_at.split_at(end))
+                    }
+                };
+                if let Some((path, rest)) = mention
+                    && !path.is_empty()
+                    && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+                {
+                    remaining = rest;
+                    return Some((start..text.len() - rest.len(), path));
+                }
+            }
+            let end = remaining
+                .find(char::is_whitespace)
+                .unwrap_or(remaining.len());
+            remaining = &remaining[end..];
+        }
+        None
+    })
+}
+
 /// The edit that completes `token` with `mention`: the range to replace and
 /// what goes there, the mention followed by one space.
 pub fn completion(text: &str, token: &MentionToken, mention: &str) -> (Range<usize>, String) {
@@ -182,6 +214,21 @@ impl FileIndex {
 
     pub fn entries(&self) -> &[IndexEntry] {
         &self.entries
+    }
+
+    pub fn contains_mention(&self, path: &str) -> bool {
+        let is_dir = path.ends_with('/');
+        let path = path.trim_end_matches('/');
+        let depth = path.matches('/').count();
+        self.entries
+            .binary_search_by(|entry| {
+                entry
+                    .depth()
+                    .cmp(&depth)
+                    .then_with(|| is_dir.cmp(&entry.is_dir))
+                    .then_with(|| entry.path.as_str().cmp(path))
+            })
+            .is_ok()
     }
 
     fn is_fresh(&self) -> bool {
@@ -410,6 +457,26 @@ mod tests {
         assert_eq!(mention_text("src/main.rs", false), "@src/main.rs");
         assert_eq!(mention_text("src", true), "@src/");
         assert_eq!(mention_text("My Notes.md", false), "@\"My Notes.md\"");
+    }
+
+    #[test]
+    fn inline_mentions_resolve_quoted_files_and_distinguish_directories() {
+        let index = index(&["src/main.rs", "My Notes.md"]);
+        let text = "mail me@example.org @src/ @\"My Notes.md\"\n@src/main.rs @missing";
+        let resolved: Vec<_> = paths(text)
+            .filter(|(_, path)| index.contains_mention(path))
+            .map(|(range, path)| (&text[range], path))
+            .collect();
+        assert_eq!(
+            resolved,
+            vec![
+                ("@src/", "src/"),
+                ("@\"My Notes.md\"", "My Notes.md"),
+                ("@src/main.rs", "src/main.rs"),
+            ]
+        );
+        assert!(!index.contains_mention("src"));
+        assert!(!index.contains_mention("src/main.rs/"));
     }
 
     #[test]

@@ -676,8 +676,10 @@ fn compaction_budgets_follow_the_current_model() {
         .into(),
     });
 
+    let agent = agent.with_context_window(1_000_000);
+    assert_eq!(agent.auto_compact_at(), Some(600_000));
     let config = agent.compaction_for_model(CompactionConfig::default());
-    assert_eq!(config.trigger_tokens(1_000_000), 600_000);
+    assert_eq!(agent.without_compaction().auto_compact_at(), None);
     assert_eq!(config.keep_recent_tokens(1_000_000), 20_000);
 }
 

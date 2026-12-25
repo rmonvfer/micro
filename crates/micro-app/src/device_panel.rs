@@ -5,6 +5,7 @@ mod settings;
 #[cfg(feature = "dev-control")]
 mod sources;
 
+use crate::theme::{DynamicSpacing, LabelSize};
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
@@ -362,6 +363,11 @@ impl DevicePanel {
                 viewport.set_device(None, cx);
             }
         });
+    }
+
+    #[cfg(all(test, feature = "dev-control"))]
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible
     }
 
     pub(super) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -1110,8 +1116,8 @@ impl Render for DevicePanel {
             return div()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .p(px(12.))
+                .gap(theme.spacing(DynamicSpacing::Base08))
+                .p(theme.spacing(DynamicSpacing::Base12))
                 .text_color(theme.text)
                 .child("Devices are turned off.")
                 .child(
@@ -1272,13 +1278,13 @@ impl Render for DevicePanel {
             .text_color(theme.text)
             .children(self.errors.iter().map(|error| {
                 div()
-                    .px(px(12.))
-                    .py(px(8.))
+                    .px(theme.spacing(DynamicSpacing::Base12))
+                    .py(theme.spacing(DynamicSpacing::Base08))
                     .border_b_1()
                     .border_color(theme.hairline())
                     .bg(theme.error_surface())
                     .text_color(theme.error())
-                    .text_size(px(12.))
+                    .text_size(LabelSize::Small.rems())
                     .child(error.clone())
             }))
             .child(
@@ -1320,7 +1326,7 @@ impl Render for DevicePanel {
                                         .flex_col()
                                         .items_center()
                                         .justify_center()
-                                        .gap(px(8.))
+                                        .gap(theme.spacing(DynamicSpacing::Base08))
                                         .child(
                                             device
                                                 .as_ref()
@@ -1329,7 +1335,7 @@ impl Render for DevicePanel {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(12.))
+                                                .text_size(LabelSize::Small.rems())
                                                 .text_color(theme.text_muted)
                                                 .child(if self.errors.is_empty() {
                                                     "Connecting video…"

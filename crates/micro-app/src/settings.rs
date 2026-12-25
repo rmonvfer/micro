@@ -5,9 +5,10 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use gpui::{App, AsyncApp, Global};
+use gpui::{px, App, AsyncApp, Global, Pixels, Window};
 use serde::{Deserialize, Serialize};
 
+pub(crate) const PANEL_ANIMATION_MS: u16 = 125;
 const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
 
 /// User-adjustable settings, persisted as JSON. Missing fields fall back to
@@ -23,6 +24,8 @@ pub struct Settings {
     pub panel_animation_duration_ms: u16,
     pub thread_details_items: std::collections::BTreeMap<String, bool>,
     pub thread_details_order: Vec<String>,
+    pub thread_details_collapsed_sections: std::collections::BTreeSet<String>,
+    pub thread_details_context_expanded: bool,
     pub thread_details_editor: Option<String>,
     pub provider_names: std::collections::BTreeMap<String, String>,
     pub disabled_providers: std::collections::BTreeSet<String>,
@@ -85,7 +88,7 @@ pub struct Settings {
     /// Widest the conversation column grows.
     pub chat_width: ChatWidth,
     /// Spacing of transcript rows and interface chrome.
-    pub density: Density,
+    pub density: UiDensity,
     /// Show tool calls with their input and output expanded.
     pub expand_tools: bool,
     pub tool_call_visibility: ToolCallVisibility,
@@ -96,8 +99,10 @@ pub struct Settings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCallVisibility {
-    #[default]
     ShowAll,
+    Verbose,
+    #[default]
+    Auto,
     HideSuccessful,
     HideAll,
     Zen,
@@ -271,9 +276,10 @@ pub struct ThemePreferences {
 /// How tightly rows and chrome are packed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Density {
+pub enum UiDensity {
     Compact,
     #[default]
+    Default,
     Comfortable,
 }
 
@@ -284,9 +290,11 @@ impl Default for Settings {
             theme_preferences: None,
             appearance_contrast: 100,
             glass_opacity: 80,
-            panel_animation_duration_ms: 0,
+            panel_animation_duration_ms: PANEL_ANIMATION_MS,
             thread_details_items: Default::default(),
             thread_details_order: Vec::new(),
+            thread_details_collapsed_sections: Default::default(),
+            thread_details_context_expanded: false,
             thread_details_editor: None,
             provider_names: Default::default(),
             disabled_providers: Default::default(),
@@ -330,7 +338,7 @@ impl Default for Settings {
             usage_window_days: 30,
             usage_show_tokens: false,
             chat_width: ChatWidth::default(),
-            density: Density::default(),
+            density: UiDensity::default(),
             expand_tools: false,
             tool_call_visibility: ToolCallVisibility::default(),
             expand_thinking: false,
@@ -345,6 +353,11 @@ pub const LINE_HEIGHT_RANGE: (f32, f32) = (1., 2.);
 pub const TERMINAL_PADDING_RANGE: (f32, f32) = (0., 48.);
 
 impl Settings {
+    /// Scale one rem so a default UI label is the configured point size.
+    pub fn ui_rem_size(&self) -> Pixels {
+        px(self.ui_font_size / crate::theme::LabelSize::Default.rems().0)
+    }
+
     /// The conversation column's maximum width in pixels.
     pub fn chat_width_px(&self) -> f32 {
         self.chat_width.px()
@@ -444,6 +457,21 @@ impl SettingsStore {
             save_generation: 0,
         });
 
+        let mut scale = (Self::ui_rem_size(cx), Self::get(cx).density);
+        cx.observe_global::<Self>(move |cx| {
+            let next_scale = (Self::ui_rem_size(cx), Self::get(cx).density);
+            if next_scale != scale {
+                scale = next_scale;
+                for handle in cx.windows() {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.set_rem_size(scale.0);
+                        window.refresh();
+                    });
+                }
+            }
+        })
+        .detach();
+
         cx.spawn(async move |cx: &mut AsyncApp| loop {
             cx.background_executor().timer(RELOAD_INTERVAL).await;
             let (path, last_modified, current) = cx.update(|cx| {
@@ -481,6 +509,20 @@ impl SettingsStore {
 
     pub fn get(cx: &App) -> &Settings {
         &cx.global::<Self>().settings
+    }
+
+    pub fn ui_rem_size(cx: &App) -> Pixels {
+        cx.try_global::<Self>()
+            .map_or(px(16.), |store| store.settings.ui_rem_size())
+    }
+
+    pub fn apply_ui_rem_size(window: &mut Window, cx: &App) {
+        window.set_rem_size(Self::ui_rem_size(cx));
+    }
+
+    pub fn ui_density(cx: &App) -> UiDensity {
+        cx.try_global::<Self>()
+            .map_or(UiDensity::default(), |store| store.settings.density)
     }
 
     pub fn browser_access(cx: &App, project: &Path) -> bool {
@@ -730,9 +772,9 @@ mod tests {
         assert_eq!(settings.code_font_family, defaults.code_font_family);
         assert!(settings.diff_word_wrap);
         assert_eq!(settings.chat_width, ChatWidth::Comfortable);
-        assert_eq!(settings.density, Density::Comfortable);
+        assert_eq!(settings.density, UiDensity::Default);
         assert!(!settings.expand_tools);
-        assert_eq!(settings.tool_call_visibility, ToolCallVisibility::ShowAll);
+        assert_eq!(settings.tool_call_visibility, ToolCallVisibility::Auto);
         assert!(!settings.expand_thinking);
     }
 
@@ -741,7 +783,8 @@ mod tests {
         let settings = Settings {
             new_thread_mode: NewThreadMode::Worktree,
             chat_width: ChatWidth::Wide,
-            density: Density::Compact,
+            density: UiDensity::Compact,
+            tool_call_visibility: ToolCallVisibility::ShowAll,
             worktree_location: Some("/tmp/trees".into()),
             ..Default::default()
         };
@@ -749,6 +792,7 @@ mod tests {
         assert_eq!(json["new_thread_mode"], "worktree");
         assert_eq!(json["chat_width"], "wide");
         assert_eq!(json["density"], "compact");
+        assert_eq!(json["tool_call_visibility"], "show_all");
         let back: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(back, settings);
     }

@@ -21,7 +21,11 @@ fn main() -> io::Result<()> {
 
     println!("cargo:rerun-if-changed=src/device_bezel/body.h");
     let mut objects = Vec::new();
-    for source in ["src/device_bezel/native.m", "src/device_bezel/body.m"] {
+    for source in [
+        "src/device_bezel/native.m",
+        "src/device_bezel/body.m",
+        "src/edit_menu.m",
+    ] {
         println!("cargo:rerun-if-changed={source}");
         let path = std::path::Path::new(source);
         let object = output_dir

@@ -1,3 +1,4 @@
+use crate::theme::{ButtonSize, DynamicSpacing, IconSize};
 use gpui::{deferred, Anchor, AnyElement, Div, SharedString};
 
 use crate::{
@@ -47,14 +48,16 @@ impl DevicePanel {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.surface)
+            .bg(theme.tab_active_background)
             .child(
                 div()
-                    .h(px(36.))
+                    .h(theme.panel_toolbar_height())
                     .flex_none()
                     .flex()
                     .items_center()
-                    .px(px(12.))
+                    .pl(theme.spacing(DynamicSpacing::Base06) * 2.)
+                    .pr(theme.spacing(DynamicSpacing::Base06))
+                    .gap(theme.spacing(DynamicSpacing::Base04))
                     .border_b_1()
                     .border_color(theme.hairline())
                     .child(div().flex_1().child("Tools"))
@@ -123,27 +126,34 @@ impl DevicePanel {
                 }
                 _ => true,
             };
-            toolbar_button(id, glyph, px(28.), px(16.), pressed, theme)
-                .debug_selector(move || id.into())
-                .aria_label(label.clone())
-                .tooltip(tooltip(label))
-                .when(!enabled, |button| button.opacity(0.35))
-                .when(enabled, |button| {
-                    button.on_click(cx.listener(
-                        move |panel, event: &gpui::ClickEvent, window, cx| {
-                            panel.activate_control(action, &device, event.position(), window, cx)
-                        },
-                    ))
-                })
+            toolbar_button(
+                id,
+                glyph,
+                ButtonSize::Medium.rems(),
+                IconSize::Medium.rems(),
+                pressed,
+                theme,
+            )
+            .debug_selector(move || id.into())
+            .aria_label(label.clone())
+            .tooltip(tooltip(label))
+            .when(!enabled, |button| button.opacity(0.35))
+            .when(enabled, |button| {
+                button.on_click(
+                    cx.listener(move |panel, event: &gpui::ClickEvent, window, cx| {
+                        panel.activate_control(action, &device, event.position(), window, cx)
+                    }),
+                )
+            })
         };
         let group = div()
             .flex_none()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(4.))
-            .p(px(6.))
-            .rounded(theme::RADIUS_LG)
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .p(theme.spacing(DynamicSpacing::Base06))
+            .rounded(theme::sizes::RADIUS_LG)
             .border_1()
             .border_color(theme.hairline())
             .bg(theme.card_surface())
@@ -284,7 +294,11 @@ impl DevicePanel {
         div()
             .id("device-controls-rail")
             .debug_selector(|| "device-controls-rail".into())
-            .w(px(56.))
+            .w(
+                (ButtonSize::Medium.rems() + theme.spacing(DynamicSpacing::Base06) * 3.)
+                    .to_pixels(theme.ui_rem_size)
+                    + px(2.),
+            )
             .flex_none()
             .min_h_0()
             .overflow_y_scroll()
@@ -292,9 +306,9 @@ impl DevicePanel {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(8.))
-            .py(px(12.))
-            .pr(px(6.))
+            .gap(theme.spacing(DynamicSpacing::Base06))
+            .py(theme.spacing(DynamicSpacing::Base06))
+            .pr(theme.spacing(DynamicSpacing::Base06))
             .when(device.booted, |rail| rail.child(group))
             .when_some(
                 self.hinge
@@ -305,9 +319,9 @@ impl DevicePanel {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap(px(4.))
-                            .p(px(4.))
-                            .rounded(theme::RADIUS_LG)
+                            .gap(theme.spacing(DynamicSpacing::Base04))
+                            .p(theme.spacing(DynamicSpacing::Base04))
+                            .rounded(theme::sizes::RADIUS_LG)
                             .border_1()
                             .border_color(theme.hairline())
                             .bg(theme.card_surface())

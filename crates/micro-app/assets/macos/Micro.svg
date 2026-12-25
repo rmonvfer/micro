@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="graphite" x1="0.35" y1="0" x2="0.65" y2="1">
+      <stop stop-color="#42464e"/>
+      <stop offset=".45" stop-color="#23262d"/>
+      <stop offset="1" stop-color="#101115"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#9498a0"/>
+      <stop offset=".25" stop-color="#494b52"/>
+      <stop offset="1" stop-color="#08090c"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0" y1="0" x2=".28" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#dfe1e6"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1="0" x2="1" y2=".4">
+      <stop stop-color="#999ea9"/>
+      <stop offset=".55" stop-color="#e4e6eb"/>
+      <stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2=".16" y2="1">
+      <stop stop-color="#777e8a"/>
+      <stop offset=".56" stop-color="#c1c6ce"/>
+      <stop offset="1" stop-color="#ebedf1"/>
+    </linearGradient>
+    <filter id="shadow" x="-.3" y="-.3" width="1.6" height="1.6"><feGaussianBlur stdDeviation="13"/></filter>
+    <path id="tile" d="M512 100C700 100 794 100 859 165S924 324 924 512 924 794 859 859 700 924 512 924 230 924 165 859 100 700 100 512 100 230 165 165 324 100 512 100Z"/>
+    <path id="mu" d="M288 282Q288 267 303 267H393Q406 267 406 281V514C406 576 427 602 472 602 548 602 587 543 587 446V282Q587 267 602 267H691Q705 267 705 281V544C705 583 717 595 749 595H764Q776 595 776 608V664Q776 677 761 682C739 690 719 693 696 693 637 693 604 669 594 617 556 672 510 695 449 695 422 695 400 688 384 673L405 776Q408 793 391 793H291Q272 793 275 774C285 713 288 658 288 598Z"/>
+    <clipPath id="mark"><use href="#mu"/></clipPath>
+  </defs>
+  <use href="#tile" transform="translate(0 13)" opacity=".34" filter="url(#shadow)"/>
+  <use href="#tile" fill="url(#graphite)" stroke="url(#edge)" stroke-width="6"/>
+  <g transform="translate(-8 -4)">
+    <use href="#mu" transform="translate(0 13)" opacity=".58" filter="url(#shadow)"/>
+    <use href="#mu" transform="translate(0 5)" fill="#747984"/>
+    <g clip-path="url(#mark)">
+      <use href="#mu" fill="url(#face)"/>
+      <path d="M255 360H415V605L428 800H258Z" fill="url(#side)"/>
+      <path d="M580 248H720V510C647 510 597 552 559 641L502 665 553 438Z" fill="url(#fold)"/>
+      <path d="M249 212H434V525Q362 542 288 626H249Z" fill="url(#face)"/>
+      <path d="M286 617Q321 587 406 517Q406 613 488 600C568 594 587 504 587 447Q613 548 594 617L526 727H411Z" fill="url(#fold)"/>
+    </g>
+  </g>
+</svg>

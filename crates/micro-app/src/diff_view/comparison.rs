@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::{DynamicSpacing, IconSize};
 
 pub(super) struct ComparisonPicker {
     input: Entity<TextInput>,
@@ -9,6 +10,7 @@ pub(super) struct ComparisonPicker {
 
 impl DiffView {
     pub(super) fn toggle_comparison_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toolbar_menu = None;
         if self.comparison_picker.take().is_some() {
             cx.notify();
             return;
@@ -70,19 +72,19 @@ impl DiffView {
             .id("diff-comparison-options")
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(theme.spacing(DynamicSpacing::Base04))
             .max_h(px(240.))
             .overflow_y_scroll();
         let options = match &picker.choices {
             None => list.child(
                 div()
-                    .px(px(4.))
+                    .px(theme.spacing(DynamicSpacing::Base04))
                     .text_color(theme.text_muted)
                     .child("Loading branches and commits…"),
             ),
             Some(Err(error)) => list.child(
                 div()
-                    .px(px(4.))
+                    .px(theme.spacing(DynamicSpacing::Base04))
                     .text_color(theme.error())
                     .child(error.clone()),
             ),
@@ -122,33 +124,25 @@ impl DiffView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
-                .p(px(8.))
+                .gap(theme.spacing(DynamicSpacing::Base06))
+                .p(theme.spacing(DynamicSpacing::Base08))
                 .border_b_1()
                 .border_color(theme.hairline())
                 .child(
-                    div()
+                    crate::components::input_frame(focused, theme)
                         .id("diff-comparison-filter")
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(28.))
-                        .px(px(8.))
-                        .rounded(theme::RADIUS_MD)
-                        .border_1()
-                        .border_color(if focused {
-                            theme.text_accent
-                        } else {
-                            theme.control_border()
-                        })
-                        .bg(theme.control_fill())
+                        .gap(theme.spacing(DynamicSpacing::Base06))
                         .when(!focused, |bar| bar.hover(move |s| s.bg(input_hover)))
                         .cursor_text()
                         .on_click({
                             let input = picker.input.clone();
                             move |_, window, cx| window.focus(&input.focus_handle(cx), cx)
                         })
-                        .child(icon("search", theme::ICON_SMALL, theme.controls.ink))
+                        .child(icon(
+                            "search",
+                            IconSize::Small.px(theme),
+                            theme.controls.ink,
+                        ))
                         .child(div().flex_1().min_w_0().child(picker.input.clone())),
                 )
                 .child(

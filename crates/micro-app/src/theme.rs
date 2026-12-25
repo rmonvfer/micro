@@ -8,10 +8,21 @@
 
 mod controls;
 pub(super) use controls::ControlColors;
+mod elevation;
 mod palettes;
+pub mod sizes;
+mod spacing;
+pub use elevation::{elevated, Elevation};
 #[cfg(test)]
 pub(crate) use palettes::install_test_theme;
 pub use palettes::{apply, choose, import, preferences, save_document, ThemeDocument};
+#[cfg(all(test, feature = "dev-control"))]
+pub use sizes::TITLE_BAR_MIN_HEIGHT;
+pub use sizes::{
+    title_bar_height, title_bar_height_at_rem, ButtonSize, IconSize, LabelSize,
+    PANEL_HEADER_HEIGHT, TAB_BAR_HEIGHT,
+};
+pub use spacing::DynamicSpacing;
 
 use std::{
     fs,
@@ -21,24 +32,22 @@ use std::{
 
 use anyhow::{anyhow, Context as _, Result};
 use gpui::{
-    px, App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Global, Hsla, Pixels, Rgba,
-    SharedString,
+    px, App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Global, Hsla, Pixels, Rems,
+    Rgba, SharedString,
 };
 use libghostty_vt::style::RgbColor;
 use serde::Deserialize;
 
-use crate::settings::SettingsStore;
+use crate::settings::{SettingsStore, UiDensity};
 
 /// Primary terminal font family, with fallbacks that ship with macOS.
 pub const FONT_FAMILY: &str = "JetBrainsMono Nerd Font";
 const FONT_FALLBACKS: [&str; 2] = ["JetBrains Mono", "Menlo"];
-/// Native system font for interface chrome.
-pub const UI_FONT_FAMILY: &str = ".SystemUIFont";
+/// Bundled font for interface chrome.
+pub const UI_FONT_FAMILY: &str = "IBM Plex Sans";
 
 pub const SIDEBAR_WIDTH: Pixels = px(256.);
 pub const SIDEBAR_MIN_WIDTH: Pixels = px(208.);
-pub const PANEL_CONTROLS_WIDTH: Pixels = px(112.);
-pub const TITLEBAR_HEIGHT: Pixels = px(52.);
 /// Floating menus stay below the native window controls.
 pub const POPUP_MARGINS: gpui::Edges<Pixels> = gpui::Edges {
     top: px(0.),
@@ -48,17 +57,6 @@ pub const POPUP_MARGINS: gpui::Edges<Pixels> = gpui::Edges {
 };
 /// Horizontal space reserved for the macOS traffic lights.
 pub const TRAFFIC_LIGHT_PADDING: Pixels = px(78.);
-
-pub const TEXT_DEFAULT: Pixels = px(14.);
-pub const TEXT_SMALL: Pixels = px(12.);
-
-pub const ICON_SMALL: Pixels = px(14.);
-pub const ICON_XSMALL: Pixels = px(12.);
-
-pub const RADIUS_SM: Pixels = px(4.);
-pub const RADIUS_MD: Pixels = px(6.);
-pub const RADIUS_LG: Pixels = px(10.);
-pub const RADIUS_XL: Pixels = px(12.);
 
 pub const DEFAULT_THEME: &str = "T3 Code Dark";
 
@@ -108,16 +106,25 @@ pub struct Theme {
     pub source: ThemeSource,
     pub controls: ControlColors,
     pub content: Option<ContentColors>,
+    pub ui_density: UiDensity,
+    pub ui_rem_size: Pixels,
     pub surface: Hsla,
     pub elevated_surface: Hsla,
     pub glass_opacity: u8,
     pub title_bar: Hsla,
     pub status_bar: Hsla,
+    pub panel_background: Hsla,
+    pub tab_bar_background: Hsla,
+    pub tab_active_background: Hsla,
+    pub tab_inactive_background: Hsla,
     pub border: Hsla,
     pub border_variant: Hsla,
+    pub border_focused: Hsla,
     pub element_background: Hsla,
     pub ghost_hover: Hsla,
+    pub ghost_element_active: Hsla,
     pub ghost_selected: Hsla,
+    pub scrollbar_thumb: Hsla,
     pub text: Hsla,
     pub text_muted: Hsla,
     pub text_placeholder: Hsla,
@@ -137,8 +144,6 @@ pub struct ContentColors {
     composer_surface: Hsla,
     sidebar_foreground: Hsla,
     sidebar_muted_foreground: Hsla,
-    sidebar_active: Hsla,
-    muted_surface: Hsla,
     error_foreground: Hsla,
     error_surface: Hsla,
 }
@@ -156,6 +161,10 @@ pub struct StatusColors {
 const DISTINCT_COLOR_THRESHOLD: f32 = 0.02;
 
 impl Theme {
+    pub fn spacing(&self, spacing: DynamicSpacing) -> Rems {
+        spacing.for_density(self.ui_density)
+    }
+
     pub fn text_disabled(&self) -> Hsla {
         self.text_placeholder.opacity(0.5)
     }
@@ -278,21 +287,6 @@ impl Theme {
             .map_or(self.elevated_surface, |colors| colors.composer_surface);
         self.surface
             .blend(fill.opacity(f32::from(self.glass_opacity) / 100.))
-    }
-
-    pub fn muted_surface(&self) -> Hsla {
-        self.content
-            .map_or(self.element_background, |colors| colors.muted_surface)
-    }
-
-    pub fn sidebar_active(&self) -> Hsla {
-        self.content.map_or_else(
-            || match self.appearance {
-                Appearance::Light => self.elevated_surface,
-                Appearance::Dark => self.ghost_selected,
-            },
-            |colors| colors.sidebar_active,
-        )
     }
 
     pub fn code_foreground(&self) -> Hsla {
@@ -447,15 +441,22 @@ fn graphite_theme(mut theme: Theme) -> Theme {
     theme.status_bar = theme.surface;
     theme.editor_background = gpui::rgb(0x0a0a0a).into();
     theme.elevated_surface = gpui::rgb(0x101010).into();
+    theme.panel_background = theme.elevated_surface;
+    theme.tab_bar_background = theme.panel_background;
+    theme.tab_active_background = theme.editor_background;
+    theme.tab_inactive_background = theme.tab_bar_background;
     theme.element_background = gpui::rgb(0x191a1d).into();
     theme.ghost_hover = gpui::rgb(0x121314).into();
     theme.ghost_selected = theme.element_background;
+    theme.ghost_element_active = theme.ghost_selected;
     theme.border = gpui::rgb(0x292929).into();
     theme.border_variant = gpui::rgb(0x1d1d1d).into();
     theme.text = gpui::rgb(0xf1f3f7).into();
     theme.text_muted = gpui::rgb(0xa3a3a3).into();
     theme.text_placeholder = gpui::rgb(0x858585).into();
     theme.text_accent = gpui::rgb(0x79aaff).into();
+    theme.border_focused = theme.text_accent;
+    theme.scrollbar_thumb = theme.text_muted.opacity(0.45);
     theme
 }
 
@@ -616,6 +617,8 @@ fn zed_theme(theme: ZedTheme, source: ThemeSource) -> Result<Theme> {
     let surface = color(&["editor.background", "surface.background", "background"])?;
     let background = first(&["background"])?.unwrap_or(surface);
     let editor_background = first(&["editor.background"])?.unwrap_or(background);
+    let panel_background = first(&["panel.background", "surface.background"])?.unwrap_or(surface);
+    let tab_bar_background = optional("tab_bar.background")?.unwrap_or(panel_background);
     let title_bar = first(&["title_bar.background"])?.unwrap_or(background);
     let border = color(&["border", "border.variant"])?;
     let text_muted = first(&["text.muted"])?
@@ -624,6 +627,8 @@ fn zed_theme(theme: ZedTheme, source: ThemeSource) -> Result<Theme> {
     let text_accent = first(&["text.accent"])?
         .or(cursor)
         .unwrap_or_else(|| to_hsla(ansi[12]));
+    let ghost_selected = first(&["ghost_element.selected", "element.selected"])?
+        .unwrap_or_else(|| surface.blend(text.opacity(0.14)));
     let terminal_background = first(&["terminal.background"])?.unwrap_or(editor_background);
     let terminal_foreground = first(&["terminal.foreground", "editor.foreground"])?.unwrap_or(text);
     let status_color = |keys: &[&str], ansi_index: usize| -> Result<Hsla> {
@@ -638,6 +643,8 @@ fn zed_theme(theme: ZedTheme, source: ThemeSource) -> Result<Theme> {
             Appearance::Dark
         },
         source,
+        ui_density: UiDensity::default(),
+        ui_rem_size: px(16.),
         surface,
         glass_opacity: 80,
         elevated_surface: first(&["elevated_surface.background"])?.unwrap_or(surface),
@@ -645,13 +652,21 @@ fn zed_theme(theme: ZedTheme, source: ThemeSource) -> Result<Theme> {
         controls: ControlColors::new(surface, text_muted, border, text_accent),
         content: None,
         status_bar: first(&["status_bar.background"])?.unwrap_or(title_bar),
+        panel_background,
+        tab_bar_background,
+        tab_active_background: optional("tab.active_background")?.unwrap_or(editor_background),
+        tab_inactive_background: optional("tab.inactive_background")?.unwrap_or(tab_bar_background),
         border,
         border_variant: first(&["border.variant"])?.unwrap_or(border),
+        border_focused: optional("border.focused")?.unwrap_or(text_accent),
         element_background: first(&["element.background"])?.unwrap_or(surface),
         ghost_hover: first(&["ghost_element.hover", "element.hover"])?
             .unwrap_or_else(|| surface.blend(text.opacity(0.08))),
-        ghost_selected: first(&["ghost_element.selected", "element.selected"])?
-            .unwrap_or_else(|| surface.blend(text.opacity(0.14))),
+        ghost_element_active: first(&["ghost_element.active", "element.active"])?
+            .unwrap_or(ghost_selected),
+        ghost_selected,
+        scrollbar_thumb: optional("scrollbar.thumb.background")?
+            .unwrap_or_else(|| text_muted.opacity(0.45)),
         text,
         text_muted,
         text_placeholder: first(&["text.placeholder", "text.disabled"])?.unwrap_or(text_muted),
@@ -735,6 +750,8 @@ fn derive_theme(name: &str, source: ThemeSource, terminal: TerminalColors) -> Th
         name: SharedString::from(name.to_string()),
         appearance,
         source,
+        ui_density: UiDensity::default(),
+        ui_rem_size: px(16.),
         surface: step(0.04),
         glass_opacity: 80,
         elevated_surface: step(0.06),
@@ -747,11 +764,18 @@ fn derive_theme(name: &str, source: ThemeSource, terminal: TerminalColors) -> Th
         content: None,
         title_bar: step(0.08),
         status_bar: step(0.08),
+        panel_background: step(0.04),
+        tab_bar_background: step(0.04),
+        tab_active_background: to_hsla(background),
+        tab_inactive_background: step(0.04),
         border: step(0.16),
         border_variant: step(0.10),
+        border_focused: to_hsla(terminal.ansi[12]),
         element_background: step(0.03),
         ghost_hover: step(0.10),
         ghost_selected: step(0.16),
+        ghost_element_active: step(0.16),
+        scrollbar_thumb: step(0.65).opacity(0.45),
         text: step(0.95),
         text_muted: step(0.65),
         text_placeholder: step(0.48),

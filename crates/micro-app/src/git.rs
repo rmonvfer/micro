@@ -93,12 +93,17 @@ pub struct Worktree {
 
 /// The branch checked out in `dir`, when it is on one.
 pub fn current_branch(dir: &Path) -> Option<String> {
-    let repo = Repository::discover(dir).ok()?;
-    let head = repo.head().ok()?;
-    if !head.is_branch() {
-        return None;
-    }
-    head.shorthand().ok().map(str::to_string)
+    repository_branch(dir).ok().flatten()
+}
+
+/// An unborn or detached HEAD belongs to a repository without a current branch.
+pub fn repository_branch(dir: &Path) -> Result<Option<String>, git2::Error> {
+    let repo = Repository::discover(dir)?;
+    Ok(repo
+        .head()
+        .ok()
+        .filter(|head| head.is_branch())
+        .and_then(|head| head.shorthand().ok().map(str::to_owned)))
 }
 
 /// Placement and branch naming for worktrees created by the desktop app.
@@ -390,6 +395,23 @@ mod tests {
             &parents,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn repository_lookup_distinguishes_unborn_and_detached_heads_from_plain_directories() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        assert!(repository_branch(path).is_err());
+        let repo = Repository::init(path).unwrap();
+        assert_eq!(repository_branch(path).unwrap(), None);
+        commit_all(&repo, "Initialize");
+        let head = repo.head().unwrap();
+        assert_eq!(
+            repository_branch(path).unwrap().as_deref(),
+            head.shorthand().ok()
+        );
+        repo.set_head_detached(head.target().unwrap()).unwrap();
+        assert_eq!(repository_branch(path).unwrap(), None);
     }
 
     #[test]

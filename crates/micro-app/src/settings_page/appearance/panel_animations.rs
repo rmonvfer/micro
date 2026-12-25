@@ -20,10 +20,10 @@ pub(super) fn advanced(
                 .cursor_pointer()
                 .flex()
                 .items_center()
-                .h(px(40.))
-                .gap(px(6.))
-                .px(px(16.))
-                .text_size(px(12.))
+                .h(theme.spacing(DynamicSpacing::Base40))
+                .gap(theme.spacing(DynamicSpacing::Base06))
+                .px(theme.spacing(DynamicSpacing::Base16))
+                .text_size(LabelSize::Small.rems())
                 .text_color(theme.text_muted)
                 .hover(move |row| row.bg(hover).text_color(hover_text))
                 .child(icon(
@@ -32,7 +32,7 @@ pub(super) fn advanced(
                     } else {
                         "chevron-right"
                     },
-                    px(14.),
+                    IconSize::Small.rems(),
                     theme.text_muted,
                 ))
                 .child("Advanced")
@@ -55,7 +55,7 @@ pub(super) fn advanced(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(12.))
+                        .gap(theme.spacing(DynamicSpacing::Base12))
                         .child(PanelAnimationsPreview::render(
                             page, duration, theme, window, cx,
                         ))
@@ -69,13 +69,14 @@ pub(super) fn advanced(
                             theme,
                             |settings, value| settings.panel_animation_duration_ms = value,
                         ))
-                        .when(duration != 0, |row| {
+                        .when(duration != crate::settings::PANEL_ANIMATION_MS, |row| {
                             row.child(
                                 icon_button("reset-panel-animations", "rotate-ccw", theme)
                                     .aria_label("Reset panel animations to default")
                                     .on_click(|_, _, cx| {
                                         SettingsStore::update(cx, |s| {
-                                            s.panel_animation_duration_ms = 0
+                                            s.panel_animation_duration_ms =
+                                                crate::settings::PANEL_ANIMATION_MS
                                         })
                                     }),
                             )
@@ -115,12 +116,12 @@ impl PanelAnimationsPreview {
             .cursor_pointer()
             .flex()
             .w(px(90.))
-            .h(px(40.))
-            .p(px(4.))
+            .h(theme.spacing(DynamicSpacing::Base40))
+            .p(theme.spacing(DynamicSpacing::Base04))
             .overflow_hidden()
             .border_1()
             .border_color(theme.control_border())
-            .rounded(theme::RADIUS_MD)
+            .rounded(RADIUS_MD)
             .bg(theme.control_fill())
             .hover(move |style| style.bg(hover))
             .active(move |style| style.bg(active))
@@ -128,7 +129,7 @@ impl PanelAnimationsPreview {
                 div()
                     .w(px(16.) * progress)
                     .h_full()
-                    .rounded(theme::RADIUS_SM)
+                    .rounded(RADIUS_SM)
                     .bg(theme.title_bar),
             )
             .child(
@@ -137,20 +138,20 @@ impl PanelAnimationsPreview {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .px(px(4.))
+                    .px(theme.spacing(DynamicSpacing::Base04))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .flex_1()
-                            .gap(px(3.))
-                            .pt(px(4.))
+                            .gap(theme.spacing(DynamicSpacing::Base03))
+                            .pt(theme.spacing(DynamicSpacing::Base04))
                             .children([1., 0.8, 0.6].into_iter().enumerate().map(
                                 |(index, width)| {
                                     div()
                                         .h(px(2.))
                                         .w(gpui::relative(width))
-                                        .rounded(theme::RADIUS_SM)
+                                        .rounded(RADIUS_SM)
                                         .bg(ink.opacity(0.25 - index as f32 * 0.05))
                                 },
                             )),
@@ -162,7 +163,7 @@ impl PanelAnimationsPreview {
                             .bg(theme.text.opacity(0.05))
                             .flex()
                             .items_center()
-                            .px(px(4.))
+                            .px(theme.spacing(DynamicSpacing::Base04))
                             .child(
                                 div()
                                     .w(gpui::relative(0.67))
@@ -175,7 +176,7 @@ impl PanelAnimationsPreview {
                 div()
                     .w(px(20.) * progress)
                     .h_full()
-                    .rounded(theme::RADIUS_SM)
+                    .rounded(RADIUS_SM)
                     .bg(theme.badge_fill()),
             )
             .on_click(cx.listener(|page, _, _, cx| {

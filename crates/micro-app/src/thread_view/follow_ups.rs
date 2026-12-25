@@ -1,5 +1,13 @@
 use super::*;
 use crate::components::{muted_button, primary_button};
+use crate::theme::{DynamicSpacing, IconSize, LabelSize};
+
+#[derive(Clone)]
+struct DraggedFollowUp {
+    thread: gpui::EntityId,
+    id: u64,
+    label: SharedString,
+}
 
 pub(super) fn steer_marker(
     timestamp: i64,
@@ -23,16 +31,16 @@ pub(super) fn steer_marker(
                 "read-steer".into()
             }
         })
-        .mr(px(4.))
+        .mr(theme.spacing(DynamicSpacing::Base04))
         .flex()
         .items_center()
-        .gap(px(4.))
-        .text_size(theme::TEXT_SMALL)
+        .gap(theme.spacing(DynamicSpacing::Base04))
+        .text_size(LabelSize::Small.rems())
         .text_color(theme.text_muted)
         .tooltip(tooltip(hint))
         .child(icon(
             "corner-up-right",
-            theme::ICON_XSMALL,
+            IconSize::XSmall.px(theme),
             theme.text_muted,
         ))
         .child(label)
@@ -147,7 +155,7 @@ impl ThreadView {
             .flex()
             .flex_col()
             .items_end()
-            .gap(px(10.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .children(thread.pending_steers().iter().map(|message| {
                 let id = message.timestamp as u64;
                 div()
@@ -156,16 +164,24 @@ impl ThreadView {
                     .flex()
                     .flex_col()
                     .items_end()
-                    .gap(px(4.))
+                    .gap(theme.spacing(DynamicSpacing::Base04))
                     .child(steer_marker(message.timestamp, true, theme))
                     .child(self.follow_up_bubble(id, &message.prompt, false, theme, cx))
             }))
-            .when(thread.follow_ups_paused(), |panel| {
+            .when(count > 0, |panel| {
                 panel.child(
                     div()
-                        .text_size(theme::TEXT_SMALL)
+                        .flex()
+                        .items_center()
+                        .gap(theme.spacing(DynamicSpacing::Base06))
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.text_muted)
-                        .child("Queue paused"),
+                        .child(icon("list-plus", IconSize::Small.rems(), theme.text_muted))
+                        .child(if thread.follow_ups_paused() {
+                            format!("{count} queued · Paused")
+                        } else {
+                            format!("{count} queued")
+                        }),
                 )
             })
             .children(thread.waiting_follow_ups().take(shown).map(|entry| {
@@ -221,13 +237,13 @@ impl ThreadView {
             .flex_col()
             .min_w_0()
             .max_w(relative(0.8))
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(theme::RADIUS_LG)
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .px(theme.spacing(DynamicSpacing::Base12))
+            .py(theme.spacing(DynamicSpacing::Base08))
+            .rounded(theme::sizes::RADIUS_LG)
             .border_1()
             .border_color(theme.hairline())
-            .text_size(px(SettingsStore::get(cx).ui_font_size))
+            .text_size(LabelSize::Large.rems())
             .line_height(relative(1.5))
             .when(queued, |bubble| {
                 bubble
@@ -245,11 +261,11 @@ impl ThreadView {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap(px(4.))
+                        .gap(theme.spacing(DynamicSpacing::Base04))
                         .max_w_full()
                         .children(pictures.iter().enumerate().map(|(index, image)| {
                             let pictures = pictures.clone();
-                            thumbnail(image.clone(), 32., theme::RADIUS_MD, theme)
+                            thumbnail(image.clone(), 32., theme::sizes::RADIUS_MD, theme)
                                 .id(("queued-image", index))
                                 .role(gpui::Role::Button)
                                 .aria_label("Preview image")
@@ -281,28 +297,48 @@ impl ThreadView {
         theme: &Theme,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let thread_id = self.thread.entity_id();
+        let drop_fill = theme.ghost_hover;
         let row = div()
             .id(("queued-follow-up", id))
             .debug_selector(move || format!("queued-follow-up-{id}"))
             .flex()
             .flex_col()
             .items_end()
-            .gap(px(4.))
-            .w_full();
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .rounded(theme::sizes::RADIUS_MD)
+            .w_full()
+            .when(self.follow_up_edit.is_none(), |row| {
+                row.drag_over::<DraggedFollowUp>(move |style, drag, _, _| {
+                    if drag.thread == thread_id && drag.id != id {
+                        style.bg(drop_fill)
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(
+                    move |view, drag: &DraggedFollowUp, _, cx| {
+                        if drag.thread == view.thread.entity_id() {
+                            view.thread
+                                .update(cx, |thread, cx| thread.reorder_follow_up(drag.id, id, cx));
+                        }
+                    },
+                ))
+            });
         if let Some(edit) = self.follow_up_edit.as_ref().filter(|edit| edit.id == id) {
             return row.w(relative(0.8)).child(
                 div()
                     .w_full()
-                    .rounded(theme::RADIUS_LG)
+                    .rounded(theme::sizes::RADIUS_LG)
                     .border_1()
                     .border_color(theme.hairline())
                     .bg(theme.user_bubble())
-                    .p(px(8.))
+                    .p(theme.spacing(DynamicSpacing::Base08))
                     .child(edit.editor.clone())
                     .when(edit.invalid, |editor| {
                         editor.child(
                             div()
-                                .text_size(theme::TEXT_SMALL)
+                                .text_size(LabelSize::Small.rems())
                                 .text_color(theme.text_muted)
                                 .child("Enter a message."),
                         )
@@ -311,7 +347,7 @@ impl ThreadView {
                         div()
                             .flex()
                             .justify_end()
-                            .gap(px(4.))
+                            .gap(theme.spacing(DynamicSpacing::Base04))
                             .child(
                                 muted_button("cancel-queued-edit", None, "Cancel", theme).on_click(
                                     cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -335,7 +371,66 @@ impl ThreadView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.))
+                        .gap(theme.spacing(DynamicSpacing::Base04))
+                        .child({
+                            let preview =
+                                prompt.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let dragged = DraggedFollowUp {
+                                thread: thread_id,
+                                id,
+                                label: if preview.is_empty() {
+                                    "Queued attachment".into()
+                                } else {
+                                    preview.into()
+                                },
+                            };
+                            icon_button(("reorder-queued", id), "chevrons-up-down", theme)
+                                .debug_selector(move || format!("reorder-queued-{id}"))
+                                .aria_label("Reorder queued message")
+                                .tooltip(tooltip("Drag to reorder · Alt + Up or Down"))
+                                .cursor_grab()
+                                .on_drag(dragged, |drag, _, _, cx| {
+                                    cx.new(|_| crate::components::DragPreview {
+                                        icon: RowIcon::Glyph("chevrons-up-down"),
+                                        label: drag.label.clone(),
+                                    })
+                                })
+                                .on_key_down(cx.listener(
+                                    move |this, event: &gpui::KeyDownEvent, _, cx| {
+                                        let key = &event.keystroke;
+                                        if !key.modifiers.alt {
+                                            return;
+                                        }
+                                        let down = match key.key.as_str() {
+                                            "up" => false,
+                                            "down" => true,
+                                            _ => return,
+                                        };
+                                        this.thread.update(cx, |thread, cx| {
+                                            let entries: Vec<_> = thread
+                                                .waiting_follow_ups()
+                                                .map(|entry| entry.id)
+                                                .collect();
+                                            let Some(index) =
+                                                entries.iter().position(|entry| *entry == id)
+                                            else {
+                                                return;
+                                            };
+                                            let index = if down {
+                                                index.checked_add(1)
+                                            } else {
+                                                index.checked_sub(1)
+                                            };
+                                            if let Some(index) = index
+                                                && let Some(target) = entries.get(index).copied()
+                                            {
+                                                thread.reorder_follow_up(id, target, cx);
+                                            }
+                                        });
+                                        cx.stop_propagation();
+                                    },
+                                ))
+                        })
                         .child(
                             muted_button("promote", Some("arrow-up"), promote_label, theme)
                                 .debug_selector(move || format!("promote-queued-{id}"))
@@ -514,6 +609,36 @@ mod tests {
         assert!(cx.debug_bounds("queued-follow-up-2").is_some());
         let reveal = cx.debug_bounds("toggle-queued-messages").unwrap();
         cx.simulate_click(reveal.center(), gpui::Modifiers::default());
+
+        for (source, target, expected) in [(1, 0, [1, 0, 2, 3]), (0, 1, [0, 1, 2, 3])] {
+            let from = match source {
+                0 => "reorder-queued-0",
+                _ => "reorder-queued-1",
+            };
+            let to = match target {
+                0 => "queued-follow-up-0",
+                _ => "queued-follow-up-1",
+            };
+            let from = cx.debug_bounds(from).unwrap().center();
+            let to = cx.debug_bounds(to).unwrap().center();
+            cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_move(
+                from + point(px(8.), px(0.)),
+                Some(MouseButton::Left),
+                gpui::Modifiers::default(),
+            );
+            cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+            cx.run_until_parked();
+            let actual = view.read_with(cx, |view, cx| {
+                view.thread
+                    .read(cx)
+                    .waiting_follow_ups()
+                    .map(|entry| entry.id)
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(actual, expected);
+        }
 
         let thumbnail = cx.debug_bounds("queued-image-0-0").unwrap();
         cx.simulate_click(thumbnail.center(), gpui::Modifiers::default());

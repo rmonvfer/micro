@@ -4,7 +4,10 @@ use std::time::Duration;
 use micro_types::ThinkingLevel;
 use serde::Deserialize;
 
-use crate::catalog::{Catalog, Modality, ModelDef, WireApi, UNKNOWN_LIMIT};
+use crate::catalog::{
+    advertised_efforts, has_advertised_reasoning, Catalog, Modality, ModelDef, WireApi,
+    UNKNOWN_LIMIT,
+};
 use crate::cost::ModelCost;
 #[cfg(test)]
 use crate::cost::ModelPricingExt;
@@ -129,8 +132,12 @@ pub fn parse_openrouter(body: &str) -> Result<Vec<ModelDef>> {
         let architecture = model.architecture.unwrap_or_default();
         let pricing = model.pricing.unwrap_or_default();
         let top = model.top_provider.unwrap_or_default();
-        let mut thinking = BTreeMap::new();
-        if model.reasoning.unwrap_or_default().mandatory {
+        let reasoning = model.reasoning.unwrap_or_default();
+        let mut thinking = reasoning
+            .supported_efforts
+            .map(advertised_efforts)
+            .unwrap_or_default();
+        if reasoning.mandatory {
             thinking.insert(ThinkingLevel::Off.as_str().to_string(), None);
         }
         let input = modalities(architecture.input_modalities.iter().map(String::as_str));
@@ -152,7 +159,8 @@ pub fn parse_openrouter(body: &str) -> Result<Vec<ModelDef>> {
                 .or(model.context_length)
                 .unwrap_or(UNKNOWN_LIMIT),
             max_output_tokens: top.max_completion_tokens.unwrap_or(UNKNOWN_LIMIT),
-            reasoning: model.supported_parameters.iter().any(|p| p == "reasoning"),
+            reasoning: has_advertised_reasoning(&thinking)
+                || model.supported_parameters.iter().any(|p| p == "reasoning"),
             input,
             output: Vec::new(),
             headers: BTreeMap::new(),
@@ -214,6 +222,15 @@ pub fn parse_copilot(body: &str, base_url: &str) -> Result<Vec<ModelDef>> {
             if capabilities.supports.vision == Some(true) {
                 input.push(Modality::Image);
             }
+            let thinking = match &capabilities.supports.reasoning_effort {
+                serde_json::Value::Array(levels) => advertised_efforts(
+                    levels
+                        .iter()
+                        .filter_map(|level| level.as_str().map(str::to_owned)),
+                ),
+                serde_json::Value::Bool(false) => advertised_efforts([]),
+                _ => BTreeMap::new(),
+            };
             ModelDef {
                 api: copilot_api(&model.id),
                 name: model.name.unwrap_or_else(|| model.id.clone()),
@@ -222,7 +239,7 @@ pub fn parse_copilot(body: &str, base_url: &str) -> Result<Vec<ModelDef>> {
                 base_url: base_url.clone(),
                 context_window: limits.max_context_window_tokens.unwrap_or(UNKNOWN_LIMIT),
                 max_output_tokens: limits.max_output_tokens.unwrap_or(UNKNOWN_LIMIT),
-                reasoning: false,
+                reasoning: has_advertised_reasoning(&thinking),
                 input,
                 output: Vec::new(),
 
@@ -230,7 +247,7 @@ pub fn parse_copilot(body: &str, base_url: &str) -> Result<Vec<ModelDef>> {
                 aliases: Vec::new(),
                 cost: ModelCost::default(),
                 compat: Default::default(),
-                thinking: Default::default(),
+                thinking,
             }
         })
         .collect();
@@ -390,6 +407,8 @@ struct OpenRouterReasoning {
     /// Whether the model reasons on every request, refusing one that asks it not to.
     #[serde(default)]
     mandatory: bool,
+    #[serde(default)]
+    supported_efforts: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -469,6 +488,8 @@ struct CopilotSupports {
     tool_calls: Option<bool>,
     #[serde(default)]
     vision: Option<bool>,
+    #[serde(default)]
+    reasoning_effort: serde_json::Value,
 }
 
 #[cfg(test)]
@@ -778,6 +799,64 @@ mod tests {
         };
         assert!(!levels("z-ai/glm-5.3").contains(&ThinkingLevel::Off));
         assert!(levels("z-ai/glm-5.2").contains(&ThinkingLevel::Off));
+    }
+
+    #[test]
+    fn live_openrouter_efforts_replace_the_bundled_allowlist() {
+        let mut catalog = Catalog::bundled();
+        let models = parse_openrouter(
+            r#"{"data": [
+                {"id": "anthropic/claude-opus-5", "supported_parameters": ["tools", "reasoning"],
+                 "reasoning": {"mandatory": false, "supported_efforts": ["high", "low"]}},
+                {"id": "other/reasoner", "supported_parameters": ["tools", "reasoning"],
+                 "reasoning": {"mandatory": true, "supported_efforts": ["none", "high"]}}
+            ]}"#,
+        )
+        .unwrap();
+        catalog.merge_listing(models);
+        let levels = |id| {
+            catalog
+                .get(OPENROUTER_PROVIDER, id)
+                .unwrap()
+                .thinking_levels()
+        };
+        assert_eq!(
+            levels("anthropic/claude-opus-5"),
+            [ThinkingLevel::Low, ThinkingLevel::High]
+        );
+        assert_eq!(levels("other/reasoner"), [ThinkingLevel::High]);
+    }
+
+    #[test]
+    fn copilot_uses_advertised_efforts_and_keeps_catalog_efforts_when_unspecified() {
+        let mut catalog = Catalog::bundled();
+        let id = "claude-opus-5.5";
+        let before = catalog.get(COPILOT_PROVIDER, id).unwrap().thinking_levels();
+        assert!(before.len() > 1);
+        let models = parse_copilot(
+            r#"{"data": [
+                {"id":"claude-opus-5.5","model_picker_enabled":true,
+                 "capabilities":{"supports":{"reasoning_effort":true}}},
+                {"id":"gpt-5-account","model_picker_enabled":true,
+                 "capabilities":{"supports":{"reasoning_effort":["none","medium","xhigh"]}}},
+                {"id":"gpt-5.6-terra","model_picker_enabled":true,
+                 "capabilities":{"supports":{"reasoning_effort":false}}}
+            ]}"#,
+            COPILOT_BASE_URL,
+        )
+        .unwrap();
+        catalog.merge_listing(models);
+        let levels = |id| catalog.get(COPILOT_PROVIDER, id).unwrap().thinking_levels();
+        assert_eq!(levels(id), before);
+        assert_eq!(
+            levels("gpt-5-account"),
+            [
+                ThinkingLevel::Off,
+                ThinkingLevel::Medium,
+                ThinkingLevel::XHigh
+            ]
+        );
+        assert_eq!(levels("gpt-5.6-terra"), [ThinkingLevel::Off]);
     }
 
     #[test]

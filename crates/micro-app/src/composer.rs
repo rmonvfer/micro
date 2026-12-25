@@ -1,6 +1,11 @@
-use std::{ops::Range, path::PathBuf};
+mod height;
+
+use std::{ops::Range, path::PathBuf, sync::Arc};
+
+use height::HeightMotion;
 
 use crate::{
+    mentions::{self, FileIndex},
     settings::SettingsStore,
     text_buffer::{
         clamp_offset, line_end, line_start, next_grapheme_boundary, next_word_end,
@@ -65,17 +70,21 @@ pub const KEY_CONTEXT: &str = "Composer";
 
 /// Height at which the editor starts scrolling within the card.
 const MAX_TEXT_HEIGHT: Pixels = px(208.);
+const MAX_EXPANDED_TEXT_HEIGHT: Pixels = px(440.);
 const PROMPT_LEADING: f32 = 1.625;
 const CURSOR_WIDTH: Pixels = px(1.5);
 /// Width of the highlight drawn for a selected line break.
 const NEWLINE_SELECTION_WIDTH: Pixels = px(4.);
 const PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES: usize = 32 * 1024;
 
+pub(crate) struct ProjectFileDrag(pub PathBuf);
+
 pub enum ComposerEvent {
     Submit,
     AlternateSubmit,
     Cancel,
     Changed,
+    HoveredMention(Option<String>),
     /// Up, while navigation is intercepted.
     MoveUp,
     /// Down, while navigation is intercepted.
@@ -118,6 +127,10 @@ pub struct Composer {
     intercept_navigation: bool,
     chat_shortcuts: bool,
     source_editor: bool,
+    height_motion: Option<HeightMotion>,
+    expanded: bool,
+    mention_index: Option<Arc<FileIndex>>,
+    hovered_mention: Option<String>,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -148,6 +161,10 @@ impl Composer {
             intercept_navigation: false,
             chat_shortcuts: false,
             source_editor: false,
+            height_motion: None,
+            expanded: false,
+            mention_index: None,
+            hovered_mention: None,
         }
     }
 
@@ -155,6 +172,13 @@ impl Composer {
         Self {
             chat_shortcuts: true,
             ..Self::new(placeholder, cx)
+        }
+    }
+
+    pub fn for_prompt(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self {
+            height_motion: Some(HeightMotion::default()),
+            ..Self::for_chat(placeholder, cx)
         }
     }
 
@@ -172,13 +196,12 @@ impl Composer {
     /// Replace the content and place the cursor at its end.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.content = normalize_newlines(&text.into());
+        if let Some(motion) = &mut self.height_motion {
+            *motion = HeightMotion::default();
+        }
         self.marked_range = None;
         self.move_to(self.content.len(), cx);
         self.edited(cx);
-    }
-
-    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
-        self.bounds
     }
 
     pub fn set_placeholder(
@@ -192,6 +215,47 @@ impl Composer {
 
     pub fn is_empty(&self) -> bool {
         self.content.is_empty()
+    }
+
+    pub(crate) fn is_expanded(&self) -> bool {
+        self.expanded
+    }
+
+    pub(crate) fn toggle_expanded(&mut self, cx: &mut Context<Self>) {
+        self.expanded = !self.expanded;
+        self.autoscroll = true;
+        cx.notify();
+    }
+
+    pub(crate) fn set_mention_index(
+        &mut self,
+        index: Option<Arc<FileIndex>>,
+        cx: &mut Context<Self>,
+    ) {
+        let unchanged = match (&self.mention_index, &index) {
+            (Some(current), Some(next)) => Arc::ptr_eq(current, next),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        self.mention_index = index;
+        self.hover_mention(None, cx);
+        cx.notify();
+    }
+
+    fn hover_mention(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if self.hovered_mention != path {
+            self.hovered_mention = path;
+            cx.emit(ComposerEvent::HoveredMention(self.hovered_mention.clone()));
+        }
+    }
+
+    fn file_mentions(&self) -> impl Iterator<Item = (Range<usize>, &str)> {
+        self.mention_index.iter().flat_map(|index| {
+            mentions::paths(&self.content).filter(|(_, path)| index.contains_mention(path))
+        })
     }
 
     /// Byte offset of the cursor.
@@ -216,6 +280,7 @@ impl Composer {
 
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.autoscroll = true;
+        self.hover_mention(None, cx);
         cx.emit(ComposerEvent::Changed);
         cx.notify();
     }
@@ -605,6 +670,13 @@ impl Composer {
             let (index, at_row_start) = self.index_for_position(event.position);
             self.select_to(index, cx);
             self.prefer_row_start = at_row_start;
+        } else if self.mention_index.is_some() {
+            let (index, _) = self.index_for_position(event.position);
+            let path = self
+                .file_mentions()
+                .find(|(range, path)| range.contains(&index) && !path.ends_with('/'))
+                .map(|(_, path)| path.to_owned());
+            self.hover_mention(path, cx);
         }
     }
 
@@ -614,7 +686,7 @@ impl Composer {
         }
         let delta = event
             .delta
-            .pixel_delta(px(SettingsStore::get(cx).ui_font_size) * PROMPT_LEADING)
+            .pixel_delta(SettingsStore::ui_rem_size(cx) * PROMPT_LEADING)
             .y;
         let scroll_top = (self.scroll_top - delta).clamp(Pixels::ZERO, self.max_scroll);
         if scroll_top != self.scroll_top {
@@ -854,6 +926,7 @@ impl EntityInputHandler for Composer {
 impl Render for Composer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("composer-input")
             .key_context(KEY_CONTEXT)
             .when(self.source_editor, |editor| editor.h_full())
             .track_focus(&self.focus_handle)
@@ -896,6 +969,25 @@ impl Render for Composer {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::tab))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    crate::edit_menu::show(
+                        &this.focus_handle,
+                        !this.selected_range.is_empty(),
+                        !this.content.is_empty(),
+                        [
+                            Box::new(Cut),
+                            Box::new(Copy),
+                            Box::new(Paste),
+                            Box::new(SelectAll),
+                        ],
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.selecting = false),
@@ -905,6 +997,11 @@ impl Render for Composer {
                 cx.listener(|this, _, _, _| this.selecting = false),
             )
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered {
+                    this.hover_mention(None, cx);
+                }
+            }))
             .on_scroll(cx.listener(Self::on_scroll))
             .w_full()
             .child(ComposerElement {
@@ -1215,15 +1312,49 @@ impl ComposerElement {
             .into_iter()
             .filter(|run| run.len > 0)
             .collect(),
+            None if !is_placeholder && composer.mention_index.is_some() => {
+                let mut runs = Vec::new();
+                let mut offset = 0;
+                for (range, _) in composer.file_mentions() {
+                    if range.start > offset {
+                        runs.push(TextRun {
+                            len: range.start - offset,
+                            ..base_run.clone()
+                        });
+                    }
+                    runs.push(TextRun {
+                        len: range.len(),
+                        color: theme.text_accent,
+                        ..base_run.clone()
+                    });
+                    offset = range.end;
+                }
+                if offset < text.len() {
+                    runs.push(TextRun {
+                        len: text.len() - offset,
+                        ..base_run
+                    });
+                }
+                runs
+            }
             None => vec![base_run],
         };
         DisplayText {
             text,
             runs,
             is_placeholder,
-            font_size: px(SettingsStore::get(cx).ui_font_size),
+            font_size: theme::sizes::CHAT_TEXT_SIZE.to_pixels(SettingsStore::ui_rem_size(cx)),
         }
     }
+}
+
+fn prompt_height(height: Pixels, expanded: bool, window: &Window, cx: &App) -> Pixels {
+    let minimum = SettingsStore::ui_rem_size(cx) * 2.75;
+    if expanded {
+        return (window.viewport_size().height * 0.58).clamp(minimum, MAX_EXPANDED_TEXT_HEIGHT);
+    }
+    let maximum = (window.viewport_size().height * 0.36).clamp(minimum, MAX_TEXT_HEIGHT);
+    height.clamp(minimum, maximum)
 }
 
 impl Element for ComposerElement {
@@ -1249,13 +1380,16 @@ impl Element for ComposerElement {
         let text = display.text.clone();
         let runs = display.runs.clone();
         let font_size = display.font_size;
+        let composer = self.composer.read(cx);
+        let motion = composer.height_motion;
+        let expanded = composer.expanded;
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        if self.composer.read(cx).source_editor {
+        if composer.source_editor {
             style.size.height = relative(1.).into();
         }
         let layout_id =
-            window.request_measured_layout(style, move |known, available, window, _| {
+            window.request_measured_layout(style, move |known, available, window, cx| {
                 let width = known.width.or(match available.width {
                     AvailableSpace::Definite(width) => Some(width),
                     _ => None,
@@ -1270,10 +1404,18 @@ impl Element for ComposerElement {
                             .sum()
                     })
                     .unwrap_or(1);
-                size(
-                    width.unwrap_or(Pixels::ZERO),
-                    (font_size * PROMPT_LEADING * rows.max(1) as f32).min(MAX_TEXT_HEIGHT),
-                )
+                let height = font_size * PROMPT_LEADING * rows.max(1) as f32;
+                let height = if let (Some(motion), Some(width)) = (&motion, width) {
+                    motion.height(
+                        width,
+                        prompt_height(height, expanded, window, cx),
+                        cx.reduce_motion(),
+                        cx.background_executor().now(),
+                    )
+                } else {
+                    height.min(MAX_TEXT_HEIGHT)
+                };
+                size(width.unwrap_or(Pixels::ZERO), height)
             });
         (layout_id, display)
     }
@@ -1306,14 +1448,26 @@ impl Element for ComposerElement {
         let focused = self.composer.read(cx).focus_handle.is_focused(window);
         let is_placeholder = display.is_placeholder;
 
-        self.composer.update(cx, |composer, _| {
+        self.composer.update(cx, |composer, cx| {
+            let target = prompt_height(layout.content_height(), composer.expanded, window, cx);
+            let animating_height = composer.height_motion.as_mut().is_some_and(|motion| {
+                motion.commit(
+                    bounds.size.width,
+                    target,
+                    cx.reduce_motion(),
+                    cx.background_executor().now(),
+                )
+            });
+            if animating_height {
+                window.request_animation_frame();
+            }
             let cursor = composer.cursor_offset();
             let cursor_position = if is_placeholder {
                 point(Pixels::ZERO, Pixels::ZERO)
             } else {
                 layout.position_for_offset(cursor, composer.prefer_row_start)
             };
-            if composer.autoscroll {
+            if composer.autoscroll || (animating_height && focused) {
                 if cursor_position.y < composer.scroll_top {
                     composer.scroll_top = cursor_position.y;
                 } else if cursor_position.y + layout.line_height

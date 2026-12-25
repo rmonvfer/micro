@@ -1,4 +1,6 @@
 use super::*;
+use crate::components::TruncateText;
+use crate::theme::{DynamicSpacing, LabelSize};
 
 pub(super) struct FileReadResult<'a> {
     path: &'a str,
@@ -62,11 +64,11 @@ impl<'a> FileReadResult<'a> {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .border_b_1()
             .border_color(theme.hairline())
-            .px(px(10.))
-            .py(px(6.))
+            .px(theme.spacing(DynamicSpacing::Base08))
+            .py(theme.spacing(DynamicSpacing::Base06))
             .child(
                 div()
                     .min_w_0()
@@ -74,8 +76,7 @@ impl<'a> FileReadResult<'a> {
                     .items_center()
                     .child(
                         div()
-                            .min_w_0()
-                            .truncate()
+                            .truncate_text()
                             .text_color(theme.text_muted)
                             .child(directory.to_owned()),
                     )
@@ -83,7 +84,7 @@ impl<'a> FileReadResult<'a> {
                         div()
                             .max_w_full()
                             .flex_shrink_0()
-                            .truncate()
+                            .truncate_text()
                             .text_color(theme.text)
                             .child(name.to_owned()),
                     ),
@@ -103,8 +104,8 @@ impl<'a> FileReadResult<'a> {
             .track_scroll(handle)
             .overflow_y_scroll()
             .max_h(px(256.))
-            .px(px(10.))
-            .py(px(6.))
+            .px(theme.spacing(DynamicSpacing::Base08))
+            .py(theme.spacing(DynamicSpacing::Base06))
             .w_full()
             .min_w_0()
             .children(self.lines.into_iter().zip(per_line).enumerate().map(
@@ -114,7 +115,7 @@ impl<'a> FileReadResult<'a> {
                         .w_full()
                         .flex()
                         .items_start()
-                        .gap(px(12.))
+                        .gap(theme.spacing(DynamicSpacing::Base12))
                         .child(
                             div()
                                 .flex_none()
@@ -124,7 +125,7 @@ impl<'a> FileReadResult<'a> {
                         .child(
                             div()
                                 .min_w_0()
-                                .min_h(px(17.875))
+                                .min_h(LabelSize::Small.rems() * 1.625)
                                 .flex_1()
                                 .text_color(theme.code_foreground())
                                 .child(StyledText::new(line.to_owned()).with_highlights(spans)),
@@ -134,7 +135,7 @@ impl<'a> FileReadResult<'a> {
         mono(theme, font)
             .min_w_0()
             .w_full()
-            .rounded(theme::RADIUS_LG)
+            .rounded(theme::sizes::RADIUS_LG)
             .border_1()
             .border_color(theme.hairline())
             .bg(theme.code_background())

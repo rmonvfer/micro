@@ -1,22 +1,50 @@
+use crate::{
+    components::{icon, reveal},
+    theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize},
+};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use gpui::{
-    anchored, deferred, div, point, prelude::*, px, AnyElement, Bounds, Context, CursorStyle,
-    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Role,
-    Window,
+    anchored, deferred, div, point, prelude::*, px, AnyElement, Bounds, ClickEvent, Context,
+    CursorStyle, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, Role, Window,
 };
 
 use super::{controls::DetailsSection, Density, ThreadDetails};
 use crate::{
-    components::elevated_shadow,
     settings::{Settings, SettingsStore},
     theme::{self, Theme},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Group {
+pub(super) enum Group {
     Workspace,
-    VersionControl,
+    Changes,
+    Activity,
+}
+
+impl Group {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::Changes => "changes",
+            Self::Activity => "activity",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Workspace => "Workspace",
+            Self::Changes => "Changes",
+            Self::Activity => "Activity",
+        }
+    }
+
+    pub(super) fn collapsed(self, cx: &gpui::App) -> bool {
+        SettingsStore::get(cx)
+            .thread_details_collapsed_sections
+            .contains(self.key())
+    }
 }
 
 macro_rules! block_ids {
@@ -50,24 +78,31 @@ block_ids![
         Branch,
         "branch",
         "Branch and pull request",
-        Some(Group::VersionControl)
+        Some(Group::Workspace)
     ),
-    (Git, "git", "Git actions", Some(Group::VersionControl)),
+    (Git, "git", "Git actions", Some(Group::Changes)),
     (
         Repositories,
         "repositories",
         "Repositories",
-        Some(Group::VersionControl)
+        Some(Group::Workspace)
     ),
-    (Servers, "servers", "Servers", None),
-    (Automations, "automations", "Automations", None),
+    (Agent, "agent", "Current agent", Some(Group::Activity)),
+    (Terminals, "terminals", "Terminals", Some(Group::Activity)),
+    (Servers, "servers", "Servers", Some(Group::Activity)),
+    (
+        Automations,
+        "automations",
+        "Automations",
+        Some(Group::Activity)
+    ),
     (
         Relationships,
         "relationships",
         "Lineage and side chats",
-        None
+        Some(Group::Activity)
     ),
-    (Tasks, "tasks", "Agent tasks", None),
+    (Tasks, "tasks", "Agent tasks", Some(Group::Activity)),
     (Usage, "usage", "Usage limits", None),
     (Context, "context", "Context window", None),
     (MachineLoad, "machineLoad", "Machine load", None),
@@ -101,10 +136,36 @@ impl BlockId {
             return;
         }
         let mut order = Self::resolve(&settings.thread_details_order);
-        let source = order.iter().position(|&item| item == self).unwrap();
-        let target = order.iter().position(|&item| item == target).unwrap();
-        order.remove(source);
-        order.insert(target, self);
+        if self.group().is_some() && self.group() == target.group() {
+            let from = order.iter().position(|&item| item == self).unwrap();
+            let to = order.iter().position(|&item| item == target).unwrap();
+            order.remove(from);
+            order.insert(to, self);
+        } else {
+            let mut sections: Vec<Vec<Self>> = Vec::new();
+            for id in order {
+                let group = id.group();
+                if let Some(section) = sections
+                    .iter_mut()
+                    .find(|section| group.is_some() && section[0].group() == group)
+                {
+                    section.push(id);
+                } else {
+                    sections.push(vec![id]);
+                }
+            }
+            let from = sections
+                .iter()
+                .position(|unit| unit.contains(&self))
+                .unwrap();
+            let to = sections
+                .iter()
+                .position(|unit| unit.contains(&target))
+                .unwrap();
+            let moved = sections.remove(from);
+            sections.insert(to, moved);
+            order = sections.into_iter().flatten().collect();
+        }
         settings.thread_details_order = if order == Self::DEFAULT {
             Vec::new()
         } else {
@@ -141,14 +202,15 @@ impl CardUnit {
                 continue;
             };
             let block = BlockContent { id, sections };
-            if let Some(last) = units.last_mut()
-                && last.group.is_some()
-                && last.group == id.group()
+            let group = id.group();
+            if let Some(unit) = units
+                .iter_mut()
+                .find(|unit| group.is_some() && unit.group == group)
             {
-                last.blocks.push(block);
+                unit.blocks.push(block);
             } else {
                 units.push(Self {
-                    group: id.group(),
+                    group,
                     blocks: vec![block],
                 });
             }
@@ -156,20 +218,30 @@ impl CardUnit {
         units
     }
 
-    pub(super) fn fitting_height(&self) -> Pixels {
-        if self.group.is_some() {
-            let rows = self
-                .blocks
-                .iter()
-                .flat_map(|b| &b.sections)
-                .map(|s| s.rows.len())
-                .sum::<usize>();
-            return px(18. + rows as f32 * 32.);
+    pub(super) fn fitting_height(&self, theme: &Theme, cx: &gpui::App) -> Pixels {
+        let sections = self.blocks.iter().flat_map(|b| &b.sections);
+        let Some(group) = self.group else {
+            return sections.map(|section| section.fitting_height(theme)).sum();
+        };
+        let header = ButtonSize::Medium.rems().to_pixels(theme.ui_rem_size)
+            + theme
+                .spacing(DynamicSpacing::Base04)
+                .to_pixels(theme.ui_rem_size)
+                * 2.;
+        if group.collapsed(cx) {
+            return header;
         }
-        self.blocks
-            .iter()
-            .flat_map(|b| &b.sections)
-            .fold(px(0.), |height, section| height + section.fitting_height())
+        if group == Group::Activity {
+            return header
+                + sections
+                    .map(|section| section.fitting_height(theme))
+                    .sum::<Pixels>();
+        }
+        let rows = sections.map(|section| section.rows.len()).sum::<usize>();
+        let padding = theme
+            .spacing(DynamicSpacing::Base08)
+            .to_pixels(theme.ui_rem_size);
+        header + padding + ButtonSize::Medium.rems().to_pixels(theme.ui_rem_size) * rows as f32
     }
 
     pub(super) fn ids(&self) -> impl Iterator<Item = BlockId> + '_ {
@@ -185,18 +257,86 @@ impl CardUnit {
         cx: &Context<ThreadDetails>,
     ) -> AnyElement {
         let grouped = self.group.is_some();
-        let separated =
-            separated && (self.group != Some(Group::VersionControl) || density == Density::Full);
-        div()
+        let show_section_titles = self.group.is_none_or(|group| group == Group::Activity);
+        let collapsed = self.group.is_some_and(|group| group.collapsed(cx));
+        let header = self.group.map(|group| {
+            let key = group.key();
+            let hover = theme.control_hover();
+            let header_padding = theme.spacing(DynamicSpacing::Base04);
+            let label_padding = if group == Group::Activity {
+                theme.spacing(DynamicSpacing::Base08) - header_padding
+            } else {
+                header_padding
+            };
+            div()
+                .debug_selector(move || format!("details-header-{key}"))
+                .p(header_padding)
+                .child(
+                    div()
+                        .id(format!("details-section-{key}"))
+                        .debug_selector(move || format!("details-section-{key}"))
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .aria_label(group.label())
+                        .aria_expanded(!collapsed)
+                        .flex()
+                        .items_center()
+                        .gap(theme.spacing(DynamicSpacing::Base06))
+                        .h(ButtonSize::Medium.rems())
+                        .px(label_padding)
+                        .rounded(theme::sizes::RADIUS_SM)
+                        .text_size(LabelSize::Small.rems())
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_muted)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .focus_visible(move |style| style.bg(hover))
+                        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                            SettingsStore::update(cx, |settings| {
+                                if !settings.thread_details_collapsed_sections.remove(key) {
+                                    settings
+                                        .thread_details_collapsed_sections
+                                        .insert(key.to_owned());
+                                }
+                            });
+                            view.menu = None;
+                            view.sorting.cancel();
+                            cx.notify();
+                        }))
+                        .child(icon(
+                            if collapsed {
+                                "chevron-right"
+                            } else {
+                                "chevron-down"
+                            },
+                            IconSize::XSmall.rems(),
+                            theme.text_muted,
+                        ))
+                        .child(
+                            div()
+                                .debug_selector(move || format!("details-header-label-{key}"))
+                                .child(group.label()),
+                        ),
+                )
+        });
+        if collapsed {
+            return div()
+                .when(separated, |unit| {
+                    unit.border_t_1().border_color(theme.hairline())
+                })
+                .children(header)
+                .into_any_element();
+        }
+        let body = div()
+            .min_w_0()
             .flex()
-            .flex_none()
             .flex_col()
-            .when(separated, |unit| {
-                unit.border_t_1().border_color(theme.hairline())
+            .when(grouped && !show_section_titles, |unit| {
+                unit.px(theme.spacing(DynamicSpacing::Base08))
+                    .pb(theme.spacing(DynamicSpacing::Base08))
             })
-            .when(grouped, |unit| unit.px(px(8.)).pt(px(8.)).pb(px(10.)))
             .children(self.blocks.into_iter().map(|block| {
-                let body = if grouped {
+                let body = if !show_section_titles {
                     div()
                         .flex()
                         .flex_col()
@@ -216,7 +356,21 @@ impl CardUnit {
                         .into_any_element()
                 };
                 view.sortable_block(block.id, density, body, theme, cx)
-            }))
+            }));
+        let body = if let Some(group) = self.group {
+            reveal(format!("details-section-content-{}", group.key()), body, cx)
+        } else {
+            body.into_any_element()
+        };
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .when(separated, |unit| {
+                unit.border_t_1().border_color(theme.hairline())
+            })
+            .children(header)
+            .child(body)
             .into_any_element()
     }
 }
@@ -256,8 +410,12 @@ impl BlockSorting {
         }
     }
 
-    pub(super) fn set_visible(&mut self, units: &[CardUnit]) {
-        self.visible = units.iter().flat_map(CardUnit::ids).collect();
+    pub(super) fn set_visible(&mut self, units: &[CardUnit], cx: &gpui::App) {
+        self.visible = units
+            .iter()
+            .filter(|unit| unit.group.is_none_or(|group| !group.collapsed(cx)))
+            .flat_map(CardUnit::ids)
+            .collect();
         if self
             .active
             .is_some_and(|s| !self.visible.contains(&s.source) || !self.visible.contains(&s.target))
@@ -275,16 +433,21 @@ impl BlockSorting {
     }
 }
 
-fn grip(color: gpui::Hsla) -> impl IntoElement {
+fn grip(theme: &Theme) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(theme.spacing(DynamicSpacing::Base02))
         .children((0..3).map(|_| {
             div()
                 .flex()
-                .gap(px(2.))
-                .children((0..2).map(|_| div().size(px(2.)).rounded_full().bg(color)))
+                .gap(theme.spacing(DynamicSpacing::Base02))
+                .children((0..2).map(|_| {
+                    div()
+                        .size(gpui::rems(0.125))
+                        .rounded_full()
+                        .bg(theme.text_muted)
+                }))
         }))
 }
 
@@ -297,7 +460,7 @@ impl ThreadDetails {
         theme: &Theme,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let grouped = id.group().is_some();
+        let grouped = id.group().is_some_and(|group| group != Group::Activity);
         let compact = matches!(id, BlockId::Usage | BlockId::Context | BlockId::MachineLoad)
             || (id == BlockId::Tasks && density != Density::Full);
         let group = format!("thread-details-block-{}", id.key());
@@ -314,6 +477,13 @@ impl ThreadDetails {
             });
         let tracked = self.sorting.bounds.clone();
         let key = id.key();
+        // Section and row padding form the gutter. Grouped blocks already sit
+        // inside the section inset, so their handles extend into that padding.
+        let inset = theme
+            .spacing(DynamicSpacing::Base08)
+            .to_pixels(theme.ui_rem_size);
+        let gutter = (inset * 2.).max(theme.ui_rem_size);
+        let agent = id == BlockId::Agent;
         let handle = div()
             .id(format!("details-grip-{key}"))
             .debug_selector(move || format!("details-grip-{key}"))
@@ -326,14 +496,15 @@ impl ThreadDetails {
             .aria_position_in_set(self.sorting.visible.iter().position(|&block| block == id).unwrap_or_default() + 1)
             .aria_size_of_set(self.sorting.visible.len())
             .absolute()
-            .left(if grouped { px(-8.) } else { px(0.) })
-            .top(if grouped { px(0.) } else { px(8.) })
-            .w(px(10.))
-            .h(if compact {px(24.)} else {px(32.)})
+            .left(if grouped { -inset } else { px(0.) })
+            .top(if grouped || agent { px(0.) } else { inset })
+            .when(agent, |handle| handle.left(inset).bg(theme.elevated_surface))
+            .w(if agent { IconSize::XSmall.px(theme) } else { gutter })
+            .h(if agent {ButtonSize::Compact.rems()} else if compact {ButtonSize::Default.rems()} else {ButtonSize::Medium.rems()})
             .flex()
             .items_center()
             .justify_center()
-            .rounded(theme::RADIUS_SM)
+            .rounded(theme::sizes::RADIUS_SM)
             .cursor(CursorStyle::OpenHand)
             .opacity(if dragging { 1. } else { 0. })
             .group_hover(group.clone(), |style| style.opacity(1.))
@@ -344,7 +515,7 @@ impl ThreadDetails {
             .on_mouse_down(MouseButton::Left, cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                 view.begin_pointer_move(id, event.position, window, cx);
             }))
-            .child(grip(theme.text_muted));
+            .child(grip(theme));
         div()
             .on_children_prepainted(move |children, _, _| {
                 if let Some(bounds) = children.first() {
@@ -359,6 +530,7 @@ impl ThreadDetails {
             .child(
                 div()
                     .min_w_0()
+                    .when(!agent, |body| body.pl(gutter - inset * 2.))
                     .when(dragging, |body| body.opacity(0.4))
                     .child(content),
             )
@@ -370,7 +542,7 @@ impl ThreadDetails {
                         .left(px(8.))
                         .right(px(8.))
                         .h(px(2.))
-                        .rounded(theme::RADIUS_SM)
+                        .rounded(theme::sizes::RADIUS_SM)
                         .bg(theme.text_accent)
                         .debug_selector(move || format!("details-drop-{key}"))
                         .when(after, |line| line.bottom(px(-1.)))
@@ -577,17 +749,21 @@ impl ThreadDetails {
                         .left(pointer.bounds.left())
                         .top(top)
                         .flex()
-                        .h(px(32.))
-                        .px(px(10.))
-                        .gap(px(8.))
+                        .h(ButtonSize::Medium.rems())
+                        .px(theme.spacing(DynamicSpacing::Base08))
+                        .gap(theme.spacing(DynamicSpacing::Base08))
                         .items_center()
-                        .rounded(theme::RADIUS_MD)
+                        .rounded(theme::sizes::RADIUS_MD)
                         .border_1()
                         .border_color(theme.hairline())
                         .bg(theme.menu_surface())
-                        .shadow(elevated_shadow())
-                        .child(grip(theme.text_muted))
-                        .child(div().text_size(px(13.)).child(moving.source.label())),
+                        .shadow(crate::theme::Elevation::ElevatedSurface.shadow(theme))
+                        .child(grip(theme))
+                        .child(
+                            div()
+                                .text_size(LabelSize::Small.rems())
+                                .child(moving.source.label()),
+                        ),
                 )
             });
         Some(
@@ -716,7 +892,7 @@ mod tests {
         second.simulate_keystrokes("space down enter");
         let branch = second.debug_bounds("details-block-branch").unwrap();
         let script = second.debug_bounds("details-block-scripts").unwrap();
-        assert!(script.top() > branch.bottom());
+        assert!(script.top() >= branch.bottom());
         second.simulate_mouse_down(script.center(), MouseButton::Right, Modifiers::default());
         second.simulate_mouse_up(script.center(), MouseButton::Right, Modifiers::default());
         let reset = second.debug_bounds("thread-reset-details").unwrap();
@@ -728,7 +904,7 @@ mod tests {
                 .debug_bounds("details-block-scripts")
                 .unwrap()
                 .bottom()
-                < second.debug_bounds("details-block-branch").unwrap().top()
+                <= second.debug_bounds("details-block-branch").unwrap().top()
         );
     }
 }

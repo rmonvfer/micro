@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    components::KeyBinding,
+    theme::{DynamicSpacing, LabelSize},
+};
 
 impl Workspace {
     pub(in crate::workspace) fn render_surface_launcher(
@@ -6,6 +10,7 @@ impl Workspace {
         limit: Pixels,
         compact: bool,
         reserve_native_controls: bool,
+        title_bar_height: Pixels,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -23,9 +28,9 @@ impl Workspace {
             } else {
                 self.diff_width.min(limit)
             })
-            .bg(theme.surface)
+            .bg(theme.panel_background)
             .border_l_1()
-            .border_color(theme.hairline())
+            .border_color(theme.border)
             .track_focus(&self.launcher_focus)
             .on_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
@@ -61,26 +66,29 @@ impl Workspace {
                 }),
             )
             .child(
-                titlebar_region("surface-launcher-header", !compact, cx)
+                titlebar_region("surface-launcher-header", true, cx)
+                    .debug_selector(|| "surface-launcher-header".into())
+                    .relative()
                     .flex()
                     .flex_none()
-                    .h(theme::TITLEBAR_HEIGHT)
+                    .h(title_bar_height)
                     .items_center()
                     .justify_end()
-                    .border_b_1()
-                    .border_color(theme.hairline())
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(1.))
+                            .bg(theme.border),
+                    )
                     .when(reserve_native_controls, |header| {
-                        header.pl(theme::TRAFFIC_LIGHT_PADDING + px(44.))
+                        header.pl(
+                            crate::workspace::workspace_header::sidebar_collapsed_chrome_width(cx),
+                        )
                     })
-                    .pr(px(12.))
-                    .when(compact, |header| {
-                        header.child(self.render_header_controls(
-                            HeaderControlsPlacement::Sheet,
-                            self.details_popover_open,
-                            theme,
-                            cx,
-                        ))
-                    }),
+                    .pr(theme.spacing(DynamicSpacing::Base06)),
             )
             .child(
                 div()
@@ -88,23 +96,23 @@ impl Workspace {
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .px(px(24.))
-                    .pb(theme::TITLEBAR_HEIGHT)
+                    .px(theme.spacing(DynamicSpacing::Base06))
+                    .pb(title_bar_height)
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .w_full()
                             .max_w(px(320.))
-                            .py(px(24.))
-                            .gap(px(2.))
+                            .py(theme.spacing(DynamicSpacing::Base16))
+                            .gap(theme.spacing(DynamicSpacing::Base04))
                             .child(
                                 div()
                                     .text_center()
-                                    .mb(px(10.))
-                                    .text_size(px(14.))
+                                    .mb(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                                    .text_size(LabelSize::Default.rems())
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child("Open a surface"),
+                                    .child("Open in this panel"),
                             )
                             .children(SurfaceTab::launcher_options(has_project, side_chat).map(
                                 |tab| {
@@ -114,12 +122,24 @@ impl Workspace {
                                     }
                                     .render(theme, cx)
                                 },
-                            )),
+                            ))
+                            .when(!has_project, |list| {
+                                list.child(
+                                    crate::components::button(
+                                        "launcher-add-project",
+                                        Some("folder"),
+                                        "Add project for files and diffs",
+                                        theme,
+                                    )
+                                    .on_click(cx.listener(
+                                        |w, _, window, cx| {
+                                            w.add_project(&crate::workspace::AddProject, window, cx)
+                                        },
+                                    )),
+                                )
+                            }),
                     ),
             )
-            .when(!compact, |panel| {
-                panel.child(self.render_resize_handle(Resizing::Diff, theme, cx))
-            })
             .into_any_element()
     }
 
@@ -200,15 +220,7 @@ impl Workspace {
                             row.bg(theme.control_active())
                         })
                         .child(div().flex_1())
-                        .child(
-                            div()
-                                .px(px(5.))
-                                .rounded(theme::RADIUS_SM)
-                                .bg(theme.badge_fill())
-                                .text_size(theme::TEXT_SMALL)
-                                .text_color(theme.text_muted)
-                                .child(tab.shortcut()),
-                        )
+                        .child(KeyBinding::new(tab.shortcut()).render(theme))
                         .on_click(cx.listener(
                             move |this, _, window, cx| this.select_surface(tab, window, cx),
                         ))
@@ -445,51 +457,84 @@ impl Workspace {
                 SurfaceTab::NewSideChat => false,
             });
             let tabs = RightPanelTabs::new(open, self.surface_tab)?;
-            let view: gpui::AnyView = match tabs.active {
+            let view: Option<gpui::AnyView> = match tabs.active {
                 SurfaceTab::NewSideChat => return None,
                 SurfaceTab::SideChat(id) => {
                     let thread = self.threads.get(&id)?.clone();
-                    let view = self.thread_view(&thread, window, cx);
-                    let width = if compact {
-                        width
+                    if self.conversation_shown(&thread, cx) {
+                        None
                     } else {
-                        panel_width.min(width)
-                    };
-                    view.update(cx, |chat, cx| chat.set_canvas_width(width, true, cx));
-                    view.into()
+                        let view = self.thread_view(&thread, window, cx);
+                        let width = if compact {
+                            width
+                        } else {
+                            panel_width.min(width)
+                        };
+                        view.update(cx, |chat, cx| chat.set_canvas_width(width, true, cx));
+                        Some(view.into())
+                    }
                 }
-                SurfaceTab::Diff => diff?.into(),
-                SurfaceTab::Browser(id) => self.surface_tools.browsers.get(&id)?.0.clone().into(),
-                SurfaceTab::Device(id) => self.surface_tools.devices.get(&id)?.0.clone().into(),
-                SurfaceTab::Files => self.surface_tools.files.as_ref()?.0.clone().into(),
-                SurfaceTab::File(id) => self.surface_tools.previews.get(&id)?.clone().into(),
-                SurfaceTab::Terminal => terminal?.into_view(),
+                SurfaceTab::Diff => Some(diff?.into()),
+                SurfaceTab::Browser(id) => {
+                    Some(self.surface_tools.browsers.get(&id)?.0.clone().into())
+                }
+                SurfaceTab::Device(id) => {
+                    Some(self.surface_tools.devices.get(&id)?.0.clone().into())
+                }
+                SurfaceTab::Files => Some(self.surface_tools.files.as_ref()?.0.clone().into()),
+                SurfaceTab::File(id) => Some(self.surface_tools.previews.get(&id)?.clone().into()),
+                SurfaceTab::Terminal => Some(terminal?.into_view()),
             };
             self.surface_tools.motion_content = Some((tabs.clone(), view.clone()));
             (tabs, view)
         };
         let active = tabs.active;
-        let edge = if active == SurfaceTab::Terminal {
-            Resizing::TerminalSide
-        } else {
-            Resizing::Diff
-        };
+        let title_bar_height = theme::title_bar_height(window);
         let content = match active {
-            SurfaceTab::SideChat(_) => div()
+            SurfaceTab::SideChat(id) => div()
                 .id("side-chat-pane")
                 .role(gpui::Role::Region)
                 .aria_label("Side chat")
                 .size_full()
-                .child(view)
+                .when(
+                    view.is_none()
+                        || self
+                            .threads
+                            .get(&id)
+                            .is_some_and(|thread| self.conversation_shown(thread, cx)),
+                    |content| {
+                        content.flex().items_center().justify_center().child(
+                            crate::components::button(
+                                "focus-side-conversation",
+                                None,
+                                "Go to conversation",
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                move |workspace, _, window, cx| {
+                                    if let Some(thread) = workspace.threads.get(&id).cloned() {
+                                        workspace.activate(thread, window, cx);
+                                    }
+                                },
+                            )),
+                        )
+                    },
+                )
+                .when(
+                    self.threads
+                        .get(&id)
+                        .is_some_and(|thread| !self.conversation_shown(thread, cx)),
+                    |content| content.children(view),
+                )
                 .into_any_element(),
             SurfaceTab::Terminal => div()
                 .size_full()
-                .bg(theme.terminal_background())
-                .px(px(8.))
-                .pt(px(4.))
-                .child(view)
+                .bg(theme.tab_active_background)
+                .px(theme.spacing(DynamicSpacing::Base06))
+                .pt(theme.spacing(DynamicSpacing::Base06))
+                .children(view)
                 .into_any_element(),
-            _ => view.into_any_element(),
+            _ => view?.into_any_element(),
         };
         Some(
             div()
@@ -504,12 +549,12 @@ impl Workspace {
                 .on_action(cx.listener(move |this, _: &CloseSurface, window, cx| {
                     this.close_surface(active, window, cx)
                 }))
-                .on_action(cx.listener(|this, _: &AddSurface, window, cx| {
+                .on_action(cx.listener(move |this, _: &AddSurface, window, cx| {
                     let size = window.viewport_size();
-                    let width = this.surface_panel_width(size.width);
+                    let width = panel_width;
                     this.open_surface_menu(
                         SurfaceMenu::Add,
-                        gpui::point(size.width - width + px(12.), theme::TITLEBAR_HEIGHT),
+                        gpui::point(size.width - width + px(12.), title_bar_height),
                         window,
                         cx,
                     );
@@ -525,14 +570,11 @@ impl Workspace {
                 })
                 .h_full()
                 .overflow_hidden()
-                .bg(theme.surface)
+                .bg(theme.panel_background)
                 .border_l_1()
-                .border_color(theme.hairline())
-                .child(tabs.render(compact, closing, reserve_native_controls, theme, self, cx))
+                .border_color(theme.border)
+                .child(tabs.render(reserve_native_controls, title_bar_height, theme, self, cx))
                 .child(div().flex_1().min_w_0().min_h_0().child(content))
-                .when(!compact, |panel| {
-                    panel.child(self.render_resize_handle(edge, theme, cx))
-                })
                 .children(self.render_surface_menu(theme, cx))
                 .into_any_element(),
         )

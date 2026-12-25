@@ -1,6 +1,6 @@
 use super::icon;
 use crate::theme::{Appearance, Theme};
-use gpui::{div, img, prelude::*, px, svg, AnyElement, FontWeight, Pixels, StyledImage};
+use gpui::{div, img, prelude::*, svg, AnyElement, FontWeight, Pixels, StyledImage};
 
 /// Visual identity for a serving provider or a model in its catalog.
 pub struct ProviderInstanceIcon<'a> {
@@ -45,7 +45,7 @@ impl<'a> ProviderInstanceIcon<'a> {
             .items_center()
             .justify_center()
             .size(size)
-            .rounded(px(4.))
+            .rounded(crate::theme::sizes::RADIUS_SM)
             .bg(theme.ghost_hover)
             .text_color(theme.text)
             .text_size(size * 0.62)

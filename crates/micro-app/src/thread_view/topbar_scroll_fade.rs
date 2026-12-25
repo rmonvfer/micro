@@ -4,7 +4,7 @@ use gpui::{
 };
 
 pub(super) const FADE_HEIGHT: Pixels = px(24.);
-const SCROLLBAR_WIDTH: Pixels = px(6.);
+pub(super) const SCROLLBAR_WIDTH: Pixels = px(6.);
 const MASK_STOPS: [(f32, f32); 7] = [
     (0., 0.),
     (0.10, 0.10),
@@ -129,13 +129,59 @@ mod tests {
             "{first:?} vs {mask:?}"
         );
         assert_eq!(cx.debug_bounds("transcript-top-fade").unwrap(), mask);
+        let thumb = cx.debug_bounds("transcript-scrollbar").unwrap();
+        assert_eq!(thumb.size.width, SCROLLBAR_WIDTH);
+        assert!(thumb.top() >= viewport.top() && thumb.bottom() <= viewport.bottom());
+        let editor = cx.debug_bounds("message-editor").unwrap();
+        assert!(editor.bottom() < viewport.bottom());
+        assert!(view.read_with(cx, |view, _| {
+            (0..60).any(|ix| {
+                view.list
+                    .bounds_for_item(ix)
+                    .is_some_and(|row| row.intersects(&editor))
+            })
+        }));
+        cx.simulate_event(ScrollEvent {
+            position: editor.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("message-editor").unwrap(), editor);
+        assert!(cx.debug_bounds("transcript-first-entry").unwrap().top() < first.top());
+        let clock = cx.update(|_, cx| cx.background_executor().clone());
+        clock.advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        clock.advance_clock(std::time::Duration::from_millis(401));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("transcript-scrollbar").is_none());
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.list.set_follow_mode(gpui::FollowMode::Tail);
+                view.composer.update(cx, |composer, cx| {
+                    composer.set_text("one\ntwo\nthree\nfour\nfive", cx)
+                });
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let expanded = cx.debug_bounds("message-editor").unwrap();
+        assert!(expanded.top() < editor.top());
+        assert_eq!(expanded.bottom(), editor.bottom());
+        let last = cx.debug_bounds("user-message-card-59").unwrap();
+        assert!(last.bottom() <= expanded.top());
         cx.update(|_, cx| {
             thread.update(cx, |thread, cx| {
                 thread.show_error("Disconnected".into(), cx)
             })
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("transcript-top-fade").is_none());
+        assert!(cx.debug_bounds("thread-error-banner").is_some());
+        assert_eq!(cx.debug_bounds("user-message-card-59").unwrap(), last);
+        assert_eq!(cx.debug_bounds("message-editor").unwrap(), expanded);
+        assert!(cx.debug_bounds("transcript-top-fade").is_some());
         cx.update(|_, cx| thread.update(cx, |thread, cx| thread.dismiss_failure(cx)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("transcript-top-fade").is_some());

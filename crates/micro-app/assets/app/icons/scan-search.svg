@@ -1,20 +1,2 @@
-<!-- @license lucide-static v1.52.0 - ISC -->
-<svg
-  class="lucide lucide-scan-search"
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="1.75"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M3 7V5a2 2 0 0 1 2-2h2" />
-  <path d="M17 3h2a2 2 0 0 1 2 2v2" />
-  <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
-  <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
-  <circle cx="12" cy="12" r="3" />
-  <path d="m16 16-1.9-1.9" />
-</svg>
+<!-- Blueprint icon "magnifying-glass-lines" - Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M11.25 7a4.25 4.25 0 1 0-8.5 0 4.25 4.25 0 0 0 8.5 0m-4.041.5a.75.75 0 0 1 0 1.5H5.25a.75.75 0 0 1 0-1.5zM8.75 5a.75.75 0 0 1 0 1.5h-3.5a.75.75 0 0 1 0-1.5zm4 2c0 1.317-.445 2.53-1.19 3.499l2.97 2.97a.75.75 0 0 1-1.061 1.061l-2.97-2.97A5.75 5.75 0 1 1 12.75 7"/></svg>

@@ -1,10 +1,37 @@
+mod browser_clearance;
+pub(crate) use browser_clearance::BrowserClearance;
+mod button;
+mod context_menu;
+mod decoration;
+mod fade_text;
+mod key_binding;
+mod label;
+mod list;
+mod tab;
+mod tooltip;
+
+pub use button::{Button, ButtonStyle, IconButton};
+pub use context_menu::{ContextMenu, MenuEntry};
+pub use decoration::{Divider, Indicator};
+pub use fade_text::FadeText;
+pub use key_binding::KeyBinding;
+pub use label::{Label, LabelColor, TruncateText, UI_LABEL_LINE_HEIGHT};
+pub use list::{ListHeader, ListItem, ListItemSpacing, ListSeparator, ListSubHeader};
+pub use tab::{Tab, TabBar};
+pub use tooltip::Tooltip;
+
+/// Modal hitboxes and paint must sit above workspace popovers and toasts.
+pub(crate) const MODAL_LAYER: usize = 13;
+pub(crate) const MODAL_MENU_BACKDROP: usize = MODAL_LAYER + 1;
+pub(crate) const MODAL_MENU: usize = MODAL_MENU_BACKDROP + 1;
+
 mod chat_lane;
 pub use chat_lane::ChatLane;
 mod file_icon;
 pub use file_icon::{directory_icon, file_icon, has_language_icon, language_icon, tree_row_icon};
 mod control;
 pub(crate) use control::{focus_ring, tonal_control_colors};
-pub use control::{input_frame, outline_button, toolbar_button, Switch};
+pub use control::{input_frame, outline_button, toolbar_button, Checkbox, Switch};
 mod provider_instance_icon;
 
 pub use provider_instance_icon::ProviderInstanceIcon;
@@ -15,53 +42,26 @@ pub(crate) use window_popover::window_popover;
 use std::time::Duration;
 
 use gpui::{
-    div, hsla, percentage, point, prelude::*, px, svg, Animation, AnimationExt, AnyElement,
-    AnyView, App, BoxShadow, Context, Div, ElementId, Hsla, Pixels, SharedString, Stateful, Svg,
-    Transformation, Window,
+    percentage, prelude::*, svg, Animation, AnimationExt, AnyElement, AnyView, App, Context, Div,
+    ElementId, Hsla, Length, Pixels, SharedString, Stateful, Svg, Transformation, Window,
 };
 
-use crate::theme::{self, Theme};
+use crate::theme::{
+    self, elevated, ButtonSize, DynamicSpacing, Elevation, IconSize, LabelSize, Theme,
+};
 
-/// A bundled Lucide icon, tinted with `color`.
-pub fn icon(name: &'static str, size: Pixels, color: Hsla) -> Svg {
+/// A bundled interface icon, tinted with `color`.
+pub fn icon(name: &'static str, size: impl Into<Length>, color: Hsla) -> Svg {
     svg()
         .path(format!("icons/{name}.svg"))
         .flex_none()
-        .size(size)
+        .size(size.into())
         .text_color(color)
-}
-
-/// A small label that floats over the element it describes.
-pub struct TextTooltip {
-    text: SharedString,
-}
-
-impl Render for TextTooltip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme::ActiveThemeExt::theme(&**cx).clone();
-        div()
-            .max_w(px(320.))
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(theme::RADIUS_MD)
-            .border_1()
-            .border_color(theme.hairline())
-            .bg(theme.menu_surface())
-            .shadow(elevated_shadow())
-            .font_family(theme::UI_FONT_FAMILY)
-            .text_size(theme::TEXT_SMALL)
-            .text_color(theme.text)
-            .child(self.text.clone())
-    }
 }
 
 /// Build a tooltip that says `text`, for an element's `.tooltip(..)`.
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    let text = text.into();
-    move |_, cx| {
-        let text = text.clone();
-        cx.new(|_| TextTooltip { text }).into()
-    }
+    Tooltip::new(text).build()
 }
 
 /// A rotating loader icon for work in progress.
@@ -82,11 +82,12 @@ pub fn button(
     label: impl Into<SharedString>,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let label = label.into();
-    outline_button(id, theme)
-        .aria_label(label.clone())
-        .children(icon_name.map(|name| icon(name, theme::ICON_SMALL, theme.controls.ink)))
-        .child(label)
+    let button = Button::new(id, label).style(ButtonStyle::Outlined);
+    match icon_name {
+        Some(name) => button.icon(name),
+        None => button,
+    }
+    .render(theme)
 }
 
 pub fn muted_button(
@@ -95,11 +96,12 @@ pub fn muted_button(
     label: impl Into<SharedString>,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let label = label.into();
-    control::button_frame(id, control::ButtonVariant::Muted, theme)
-        .aria_label(label.clone())
-        .children(icon_name.map(|name| icon(name, theme::ICON_SMALL, theme.controls.ink)))
-        .child(label)
+    let button = Button::new(id, label).muted();
+    match icon_name {
+        Some(name) => button.icon(name),
+        None => button,
+    }
+    .render(theme)
 }
 
 pub fn primary_button(
@@ -107,41 +109,17 @@ pub fn primary_button(
     label: impl Into<SharedString>,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let label = label.into();
-    control::button_frame(id, control::ButtonVariant::Primary, theme)
-        .aria_label(label.clone())
-        .child(label)
+    Button::new(id, label).accent().render(theme)
 }
 
 /// A square, borderless button holding one small icon.
 pub fn icon_button(id: impl Into<ElementId>, name: &'static str, theme: &Theme) -> Stateful<Div> {
-    toolbar_button(id, name, px(24.), theme::ICON_SMALL, None, theme)
-}
-
-/// A soft ambient shadow for floating popovers and context menus only.
-pub fn elevated_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0., 0., 0., 0.12),
-        offset: point(px(0.), px(6.)),
-        blur_radius: px(16.),
-        spread_radius: px(-2.),
-        inset: false,
-    }]
+    IconButton::new(id, name).render(theme)
 }
 
 /// The floating card that holds context menu items.
 pub fn menu_surface(theme: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .min_w(px(200.))
-        .p(px(4.))
-        .rounded(theme::RADIUS_LG)
-        .border_1()
-        .border_color(theme.hairline())
-        .bg(theme.menu_surface())
-        .shadow(elevated_shadow())
-        .font_family(theme::UI_FONT_FAMILY)
+    ContextMenu::surface(theme)
 }
 
 /// One clickable line of a context menu.
@@ -151,62 +129,32 @@ pub fn menu_item(
     label: impl Into<SharedString>,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let hover = theme.control_hover();
-    let active = theme.control_active();
     let label = label.into();
-    div()
-        .id(id)
-        .role(gpui::Role::MenuItem)
-        .aria_label(label.clone())
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .h(px(28.))
-        .px(px(8.))
-        .rounded(theme::RADIUS_MD)
-        .cursor_pointer()
-        .text_size(theme::TEXT_DEFAULT)
-        .text_color(theme.text)
-        .hover(move |style| style.bg(hover))
-        .active(move |style| style.bg(active))
-        .child(icon(icon_name, px(16.), theme.controls.ink))
+    ContextMenu::row(id, label.clone(), theme)
+        .child(icon(icon_name, IconSize::Small.rems(), theme.text_muted))
         .child(label)
 }
 
 pub fn menu_separator(theme: &Theme) -> Div {
-    div().mx(px(8.)).my(px(4.)).h(px(1.)).bg(theme.hairline())
+    ListSeparator.render(theme)
 }
 
 /// A small heading above a run of menu items.
 pub fn menu_caption(label: &'static str, theme: &Theme) -> Div {
-    div()
-        .px(px(8.))
-        .py(px(6.))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_size(theme::TEXT_SMALL)
-        .text_color(theme.text_muted)
-        .child(label)
+    ListSubHeader::new(label).render(theme)
 }
 
 /// A square swatch or icon choice inside a menu row.
 pub fn menu_choice(id: impl Into<ElementId>, selected: bool, theme: &Theme) -> Stateful<Div> {
-    let hover = theme.control_hover();
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(24.))
-        .rounded(theme::RADIUS_MD)
-        .cursor_pointer()
-        .border_1()
-        .border_color(if selected {
-            theme.text_accent
-        } else {
-            gpui::transparent_black()
+    Button::outline_frame(id, theme)
+        .size(ButtonSize::Default.rems())
+        .px_0()
+        .aria_toggled(gpui::Toggled::from(selected))
+        .when(selected, |button| {
+            button
+                .border_color(theme.border_focused)
+                .bg(theme.ghost_selected)
         })
-        .when(selected, |s| s.bg(theme.control_active()))
-        .hover(move |style| style.bg(hover))
 }
 
 #[derive(Clone, Debug)]
@@ -241,24 +189,47 @@ pub struct DragPreview {
 impl Render for DragPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::ActiveThemeExt::theme(&**cx).clone();
-        div()
+        elevated(Elevation::ElevatedSurface, &theme)
             .flex()
             .items_center()
-            .gap(px(8.))
-            .h(px(28.))
-            .px(px(10.))
-            .rounded(theme::RADIUS_SM)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.menu_surface())
-            .shadow(elevated_shadow())
+            .gap(DynamicSpacing::Base06.for_density(theme.ui_density))
+            .h(ButtonSize::Medium.rems())
+            .px(DynamicSpacing::Base08.for_density(theme.ui_density))
             .font_family(theme::UI_FONT_FAMILY)
-            .text_size(theme::TEXT_SMALL)
+            .text_size(LabelSize::Small.rems())
             .text_color(theme.text)
             .child(
                 self.icon
-                    .render(theme::ICON_SMALL, theme.text_muted, &theme),
+                    .render(IconSize::Small.px(&theme), theme.text_muted, &theme),
             )
             .child(self.label.clone())
     }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Fade content into its final layout without moving pointer targets.
+pub(crate) fn reveal(
+    id: impl Into<ElementId>,
+    content: impl Styled + IntoElement + 'static,
+    cx: &App,
+) -> AnyElement {
+    let duration = cx
+        .try_global::<crate::settings::SettingsStore>()
+        .map_or(125, |_| {
+            crate::settings::SettingsStore::get(cx)
+                .panel_animation_duration_ms
+                .min(125)
+        });
+    if cx.reduce_motion() || duration == 0 {
+        return content.into_any_element();
+    }
+    content
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(duration.into())),
+            |element, progress| element.opacity(1. - (1. - progress).powi(3)),
+        )
+        .into_any_element()
 }

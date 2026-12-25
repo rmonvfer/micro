@@ -13,6 +13,7 @@ use controls::{caption, DetailRow};
 use crate::{
     automations::{Automation, Automations},
     settings::{Settings, SettingsStore},
+    store::TerminalDock,
     text_input::TextInput,
     theme::ActiveThemeExt,
     thread::Thread,
@@ -20,7 +21,7 @@ use crate::{
 };
 use data::{Checkout, LocalServer, MachineLoad, ProjectScript};
 use gpui::{
-    div, prelude::*, px, Anchor, AnyElement, App, ClipboardItem, Context, Entity, EventEmitter,
+    div, prelude::*, Anchor, AnyElement, App, ClipboardItem, Context, Entity, EventEmitter,
     FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, Size,
     Subscription, Window,
 };
@@ -55,7 +56,7 @@ pub(crate) const DETAIL_ITEMS: &[DetailItem] = items![
     ("sideChats", "Side chats", true),
     ("tasks", "Agent tasks", false),
     ("usage", "Usage limits", false),
-    ("context", "Context window", false),
+    ("context", "Context window", true),
     ("machineLoad", "Machine load", false),
 ];
 
@@ -125,6 +126,7 @@ enum Action {
     Editor(String),
     OpenEditor,
     Terminal,
+    FocusTerminal(TerminalDock),
     Changes,
     Merge,
     PullRequest,
@@ -147,6 +149,7 @@ enum Action {
 #[derive(Clone)]
 enum WorkspaceAction {
     Terminal,
+    FocusTerminal(TerminalDock),
     Changes,
     Merge,
     PullRequest,
@@ -162,7 +165,9 @@ enum WorkspaceAction {
 #[derive(Clone, PartialEq, Eq)]
 struct SnapshotQuery {
     cwd: PathBuf,
-    project: bool,
+    checkout: bool,
+    scripts: bool,
+    editors: bool,
     servers: bool,
     load: bool,
 }
@@ -171,7 +176,12 @@ impl SnapshotQuery {
     fn for_thread(thread: &Thread, cx: &App) -> Self {
         Self {
             cwd: thread.cwd(),
-            project: !thread.state.chat,
+            checkout: !thread.state.chat
+                && ["branch", "gitActions", "changes", "repositories"]
+                    .iter()
+                    .any(|id| visible(id, cx)),
+            scripts: !thread.state.chat && visible("scripts", cx),
+            editors: visible("openIn", cx),
             servers: visible("servers", cx) && thread.state.session_id.is_some(),
             load: visible("machineLoad", cx),
         }
@@ -189,8 +199,9 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn read(path: &Path, project: bool, servers: bool, load: bool) -> Self {
-        let scripts = if project {
+    fn read(query: &SnapshotQuery) -> Self {
+        let path = &query.cwd;
+        let scripts = if query.scripts {
             data::project_scripts(path)
         } else {
             Ok(Vec::new())
@@ -201,6 +212,7 @@ impl Snapshot {
         };
         let editors = ["Visual Studio Code", "Cursor", "Zed", "Xcode"]
             .into_iter()
+            .filter(|_| query.editors)
             .filter(|name| {
                 Path::new("/Applications")
                     .join(format!("{name}.app"))
@@ -214,16 +226,12 @@ impl Snapshot {
             .map(str::to_owned)
             .collect();
         Self {
-            checkout: project.then(|| Checkout::read(path)).flatten(),
+            checkout: query.checkout.then(|| Checkout::read(path)).flatten(),
             scripts,
             script_error,
             editors,
-            servers: if servers {
-                data::local_servers(path)
-            } else {
-                Vec::new()
-            },
-            load: if load {
+            servers: Vec::new(),
+            load: if query.load {
                 MachineLoad::read(path)
             } else {
                 MachineLoad::default()
@@ -246,6 +254,7 @@ pub(super) struct ThreadDetails {
     refreshed: Option<Instant>,
     pending: bool,
     menu: Option<Menu>,
+    context_section: Option<usize>,
     hovered_allowance: Option<&'static str>,
     note: Option<String>,
     script_name: Entity<TextInput>,
@@ -262,6 +271,7 @@ pub(super) struct ThreadDetails {
     context_at: Option<Point<Pixels>>,
     viewport: Size<Pixels>,
     side_chats: Vec<SideChatRow>,
+    terminals: Vec<(TerminalDock, String, bool)>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<WorkspaceAction> for ThreadDetails {}
@@ -309,6 +319,7 @@ impl Workspace {
                 .cmp(&b.created_at)
                 .then_with(|| a.key.cmp(&b.key))
         });
+        let terminals = self.details_terminals(thread.entity_id(), cx);
         if self
             .thread_details
             .as_ref()
@@ -325,6 +336,9 @@ impl Workspace {
                     match action {
                         WorkspaceAction::Terminal => {
                             workspace.select_surface(SurfaceTab::Terminal, window, cx)
+                        }
+                        WorkspaceAction::FocusTerminal(dock) => {
+                            workspace.focus_details_terminal(*dock, window, cx)
                         }
                         WorkspaceAction::Changes => {
                             workspace.select_surface(SurfaceTab::Diff, window, cx)
@@ -361,6 +375,7 @@ impl Workspace {
         let view = self.thread_details.as_ref().unwrap().0.clone();
         let current = view.read(cx);
         if current.side_chats != side_chats
+            || current.terminals != terminals
             || current.parent_title != parent_title
             || current.available_height != available_height
             || current.popover_open != popover_open
@@ -372,6 +387,7 @@ impl Workspace {
                 details.popover_open = popover_open;
                 details.available_height = available_height;
                 details.side_chats = side_chats;
+                details.terminals = terminals;
                 details.parent_title = parent_title;
                 cx.notify();
             });
@@ -410,6 +426,7 @@ impl ThreadDetails {
             refreshed: None,
             pending: false,
             menu: None,
+            context_section: None,
             hovered_allowance: None,
             note: None,
             script_name: cx.new(|cx| TextInput::new("Script name", cx)),
@@ -426,6 +443,7 @@ impl ThreadDetails {
             context_at: None,
             viewport: window.viewport_size(),
             side_chats: Vec::new(),
+            terminals: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -440,13 +458,16 @@ impl ThreadDetails {
                 })
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn refresh(&mut self, force_servers: bool, cx: &mut Context<Self>) {
         const REFRESH_PERIOD: Duration = Duration::from_secs(8);
         let query = SnapshotQuery::for_thread(self.thread.read(cx), cx);
         if self.query.as_ref() != Some(&query) {
             self.snapshot = Snapshot::default();
             self.query = Some(query.clone());
             self.refreshed = None;
+        }
+        if !(query.checkout || query.scripts || query.editors || query.servers || query.load) {
+            return;
         }
         if self.pending
             || self
@@ -457,14 +478,22 @@ impl ThreadDetails {
         }
         self.pending = true;
         cx.spawn(async move |this, cx| {
-            let (query, snapshot) = cx
+            let servers = query.servers.then(|| {
+                let cwd = query.cwd.clone();
+                crate::tokio_bridge::Tokio::spawn(cx, async move {
+                    data::local_servers(&cwd, force_servers).await
+                })
+            });
+            let (query, mut snapshot) = cx
                 .background_executor()
                 .spawn(async move {
-                    let snapshot =
-                        Snapshot::read(&query.cwd, query.project, query.servers, query.load);
+                    let snapshot = Snapshot::read(&query);
                     (query, snapshot)
                 })
                 .await;
+            if let Some(servers) = servers {
+                snapshot.servers = servers.await.unwrap_or_default();
+            }
             if this
                 .update(cx, |this, cx| {
                     this.pending = false;
@@ -507,7 +536,7 @@ impl ThreadDetails {
                 if self.shows_codex_usage(cx) {
                     quota::refresh(true, cx);
                 }
-                self.refresh(cx);
+                self.refresh(true, cx);
             }
             Action::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -581,6 +610,7 @@ impl ThreadDetails {
             action => {
                 let event = match action {
                     Action::Terminal => WorkspaceAction::Terminal,
+                    Action::FocusTerminal(dock) => WorkspaceAction::FocusTerminal(dock),
                     Action::Changes => WorkspaceAction::Changes,
                     Action::DiscardWorktree => WorkspaceAction::DiscardWorktree,
                     Action::Merge => WorkspaceAction::Merge,
@@ -614,15 +644,24 @@ impl ThreadDetails {
 
 impl Render for ThreadDetails {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.shows_codex_usage(cx) {
-            quota::refresh(false, cx);
-        } else {
+        if !self.shows_codex_usage(cx) {
             self.hovered_allowance = None;
+        } else if window.is_window_active() {
+            quota::refresh(false, cx);
         }
-        self.refresh(cx);
+        // Window activation invalidates the snapshot. Avoid polling Git and server
+        // state while the panel is in the background.
+        if window.is_window_active() || self.query.is_none() {
+            self.refresh(false, cx);
+        }
         self.viewport = window.viewport_size();
         let theme = cx.theme().clone();
         let (density, sections) = self.fitting_sections(&theme, window, cx);
+        self.context_section = sections
+            .iter()
+            .position(|section| section.ids().any(|id| id == sorting::BlockId::Context));
+        let context_expanded = self.context_section.is_some()
+            && SettingsStore::get(cx).thread_details_context_expanded;
         let anchor_visible = match self.menu {
             Some(Menu::Workspace) => density == Density::Full && visible("environment", cx),
             Some(Menu::Editors) => density != Density::Essential && visible("openIn", cx),
@@ -635,7 +674,7 @@ impl Render for ThreadDetails {
             self.menu = None;
         }
         let empty = sections.is_empty();
-        self.sorting.set_visible(&sections);
+        self.sorting.set_visible(&sections, cx);
         self.scroll_while_dragging(window, cx);
         div()
             .id("thread-details-content")
@@ -656,13 +695,22 @@ impl Render for ThreadDetails {
                     cx.notify();
                 }),
             )
-            .when(self.menu.is_some(), |card| {
+            .when(self.menu.is_some() || context_expanded, |card| {
                 card.on_key_down(
                     cx.listener(|details, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            details.action(Action::Back, window, cx);
-                            cx.stop_propagation();
+                        if event.keystroke.key != "escape" || details.sorting.active() {
+                            return;
                         }
+                        if details.menu.is_some() {
+                            details.action(Action::Back, window, cx);
+                        } else {
+                            SettingsStore::update(cx, |settings| {
+                                settings.thread_details_context_expanded = false;
+                            });
+                            window.focus(&details.focus, cx);
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
                     }),
                 )
             })
@@ -689,7 +737,11 @@ impl Render for ThreadDetails {
                             Action::Menu(Menu::Customize),
                         )
                         .render(&theme, cx);
-                        card.child(div().p(px(8.)).child(button))
+                        card.child(
+                            div()
+                                .p(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                                .child(button),
+                        )
                     }),
             )
             .children(self.sorting_overlay(&theme, cx))
@@ -714,9 +766,256 @@ impl Render for ThreadDetails {
 mod tests {
     use super::*;
     #[cfg(feature = "dev-control")]
-    use crate::{automations, store::ThreadState, theme};
+    use crate::{
+        automations,
+        engine::{self, Command, CommandSource, SessionInfo, SlashCommand},
+        settings::UiDensity,
+        store::ThreadState,
+        theme::{self, ButtonSize, DynamicSpacing, IconSize},
+        thread::{ThreadEvent, ThreadStatus},
+        transcript::Entry,
+    };
     #[cfg(feature = "dev-control")]
-    use gpui::{Modifiers, TestAppContext};
+    use gpui::{point, px, size, Modifiers, TestAppContext};
+    #[cfg(feature = "dev-control")]
+    use micro_types::{ThinkingLevel, Usage};
+
+    #[cfg(feature = "dev-control")]
+    #[test]
+    fn details_context_meter_expands_inline_and_dispatches_compaction() {
+        let project = tempfile::tempdir().unwrap();
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(project.path().join("settings.json"), cx);
+            theme::install_test_theme(cx);
+            automations::init(cx);
+            engine::init(micro_session::SessionStore::in_memory(), cx);
+        });
+        let (details, cx) = app.add_window_view(|window, cx| {
+            let thread =
+                cx.new(|_| Thread::new(project.path().into(), ThreadState::new("Details", None)));
+            ThreadDetails::new(thread, window, cx)
+        });
+        cx.simulate_resize(size(px(280.), px(480.)));
+        let mut commands = cx.update(|_, cx| {
+            let thread = details.read(cx).thread.clone();
+            let commands = thread.update(cx, Thread::test_start_follow_up_turn);
+            thread.update(cx, |thread, cx| {
+                thread.status = ThreadStatus::Idle;
+                thread.info = Some(SessionInfo {
+                    id: "session".into(),
+                    provider: "test".into(),
+                    model_id: "test-model".into(),
+                    model_name: "Test model".into(),
+                    context_window: 128_000,
+                    auto_compact_at: Some(110_000),
+                    thinking: ThinkingLevel::Off,
+                    thinking_levels: vec![ThinkingLevel::Off],
+                    commands: vec![SlashCommand {
+                        name: "compact".into(),
+                        argument: None,
+                        description: "Compact the conversation".into(),
+                        source: CommandSource::Micro,
+                    }],
+                });
+                thread.transcript.last_usage = Usage {
+                    input: 12_000,
+                    cache_read: 72_000,
+                    cache_write: 20_000,
+                    output: 4_000,
+                };
+                thread.transcript.entries.push(Entry::User {
+                    timestamp: 0,
+                    text: "Previous prompt".into(),
+                    images: Vec::new(),
+                    files: Vec::new(),
+                });
+                cx.emit(ThreadEvent::Updated);
+            });
+            commands
+        });
+        cx.run_until_parked();
+
+        let meter = cx.debug_bounds("details-context-meter").unwrap();
+        let label = cx.debug_bounds("details-context-label").unwrap();
+        let grip = cx.debug_bounds("details-grip-context").unwrap();
+        assert!(label.left() >= grip.right());
+        let modifiers = Modifiers::default();
+        cx.simulate_click(meter.center(), modifiers);
+        let breakdown = cx.debug_bounds("details-context-breakdown").unwrap();
+        assert!(breakdown.top() >= meter.bottom());
+        assert!(breakdown.left() >= meter.left() && breakdown.right() <= meter.right());
+        assert!(cx.debug_bounds("context-popover").is_none());
+        assert_eq!(cx.debug_bounds("details-context-meter"), Some(meter));
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("details-context-breakdown").is_none());
+
+        cx.simulate_click(meter.center(), modifiers);
+        assert!(cx.debug_bounds("details-context-breakdown").is_some());
+        cx.simulate_click(point(px(2.), px(400.)), modifiers);
+        assert!(cx.debug_bounds("details-context-breakdown").is_some());
+        cx.simulate_click(meter.center(), modifiers);
+        assert!(cx.debug_bounds("details-context-breakdown").is_none());
+        assert!(commands.try_recv().is_err());
+
+        cx.simulate_click(meter.center(), modifiers);
+        let button = cx.debug_bounds("context-compact-session").unwrap();
+        cx.simulate_click(button.center(), modifiers);
+        assert!(matches!(commands.try_recv().unwrap(), Command::Slash(line) if line == "/compact"));
+        assert!(commands.try_recv().is_err());
+        assert!(cx.debug_bounds("details-context-breakdown").is_none());
+    }
+
+    #[cfg(feature = "dev-control")]
+    #[test]
+    fn workspace_disclosure_is_persisted_and_empty_sections_are_hidden() {
+        let project = tempfile::tempdir().unwrap();
+        let settings_path = project.path().join("settings.json");
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(settings_path.clone(), cx);
+            theme::init(cx);
+            automations::init(cx);
+        });
+        let (details, cx) = app.add_window_view(|window, cx| {
+            let thread =
+                cx.new(|_| Thread::new(project.path().into(), ThreadState::new("Details", None)));
+            ThreadDetails::new(thread, window, cx)
+        });
+        cx.simulate_resize(size(px(280.), px(680.)));
+        cx.run_until_parked();
+        let workspace = cx
+            .debug_bounds("details-section-workspace")
+            .unwrap()
+            .center();
+        assert!(cx.debug_bounds("thread-workspace").is_some());
+        assert!(cx.debug_bounds("details-section-changes").is_none());
+        assert!(cx.debug_bounds("details-section-activity").is_none());
+        cx.simulate_click(workspace, Modifiers::default());
+        let header = cx.debug_bounds("details-header-workspace").unwrap();
+        let button = cx.debug_bounds("details-section-workspace").unwrap();
+        let inset = button.left() - header.left();
+        assert!(inset > px(0.));
+        for side in [
+            button.top() - header.top(),
+            header.bottom() - button.bottom(),
+            header.right() - button.right(),
+        ] {
+            assert!((side - inset).abs() <= px(1.));
+        }
+        assert!(cx.debug_bounds("thread-workspace").is_none());
+
+        details.update(cx, |details, cx| {
+            details.terminals = vec![(TerminalDock::Right, "Shell".into(), true)];
+            cx.notify();
+        });
+        let activity = cx
+            .debug_bounds("details-section-activity")
+            .unwrap()
+            .center();
+        assert!(cx.debug_bounds("thread-terminal-Panel").is_some());
+        cx.simulate_click(activity, Modifiers::default());
+        assert!(cx.debug_bounds("thread-terminal-Panel").is_none());
+
+        let saved: Settings =
+            serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+        assert!(saved
+            .thread_details_collapsed_sections
+            .contains("workspace"));
+        assert!(saved.thread_details_collapsed_sections.contains("activity"));
+        let mut reopened = TestAppContext::single();
+        reopened.update(|cx| {
+            SettingsStore::init_at(settings_path, cx);
+            theme::init(cx);
+            automations::init(cx);
+        });
+        let (_, cx) = reopened.add_window_view(|window, cx| {
+            let thread =
+                cx.new(|_| Thread::new(project.path().into(), ThreadState::new("Details", None)));
+            ThreadDetails::new(thread, window, cx)
+        });
+        cx.run_until_parked();
+        let workspace = cx
+            .debug_bounds("details-section-workspace")
+            .unwrap()
+            .center();
+        assert!(cx.debug_bounds("thread-workspace").is_none());
+        cx.simulate_click(workspace, Modifiers::default());
+        assert!(cx.debug_bounds("thread-workspace").is_some());
+    }
+
+    #[cfg(feature = "dev-control")]
+    #[test]
+    fn activity_title_and_status_align_with_the_header_at_each_density() {
+        for density in [
+            UiDensity::Compact,
+            UiDensity::Default,
+            UiDensity::Comfortable,
+        ] {
+            let project = tempfile::tempdir().unwrap();
+            let mut app = TestAppContext::single();
+            let (inset, gap, padding, icon, line) = app.update(|cx| {
+                SettingsStore::init_at(project.path().join("settings.json"), cx);
+                SettingsStore::update(cx, |settings| settings.density = density);
+                theme::init(cx);
+                automations::init(cx);
+                let theme = cx.theme();
+                let spacing = |size| theme.spacing(size).to_pixels(theme.ui_rem_size);
+                (
+                    spacing(DynamicSpacing::Base08),
+                    spacing(DynamicSpacing::Base06),
+                    spacing(DynamicSpacing::Base04),
+                    IconSize::XSmall.px(theme),
+                    ButtonSize::Compact.rems().to_pixels(theme.ui_rem_size),
+                )
+            });
+            let (_, cx) = app.add_window_view(|window, cx| {
+                SettingsStore::apply_ui_rem_size(window, cx);
+                let thread = cx.new(|_| {
+                    let mut thread =
+                        Thread::new(project.path().into(), ThreadState::new("Details", None));
+                    thread.status = ThreadStatus::Running;
+                    thread.transcript.entries.push(Entry::User {
+                        timestamp: 0,
+                        text: "Verify the activity rail at narrow widths ".repeat(4),
+                        images: Vec::new(),
+                        files: Vec::new(),
+                    });
+                    thread
+                });
+                let mut details = ThreadDetails::new(thread, window, cx);
+                details.terminals = vec![(TerminalDock::Right, "Shell".into(), true)];
+                details
+            });
+            cx.simulate_resize(size(px(240.), px(680.)));
+            cx.run_until_parked();
+
+            let mut bounds = |name| cx.debug_bounds(name).expect(name);
+            let header = bounds("details-header-activity");
+            let label = bounds("details-header-label-activity");
+            let row = bounds("details-active-agent");
+            let grip = bounds("details-grip-agent");
+            let title = bounds("activity-title");
+            let status = bounds("activity-status");
+            let terminals = bounds("details-block-terminals");
+
+            assert_eq!(row.top(), header.bottom());
+            assert_eq!(row.left() - header.left(), inset);
+            assert_eq!(grip.left(), row.left());
+            assert_eq!(grip.size.width, icon);
+            assert_eq!(grip.center().y, title.center().y);
+            assert_eq!(title.left(), label.left());
+            assert_eq!(title.left() - grip.right(), gap);
+            assert_eq!(title.left(), status.left());
+            assert_eq!(title.right(), status.right());
+            assert_eq!(row.right() - status.right(), padding);
+            assert_eq!(title.bottom(), status.top());
+            assert_eq!(title.size.height, line);
+            assert_eq!(status.size.height, line);
+            assert_eq!(row.bottom() - status.bottom(), inset);
+            assert_eq!(terminals.top(), row.bottom());
+        }
+    }
 
     #[cfg(feature = "dev-control")]
     #[test]
@@ -760,7 +1059,7 @@ mod tests {
         });
 
         details.update(cx, |details, cx| {
-            details.available_height = px(180.);
+            details.available_height = px(210.);
             cx.notify();
         });
         assert!(cx.debug_bounds("thread-workspace").is_none());
@@ -827,7 +1126,7 @@ mod tests {
                 .iter()
                 .filter(|item| item.enabled(&settings))
                 .count(),
-            11
+            12
         );
         for item in DETAIL_ITEMS {
             item.toggle(&mut settings);

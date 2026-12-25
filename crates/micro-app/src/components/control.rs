@@ -1,11 +1,14 @@
 use gpui::{
     div, ease_in_out, point, prelude::*, px, Animation, AnimationExt, AnyElement, BoxShadow, Div,
-    ElementId, FontWeight, Hsla, MouseButton, Pixels, Role, SharedString, Stateful, Toggled,
+    ElementId, Hsla, Length, Role, SharedString, Stateful, Toggled,
 };
 use std::time::Duration;
 
-use super::icon;
-use crate::theme::{self, Appearance, Theme};
+use super::{icon, Button, IconButton};
+use crate::theme::{
+    sizes::{RADIUS_SM, RADIUS_XS},
+    ButtonSize, DynamicSpacing, IconSize, Theme,
+};
 
 pub(crate) fn focus_ring(color: gpui::Hsla, width: f32) -> Vec<BoxShadow> {
     vec![BoxShadow {
@@ -26,173 +29,45 @@ pub(crate) fn tonal_control_colors(theme: &Theme) -> (Hsla, Hsla, Hsla, Hsla) {
     )
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum ButtonVariant {
-    Outline,
-    Muted,
-    Primary,
-}
-
-pub(super) fn button_frame(
-    id: impl Into<ElementId>,
-    variant: ButtonVariant,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let colors = theme.controls;
-    let ring = theme.text_accent;
-    let fill = theme.control_fill();
-    let hover_fill = theme.control_hover();
-    let active_fill = theme.control_active();
-    let border_color = theme.control_border();
-    let (background, border, foreground, hover, pressed) = match variant {
-        ButtonVariant::Outline => (fill, border_color, theme.text, hover_fill, active_fill),
-        ButtonVariant::Muted => (
-            gpui::transparent_black(),
-            gpui::transparent_black(),
-            theme.text_muted,
-            hover_fill,
-            active_fill,
-        ),
-        ButtonVariant::Primary => {
-            let hover = colors.primary.blend(gpui::white().opacity(0.10));
-            let active = colors.primary.blend(gpui::black().opacity(0.12));
-            let rim = colors.primary.blend(gpui::black().opacity(0.16));
-            (colors.primary, rim, colors.on_primary, hover, active)
-        }
-    };
-    let hover_text = if matches!(variant, ButtonVariant::Muted) {
-        theme.text
-    } else {
-        foreground
-    };
-    let hover_border = if matches!(variant, ButtonVariant::Muted) {
-        theme.hairline()
-    } else {
-        border
-    };
-    div()
-        .id(id)
-        .relative()
-        .role(Role::Button)
-        .tab_index(0)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .h(px(28.))
-        .gap(px(6.))
-        .px(px(10.))
-        .rounded(theme::RADIUS_MD)
-        .border_1()
-        .border_color(border)
-        .bg(background)
-        .cursor_pointer()
-        .text_size(theme::TEXT_SMALL)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(foreground)
-        .hover(move |style| {
-            style
-                .bg(hover)
-                .border_color(hover_border)
-                .text_color(hover_text)
-        })
-        .active(move |style| style.bg(pressed).border_color(hover_border))
-        .focus_visible(move |style| {
-            style
-                .border_color(ring)
-                .shadow(focus_ring(ring.opacity(0.55), 1.5))
-        })
-}
-
 /// A bordered action or select trigger with keyboard focus and pressed states.
 pub fn outline_button(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
-    button_frame(id, ButtonVariant::Outline, theme)
+    Button::outline_frame(id, theme)
 }
 
 /// An icon control that retains its geometry when selected or focused.
 pub fn toolbar_button(
     id: impl Into<ElementId>,
     name: &'static str,
-    size: Pixels,
-    glyph: Pixels,
+    size: impl Into<Length>,
+    glyph: impl Into<Length>,
     pressed: Option<bool>,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let colors = theme.controls;
-    let ring = theme.text_accent;
-    let hover_fill = theme.control_hover();
-    let active_fill = theme.control_active();
-    let hairline = theme.hairline();
-    let selected = pressed == Some(true);
-    div()
-        .id(id)
-        .relative()
-        .role(Role::Button)
-        .tab_index(0)
-        .aria_label(SharedString::from(name.replace('-', " ")))
-        .when_some(pressed, |button, on| button.aria_toggled(Toggled::from(on)))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(size)
-        .rounded(theme::RADIUS_MD)
-        .border_1()
-        .border_color(if selected {
-            hairline
-        } else {
-            gpui::transparent_black()
-        })
-        .cursor_pointer()
-        .when(selected, |s| s.bg(active_fill))
-        .hover(move |s| {
-            s.bg(if selected { active_fill } else { hover_fill })
-                .border_color(if selected {
-                    hairline
-                } else {
-                    gpui::transparent_black()
-                })
-        })
-        .active(move |s| s.bg(active_fill))
-        .focus_visible(move |s| {
-            s.border_color(ring)
-                .shadow(focus_ring(ring.opacity(0.55), 1.5))
-        })
-        // Toolbar buttons also live inside the draggable native title bar.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(icon(
-            name,
-            glyph,
-            if pressed.is_some() {
-                colors.toolbar_ink
-            } else {
-                colors.ink
-            },
-        ))
+    IconButton::new(id, name)
+        .fixed(size.into(), glyph.into(), pressed)
+        .render(theme)
 }
 
 pub fn input_frame(focused: bool, theme: &Theme) -> Div {
-    let dark = theme.appearance == Appearance::Dark;
-    let fill = theme
-        .surface
-        .blend(theme.text.opacity(if dark { 0.045 } else { 0.025 }));
     let border = if focused {
-        theme.text_accent
+        theme.border_focused
     } else {
-        theme.control_border()
+        theme.border_variant
     };
     div()
         .flex()
         .items_center()
-        .h(px(32.))
-        .px(px(10.))
-        .rounded(theme::RADIUS_MD)
-        .bg(fill)
+        .h(ButtonSize::Medium.rems())
+        .px(DynamicSpacing::Base08.for_density(theme.ui_density))
+        .text_size(crate::theme::LabelSize::Default.rems())
+        .line_height(super::UI_LABEL_LINE_HEIGHT)
+        .rounded(RADIUS_SM)
+        .bg(theme.element_background)
         .border_1()
         .border_color(border)
 }
 
-/// A crisp toggle switch matching the app's unified 6px/4px geometry and border rules.
+/// A compact on/off track with an animated thumb.
 pub struct Switch {
     pub id: SharedString,
     pub checked: bool,
@@ -208,46 +83,49 @@ impl Switch {
             enabled,
             animate,
         } = self;
-        let dark = theme.appearance == Appearance::Dark;
+        let spacing = |token: DynamicSpacing| token.for_density(theme.ui_density);
+        let width = spacing(DynamicSpacing::Base32);
+        let height = spacing(DynamicSpacing::Base20);
+        let thumb_size = spacing(DynamicSpacing::Base12);
+        let inset = spacing(DynamicSpacing::Base02);
         let thumb = div()
-            .absolute()
-            .top(px(1.))
-            .size(px(14.))
-            .rounded(theme::RADIUS_SM)
+            .relative()
+            .size(thumb_size)
+            .rounded_full()
             .bg(if checked {
                 theme.controls.on_primary
-            } else if dark {
-                theme.text.opacity(0.8)
             } else {
-                gpui::white()
+                theme.text_muted
             });
+        let start = inset.to_pixels(theme.ui_rem_size);
+        let distance = (width - thumb_size - inset * 2.).to_pixels(theme.ui_rem_size) - px(1.) * 2.;
         let thumb: AnyElement = if animate {
             thumb
                 .with_animation(
                     (id.clone(), usize::from(checked)),
                     Animation::new(Duration::from_millis(140)).with_easing(ease_in_out),
                     move |thumb, delta| {
-                        thumb.left(px(1. + 12. * if checked { delta } else { 1. - delta }))
+                        thumb.left(start + distance * if checked { delta } else { 1. - delta })
                     },
                 )
                 .into_any_element()
         } else {
             thumb
-                .left(px(if checked { 13. } else { 1. }))
+                .left(if checked { start + distance } else { start })
                 .into_any_element()
         };
-        let ring = theme.text_accent;
+        let ring = theme.border_focused;
         let fill = if checked {
             theme.controls.primary
         } else {
-            theme.badge_fill()
+            theme.element_background
         };
         let border = if checked {
-            theme.controls.primary.blend(gpui::black().opacity(0.16))
+            theme.controls.primary
         } else {
-            theme.control_border()
+            theme.border_variant
         };
-        let pressed_fill = fill.blend(theme.text.opacity(0.08));
+        let hover = fill.blend(theme.text.opacity(0.08));
         div()
             .id(id.clone())
             .role(Role::Switch)
@@ -255,19 +133,81 @@ impl Switch {
             .aria_toggled(Toggled::from(checked))
             .relative()
             .flex_none()
-            .w(px(30.))
-            .h(px(18.))
-            .rounded(theme::RADIUS_MD)
+            .w(width)
+            .h(height)
+            .rounded_full()
             .border_1()
             .border_color(border)
             .bg(fill)
-            .when(enabled, |s| {
-                s.tab_index(0)
+            .when(enabled, |track| {
+                track
+                    .tab_index(0)
                     .cursor_pointer()
-                    .active(move |s| s.bg(pressed_fill))
-                    .focus_visible(move |s| s.shadow(focus_ring(ring.opacity(0.6), 1.5)))
+                    .hover(move |track| track.bg(hover))
+                    .focus_visible(move |track| track.border_color(ring))
             })
-            .when(!enabled, |s| s.opacity(0.55))
-            .child(thumb)
+            .when(!enabled, |track| track.opacity(0.55))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .child(thumb),
+            )
+    }
+}
+
+/// A checkbox frame with focus, checked and disabled states.
+pub struct Checkbox {
+    id: ElementId,
+    checked: bool,
+    pub disabled: bool,
+}
+
+impl Checkbox {
+    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
+        Self {
+            id: id.into(),
+            checked,
+            disabled: false,
+        }
+    }
+
+    pub fn render(self, theme: &Theme) -> Stateful<Div> {
+        let ring = theme.border_focused;
+        let hover = theme.ghost_hover;
+        let primary = theme.controls.primary;
+        let foreground = theme.controls.on_primary;
+        div()
+            .id(self.id)
+            .role(Role::CheckBox)
+            .aria_toggled(Toggled::from(self.checked))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(ButtonSize::None.rems())
+            .rounded(RADIUS_XS)
+            .border_1()
+            .border_color(if self.checked { primary } else { theme.border })
+            .bg(if self.checked {
+                primary
+            } else {
+                theme.element_background
+            })
+            .when(!self.disabled, |checkbox| {
+                checkbox
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .focus_visible(move |checkbox| checkbox.border_color(ring))
+                    .when(!self.checked, |checkbox| {
+                        checkbox.hover(move |checkbox| checkbox.bg(hover))
+                    })
+            })
+            .when(self.disabled, |checkbox| checkbox.opacity(0.55))
+            .when(self.checked, |checkbox| {
+                checkbox.child(icon("check", IconSize::XSmall.rems(), foreground))
+            })
     }
 }

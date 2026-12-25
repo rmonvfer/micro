@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::TruncateText;
 
 pub(super) struct ColorSchemeSelector<'a> {
     pub light: &'a Preview,
@@ -12,59 +13,64 @@ impl ColorSchemeSelector<'_> {
             dark,
             selected,
         } = self;
-        div().flex().gap(px(12.)).children(
-            [
-                (ColorScheme::System, "System"),
-                (ColorScheme::Light, "Light"),
-                (ColorScheme::Dark, "Dark"),
-            ]
-            .into_iter()
-            .map(|(mode, label)| {
-                let active = mode == selected;
-                let hover = theme.control_hover();
-                let active_fill = theme.control_active();
-                div()
-                    .id(SharedString::from(format!("color-scheme-{label}")))
-                    .flex_col()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .p(px(8.))
-                    .gap(px(6.))
-                    .rounded(theme::RADIUS_LG)
-                    .border_1()
-                    .border_color(if active {
-                        theme.text_accent
-                    } else {
-                        theme.hairline()
-                    })
-                    .bg(if active {
-                        active_fill
-                    } else {
-                        theme.card_surface()
-                    })
-                    .when(!active, |tile| tile.hover(move |style| style.bg(hover)))
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| theme::choose(cx, |p| p.mode = mode))
-                    .child(
-                        div()
-                            .w_full()
-                            .rounded(theme::RADIUS_MD)
-                            .overflow_hidden()
-                            .border_1()
-                            .border_color(theme.hairline())
-                            .child(theme_wireframe::ThemeWireframe { light, dark, mode }.render()),
-                    )
-                    .child(
-                        div()
-                            .text_center()
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(if active { theme.text } else { theme.text_muted })
-                            .child(label),
-                    )
-            }),
-        )
+        div()
+            .flex()
+            .gap(theme.spacing(DynamicSpacing::Base12))
+            .children(
+                [
+                    (ColorScheme::System, "System"),
+                    (ColorScheme::Light, "Light"),
+                    (ColorScheme::Dark, "Dark"),
+                ]
+                .into_iter()
+                .map(|(mode, label)| {
+                    let active = mode == selected;
+                    let hover = theme.control_hover();
+                    let active_fill = theme.control_active();
+                    div()
+                        .id(SharedString::from(format!("color-scheme-{label}")))
+                        .flex_col()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .p(theme.spacing(DynamicSpacing::Base08))
+                        .gap(theme.spacing(DynamicSpacing::Base06))
+                        .rounded(RADIUS_LG)
+                        .border_1()
+                        .border_color(if active {
+                            theme.text_accent
+                        } else {
+                            theme.hairline()
+                        })
+                        .bg(if active {
+                            active_fill
+                        } else {
+                            theme.card_surface()
+                        })
+                        .when(!active, |tile| tile.hover(move |style| style.bg(hover)))
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| theme::choose(cx, |p| p.mode = mode))
+                        .child(
+                            div()
+                                .w_full()
+                                .rounded(RADIUS_MD)
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(theme.hairline())
+                                .child(
+                                    theme_wireframe::ThemeWireframe { light, dark, mode }.render(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_center()
+                                .text_size(LabelSize::Small.rems())
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(if active { theme.text } else { theme.text_muted })
+                                .child(label),
+                        )
+                }),
+            )
     }
 }
 pub(super) struct ThemeLibraryCard<'a> {
@@ -82,7 +88,7 @@ impl ThemeLibraryCard<'_> {
             .min_w_0()
             .flex()
             .flex_col()
-            .rounded(theme::RADIUS_LG)
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(theme.hairline())
             .bg(theme.card_surface())
@@ -105,16 +111,15 @@ impl ThemeLibraryCard<'_> {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .pt(px(8.))
-                    .pb(px(12.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
+                    .px(theme.spacing(DynamicSpacing::Base12))
+                    .pt(theme.spacing(DynamicSpacing::Base08))
+                    .pb(theme.spacing(DynamicSpacing::Base12))
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
+                            .truncate_text()
+                            .text_size(LabelSize::Default.rems())
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(document.name.clone()),
                     )
@@ -146,8 +151,8 @@ impl ThemePreviewCircles<'_> {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(10.))
-            .pt(px(12.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .pt(theme.spacing(DynamicSpacing::Base12))
             .children(
                 [Appearance::Light, Appearance::Dark]
                     .into_iter()
@@ -193,7 +198,7 @@ impl ThemePreviewCircles<'_> {
                                             .bottom(px(1.))
                                             .right(px(1.))
                                             .size(px(20.))
-                                            .rounded(theme::RADIUS_SM)
+                                            .rounded(RADIUS_SM)
                                             .border_1()
                                             .border_color(theme.hairline())
                                             .bg(theme.surface)

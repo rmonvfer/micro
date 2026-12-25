@@ -1,4 +1,6 @@
 use super::*;
+use crate::components::TruncateText;
+use crate::theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize};
 use crate::{
     components::{button, icon, icon_button, muted_button, outline_button, spinner, tooltip},
     theme::{self, Theme},
@@ -20,7 +22,7 @@ impl DevicePanel {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(theme.surface)
+            .bg(theme.tab_active_background)
             .text_color(theme.text)
             .children(self.render_discovery_notices(theme, cx));
         let mut picker = div()
@@ -30,8 +32,8 @@ impl DevicePanel {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
-            .px(px(20.))
-            .py(px(32.))
+            .px(theme.spacing(DynamicSpacing::Base20))
+            .py(theme.spacing(DynamicSpacing::Base32))
             .flex()
             .flex_col()
             .items_center();
@@ -49,8 +51,12 @@ impl DevicePanel {
                 .child(
                     picker
                         .justify_center()
-                        .gap(px(8.))
-                        .child(spinner("finding-devices", px(22.), theme.text_muted))
+                        .gap(theme.spacing(DynamicSpacing::Base08))
+                        .child(spinner(
+                            "finding-devices",
+                            ButtonSize::Default.rems().to_pixels(theme.ui_rem_size),
+                            theme.text_muted,
+                        ))
                         .child(
                             div()
                                 .font_weight(FontWeight::MEDIUM)
@@ -77,7 +83,7 @@ impl DevicePanel {
             .debug_selector(|| "device-picker-content".into())
             .flex()
             .flex_col()
-            .gap(px(24.));
+            .gap(theme.spacing(DynamicSpacing::Base24));
 
         if self.missing_source.is_some() {
             list = list.child(notice(
@@ -99,16 +105,20 @@ impl DevicePanel {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .gap(theme.spacing(DynamicSpacing::Base12))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(theme.spacing(DynamicSpacing::Base08))
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_muted)
-                            .child(icon("smartphone", px(16.), theme.text_muted))
+                            .child(icon(
+                                "smartphone",
+                                IconSize::Medium.px(theme),
+                                theme.text_muted,
+                            ))
                             .child(title),
                     )
                     .child(
@@ -117,7 +127,7 @@ impl DevicePanel {
                             .debug_selector(move || format!("device-group-{title}"))
                             .border_1()
                             .border_color(theme.hairline())
-                            .rounded(theme::RADIUS_LG)
+                            .rounded(theme::sizes::RADIUS_LG)
                             .bg(theme.card_surface())
                             .overflow_hidden()
                             .children(devices.into_iter().enumerate().map(|(index, device)| {
@@ -147,10 +157,14 @@ impl DevicePanel {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .text_sm()
                     .text_color(theme.text_muted)
-                    .child(icon("smartphone", px(24.), theme.text_muted))
+                    .child(icon(
+                        "smartphone",
+                        IconSize::Large.px(theme),
+                        theme.text_muted,
+                    ))
                     .child("No simulators, emulators, or authorized Android devices were found."),
             );
         } else if self.discovery_warnings.is_empty()
@@ -172,7 +186,7 @@ impl DevicePanel {
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap(px(8.))
+                            .gap(theme.spacing(DynamicSpacing::Base08))
                             .when(empty, |actions| actions.justify_center())
                             .child(
                                 button("refresh-devices", None, "Refresh devices", theme)
@@ -242,8 +256,8 @@ impl DevicePanel {
             })
             .flex()
             .items_center()
-            .gap(px(12.))
-            .p(px(12.))
+            .gap(theme.spacing(DynamicSpacing::Base12))
+            .p(theme.spacing(DynamicSpacing::Base12))
             .when(divided, |row| {
                 row.border_t_1().border_color(theme.hairline())
             })
@@ -251,16 +265,20 @@ impl DevicePanel {
             .hover(move |row| row.bg(hover))
             .child(
                 div()
-                    .size(px(32.))
+                    .size(ButtonSize::Large.rems())
                     .flex_none()
                     .flex()
                     .justify_center()
                     .items_center()
                     .border_1()
                     .border_color(theme.hairline())
-                    .rounded(theme::RADIUS_MD)
+                    .rounded(theme::sizes::RADIUS_MD)
                     .bg(theme.control_fill())
-                    .child(icon("smartphone", px(16.), theme.text_muted)),
+                    .child(icon(
+                        "smartphone",
+                        IconSize::Medium.px(theme),
+                        theme.text_muted,
+                    )),
             )
             .child(
                 div()
@@ -270,24 +288,24 @@ impl DevicePanel {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .truncate()
+                            .truncate_text()
                             .child(device.name.clone()),
                     )
                     .child(
                         div()
                             .flex()
                             .min_w_0()
-                            .gap(px(4.))
+                            .gap(theme.spacing(DynamicSpacing::Base04))
                             .text_xs()
                             .text_color(theme.text_muted)
-                            .child(div().min_w_0().truncate().child(host.to_owned()))
+                            .child(div().truncate_text().child(host.to_owned()))
                             .child(div().flex_none().child(device_status)),
                     ),
             )
             .when(device.booted && !hardware, |row| {
                 row.child(
                     outline_button(SharedString::from(format!("stop-{key}")), theme)
-                        .size(px(28.))
+                        .size(ButtonSize::Medium.rems())
                         .px_0()
                         .debug_selector({
                             let key = key.clone();
@@ -298,13 +316,17 @@ impl DevicePanel {
                         .when(stopping, |button| {
                             button.opacity(0.64).cursor_default().child(spinner(
                                 "stopping-device",
-                                px(14.),
+                                IconSize::Small.px(theme),
                                 theme.text_muted,
                             ))
                         })
                         .when(!stopping, |button| {
                             button
-                                .child(icon("square", px(14.), theme.controls.ink))
+                                .child(icon(
+                                    "square",
+                                    IconSize::Small.px(theme),
+                                    theme.controls.ink,
+                                ))
                                 .on_click(cx.listener(move |panel, _, _, cx| {
                                     panel.stop_devices(vec![stop.clone()], cx);
                                 }))
@@ -370,8 +392,8 @@ impl DevicePanel {
                     .debug_selector(|| "device-discovery-warning".into())
                     .border_b_1()
                     .border_color(theme.hairline())
-                    .px(px(12.))
-                    .py(px(4.))
+                    .px(theme.spacing(DynamicSpacing::Base12))
+                    .py(theme.spacing(DynamicSpacing::Base04))
                     .text_xs()
                     .text_color(theme.text_muted)
                     .child(
@@ -380,21 +402,25 @@ impl DevicePanel {
                             .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .gap(px(4.))
+                            .gap(theme.spacing(DynamicSpacing::Base04))
                             .child(
                                 div()
                                     .flex()
                                     .min_w_0()
                                     .items_start()
-                                    .gap(px(8.))
-                                    .child(icon("circle-alert", px(14.), theme.warning()))
+                                    .gap(theme.spacing(DynamicSpacing::Base08))
+                                    .child(icon(
+                                        "circle-alert",
+                                        IconSize::Small.px(theme),
+                                        theme.warning(),
+                                    ))
                                     .child(warning.summary()),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(2.))
+                                    .gap(theme.spacing(DynamicSpacing::Base02))
                                     .when(
                                         warning.ios_incomplete || warning.android_incomplete,
                                         |buttons| {
@@ -458,9 +484,9 @@ impl DevicePanel {
                                 .debug_selector(|| "device-warning-detail".into())
                                 .max_h(px(128.))
                                 .overflow_y_scroll()
-                                .my(px(4.))
-                                .p(px(8.))
-                                .rounded(theme::RADIUS_MD)
+                                .my(theme.spacing(DynamicSpacing::Base04))
+                                .p(theme.spacing(DynamicSpacing::Base08))
+                                .rounded(theme::sizes::RADIUS_MD)
                                 .border_1()
                                 .border_color(theme.hairline())
                                 .bg(theme.card_surface())
@@ -551,8 +577,8 @@ fn notice(error: &str, theme: &Theme) -> gpui::Div {
     div()
         .text_xs()
         .text_color(theme.text_muted)
-        .p(px(10.))
-        .rounded(theme::RADIUS_LG)
+        .p(theme.spacing(DynamicSpacing::Base08))
+        .rounded(theme::sizes::RADIUS_LG)
         .border_1()
         .border_color(theme.hairline())
         .bg(theme.card_surface())
@@ -629,10 +655,10 @@ fn warning_button(
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     muted_button(id, None, text, theme)
-        .h(px(22.))
-        .px(px(6.))
-        .rounded(theme::RADIUS_MD)
-        .text_size(px(11.))
+        .h(ButtonSize::Default.rems())
+        .px(theme.spacing(DynamicSpacing::Base06))
+        .rounded(theme::sizes::RADIUS_MD)
+        .text_size(LabelSize::Small.rems())
 }
 
 fn error_notice(id: &'static str, error: String, theme: &Theme) -> gpui::Stateful<gpui::Div> {
@@ -640,15 +666,19 @@ fn error_notice(id: &'static str, error: String, theme: &Theme) -> gpui::Statefu
         .id(id)
         .flex()
         .items_start()
-        .gap(px(8.))
-        .px(px(12.))
-        .py(px(8.))
+        .gap(theme.spacing(DynamicSpacing::Base08))
+        .px(theme.spacing(DynamicSpacing::Base12))
+        .py(theme.spacing(DynamicSpacing::Base08))
         .border_b_1()
         .border_color(theme.hairline())
         .bg(theme.error_surface())
         .text_xs()
         .text_color(theme.error())
-        .child(icon("circle-alert", px(14.), theme.error()))
+        .child(icon(
+            "circle-alert",
+            IconSize::Small.px(theme),
+            theme.error(),
+        ))
         .child(
             div()
                 .id("error-text")

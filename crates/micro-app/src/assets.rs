@@ -3,6 +3,22 @@ use std::borrow::Cow;
 use anyhow::Result;
 use gpui::{App, AssetSource, SharedString};
 
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSImage};
+use objc2_foundation::NSData;
+
+/// Set the Dock image when the executable is run outside a bundle.
+pub(super) fn set_dock_icon() {
+    let Some(marker) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(include_bytes!("../assets/macos/Micro.icns"));
+    if let Some(icon) = NSImage::initWithData(marker.alloc(), &data) {
+        // AppKit requires a valid, non-null image on the main thread.
+        unsafe { NSApplication::sharedApplication(marker).setApplicationIconImage(Some(&icon)) };
+    }
+}
+
 /// Icons and fonts compiled into the binary.
 pub struct Assets;
 

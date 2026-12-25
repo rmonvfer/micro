@@ -13,9 +13,9 @@ const NOTICES: &[Notice] = &[
         text: include_str!("../../assets/app/fonts/ibm-plex-sans/license.txt"),
     },
     Notice {
-        name: "Lucide",
-        license: "ISC and MIT",
-        text: include_str!("../../assets/app/icons/LICENSE"),
+        name: "Blueprint",
+        license: "Apache-2.0",
+        text: include_str!("../../assets/app/icons/LICENSE-blueprint"),
     },
     Notice {
         name: "models.dev",
@@ -48,10 +48,10 @@ impl AboutSettingsPanel {
         let title = div()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(LabelSize::Default.rems())
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child("Version"),
             )
@@ -63,15 +63,15 @@ impl AboutSettingsPanel {
                     .aria_label(format!("Copy version {version}"))
                     .tooltip(tooltip("Copy version"))
                     .cursor_pointer()
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(theme::RADIUS_SM)
+                    .px(theme.spacing(DynamicSpacing::Base06))
+                    .py(theme.spacing(DynamicSpacing::Base02))
+                    .rounded(RADIUS_SM)
                     .border_1()
                     .border_color(theme.hairline())
                     .bg(theme.badge_fill())
                     .hover(move |style| style.bg(hover))
                     .active(move |style| style.bg(active))
-                    .text_size(px(11.))
+                    .text_size(LabelSize::Small.rems())
                     .font_family(theme::FONT_FAMILY)
                     .text_color(theme.text_muted)
                     .on_click(move |_, _, cx| {
@@ -84,13 +84,13 @@ impl AboutSettingsPanel {
             .anchor_scroll(page.search_anchor_for("Version"))
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .px(px(16.))
-            .py(px(12.))
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .px(theme.spacing(DynamicSpacing::Base16))
+            .py(theme.spacing(DynamicSpacing::Base12))
             .child(title)
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(LabelSize::Small.rems())
                     .text_color(theme.text_muted)
                     .child("Current version of the application."),
             );
@@ -135,12 +135,12 @@ impl OpenSourceLicenses {
             .flex()
             .items_center()
             .justify_between()
-            .px(px(16.))
-            .gap(px(8.))
-            .min_h(px(28.))
+            .px(theme.spacing(DynamicSpacing::Base16))
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .min_h(ButtonSize::Medium.rems())
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(LabelSize::Large.rems())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Third-party notices"),
             )
@@ -148,10 +148,10 @@ impl OpenSourceLicenses {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(LabelSize::Small.rems())
                             .text_color(theme.text_muted)
                             .child(format!("{} / {}", notices.len(), NOTICES.len())),
                     )
@@ -161,18 +161,18 @@ impl OpenSourceLicenses {
                             theme,
                         )
                         .w(px(176.))
-                        .gap(px(6.))
-                        .child(icon("search", px(12.), theme.text_muted))
+                        .gap(theme.spacing(DynamicSpacing::Base06))
+                        .child(icon("search", IconSize::XSmall.rems(), theme.text_muted))
                         .child(page.license_search.clone()),
                     ),
             );
         let body = if notices.is_empty() {
             card(theme)
-                .py(px(32.))
-                .px(px(16.))
+                .py(theme.spacing(DynamicSpacing::Base32))
+                .px(theme.spacing(DynamicSpacing::Base16))
                 .text_center()
                 .text_color(theme.text_muted)
-                .text_size(px(14.))
+                .text_size(LabelSize::Default.rems())
                 .child("No licenses match that search.")
         } else {
             SettingsGroup::render(notices, theme)
@@ -180,7 +180,7 @@ impl OpenSourceLicenses {
         vec![div()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .child(header)
             .child(body)
             .into_any_element()]
@@ -203,9 +203,9 @@ impl OpenSourceLicenses {
             .cursor_pointer()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .px(px(16.))
-            .py(px(12.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .px(theme.spacing(DynamicSpacing::Base16))
+            .py(theme.spacing(DynamicSpacing::Base12))
             .hover(move |style| style.bg(hover))
             .on_click(cx.listener(move |page, _, _, cx| {
                 page.license_expanded = (!expanded).then_some(index);
@@ -217,13 +217,18 @@ impl OpenSourceLicenses {
                 } else {
                     "chevron-right"
                 },
-                px(14.),
+                IconSize::Small.rems(),
                 theme.text_muted,
             ))
-            .child(div().flex_1().text_size(px(14.)).child(notice.name))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .flex_1()
+                    .text_size(LabelSize::Default.rems())
+                    .child(notice.name),
+            )
+            .child(
+                div()
+                    .text_size(LabelSize::Small.rems())
                     .text_color(theme.text_muted)
                     .child(notice.license),
             );
@@ -232,10 +237,10 @@ impl OpenSourceLicenses {
             .when(expanded, |row| {
                 row.child(
                     div()
-                        .px(px(16.))
-                        .pb(px(12.))
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .px(theme.spacing(DynamicSpacing::Base16))
+                        .pb(theme.spacing(DynamicSpacing::Base12))
+                        .text_size(LabelSize::Small.rems())
+                        .line_height(relative(1.375))
                         .font_family(theme::FONT_FAMILY)
                         .text_color(theme.text_muted)
                         .child(notice.text),

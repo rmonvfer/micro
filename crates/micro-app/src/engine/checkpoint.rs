@@ -1,6 +1,8 @@
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use anyhow::{bail, Context, Result};
 use micro_session::Tree;
@@ -59,6 +61,60 @@ impl TurnCheckpoint {
             files: crate::diff::parse(&String::from_utf8_lossy(&patch)),
             untracked_error: None,
         })
+    }
+
+    pub(crate) fn reject(&self, cwd: &Path) -> Result<()> {
+        static WORKTREE_REVIEW: Mutex<()> = Mutex::new(());
+        let _review = WORKTREE_REVIEW
+            .lock()
+            .map_err(|_| anyhow::anyhow!("A file review did not finish"))?;
+        if checkout_root(cwd)? != self.root {
+            bail!("This turn belongs to a different checkout");
+        }
+        let staged = output(
+            git(&self.root).args([
+                "diff",
+                "--cached",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                "--",
+            ]),
+            None,
+        )?;
+        if !staged.is_empty() {
+            let before = oid(self.before.as_bytes().to_vec())?;
+            let after = oid(self.after.as_bytes().to_vec())?;
+            let changed = output(
+                git(&self.root).args([
+                    "diff",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    &before,
+                    &after,
+                    "--",
+                ]),
+                None,
+            )?;
+            let staged: HashSet<_> = staged
+                .split(|byte| *byte == 0)
+                .filter(|path| !path.is_empty())
+                .collect();
+            if changed
+                .split(|byte| *byte == 0)
+                .any(|path| staged.contains(path))
+            {
+                bail!(
+                    "Unstage the affected files before rejecting this turn. No files were changed"
+                );
+            }
+        }
+        let rollback = Rollback::prepare(std::slice::from_ref(self))?
+            .context("This turn has no remaining changes to reject")?;
+        rollback
+            .apply()
+            .context("The working files changed while preparing this review")
     }
 }
 
@@ -243,6 +299,88 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[cfg(feature = "dev-control")]
+    use crate::{
+        engine::{self, TurnHistory},
+        settings::SettingsStore,
+        store::{ThreadState, TurnReview},
+        theme,
+        thread::{Thread, ThreadStatus},
+        thread_view::ThreadView,
+        transcript::{Block, Entry},
+    };
+    #[cfg(feature = "dev-control")]
+    use gpui::AppContext as _;
+
+    #[cfg(feature = "dev-control")]
+    #[test]
+    fn transcript_expands_a_real_diff_and_records_acceptance() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        output(git(root).args(["init", "-q"]), None).unwrap();
+        let (root, before) = capture(root).unwrap();
+        let file = root.join("turn.txt");
+        fs::write(&file, "turn output\n").unwrap();
+        let (_, after) = capture(&root).unwrap();
+
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::install_test_theme(cx);
+            engine::init(micro_session::SessionStore::in_memory(), cx);
+        });
+        let thread = app.update(|cx| {
+            cx.new(|_| {
+                let mut thread = Thread::new(root.clone(), ThreadState::new("Review", None));
+                thread.status = ThreadStatus::Idle;
+                thread.turn_history = TurnHistory {
+                    users: vec!["1".into()],
+                    checkpoints: vec![TurnCheckpoint {
+                        entry: "1".into(),
+                        root,
+                        before,
+                        after,
+                    }],
+                    ..Default::default()
+                };
+                thread.transcript.entries = vec![
+                    Entry::User {
+                        timestamp: 0,
+                        text: "Write a file".into(),
+                        files: vec![],
+                        images: vec![],
+                    },
+                    Entry::Assistant {
+                        blocks: vec![Block::Text("I wrote the file.".into())],
+                        streaming: Default::default(),
+                    },
+                ];
+                thread
+            })
+        });
+        let (_, cx) = app.add_window_view(|window, cx| ThreadView::new(thread.clone(), window, cx));
+        cx.run_until_parked();
+        let toggle = cx
+            .debug_bounds("toggle-turn-diff")
+            .expect("inline turn diff");
+        assert!(cx.debug_bounds("turn-diff-file-0").is_none());
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("turn-diff-file-0").is_some());
+        let accept = cx
+            .debug_bounds("accept-turn-changes")
+            .expect("accept button");
+        cx.simulate_click(accept.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                thread.read(cx).state.turn_reviews.get("1"),
+                Some(&TurnReview::Accepted)
+            )
+        });
+        assert_eq!(fs::read_to_string(file).unwrap(), "turn output\n");
+    }
+
     #[tokio::test]
     async fn checkpoints_follow_the_selected_branch_and_survive_fork_entry_renumbering() {
         let directory = tempfile::tempdir().unwrap();
@@ -339,6 +477,52 @@ mod tests {
         assert_eq!(
             output(git(&root).args(["show", ":tracked.txt"]), None).unwrap(),
             b"staged\n"
+        );
+    }
+
+    #[test]
+    fn reject_preserves_unrelated_changes_and_refuses_staged_or_overlapping_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        output(git(root).args(["init", "-q"]), None).unwrap();
+        let change = root.join("turn.txt");
+        let unrelated = root.join("unrelated.txt");
+        let (root, before) = capture(root).unwrap();
+        fs::write(&change, "turn output\n").unwrap();
+        let (_, after) = capture(&root).unwrap();
+        let checkpoint = TurnCheckpoint {
+            entry: "1".into(),
+            root: root.clone(),
+            before,
+            after,
+        };
+
+        output(git(&root).args(["add", "--", "turn.txt"]), None).unwrap();
+        assert!(checkpoint
+            .reject(&root)
+            .unwrap_err()
+            .to_string()
+            .contains("Unstage"));
+        assert_eq!(fs::read_to_string(&change).unwrap(), "turn output\n");
+        output(
+            git(&root).args(["update-index", "--force-remove", "--", "turn.txt"]),
+            None,
+        )
+        .unwrap();
+
+        fs::write(&change, "later edit\n").unwrap();
+        assert!(checkpoint.reject(&root).is_err());
+        assert_eq!(fs::read_to_string(&change).unwrap(), "later edit\n");
+
+        fs::write(&change, "turn output\n").unwrap();
+        fs::write(&unrelated, "user work\n").unwrap();
+        output(git(&root).args(["add", "--", "unrelated.txt"]), None).unwrap();
+        checkpoint.reject(&root).unwrap();
+        assert!(!change.exists());
+        assert_eq!(fs::read_to_string(&unrelated).unwrap(), "user work\n");
+        assert_eq!(
+            output(git(&root).args(["show", ":unrelated.txt"]), None).unwrap(),
+            b"user work\n"
         );
     }
 

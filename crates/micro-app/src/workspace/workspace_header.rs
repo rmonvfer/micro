@@ -1,20 +1,48 @@
 use std::{cell::Cell, rc::Rc};
 
 use super::*;
-use crate::{components::tooltip, transcript::Entry};
+use crate::{
+    components::{tooltip, IconButton, TruncateText, UI_LABEL_LINE_HEIGHT},
+    theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize},
+    transcript::Entry,
+};
 
-const HEADER_BUTTON_SIZE: Pixels = px(28.);
-const HEADER_BUTTON_GAP: Pixels = px(4.);
 const CHAT_DETAILS_INSET: Pixels = px(12.);
 const WINDOW_CONTROLS_INSET: Pixels = px(13.);
+const THREAD_TITLE_WEIGHT: gpui::FontWeight = gpui::FontWeight::MEDIUM;
 
 #[derive(Default)]
 pub(super) struct ThreadNavigationHistory {
+    swipe: Option<(f32, f32)>,
     tabs: Vec<TabId>,
     selected: usize,
 }
 
 impl ThreadNavigationHistory {
+    fn swipe_direction(&mut self, event: &gpui::ScrollEvent) -> Option<bool> {
+        if event.modifiers.modified() || !matches!(event.delta, gpui::ScrollDelta::Pixels(_)) {
+            self.swipe = None;
+            return None;
+        }
+        let gpui::ScrollDelta::Pixels(delta) = event.delta else {
+            return None;
+        };
+        match event.touch_phase {
+            gpui::TouchPhase::Started => self.swipe = Some((0., 0.)),
+            gpui::TouchPhase::Cancelled => self.swipe = None,
+            gpui::TouchPhase::Moved | gpui::TouchPhase::Ended => {}
+        }
+        let (x, y) = self.swipe.as_mut()?;
+        *x += f32::from(delta.x);
+        *y += f32::from(delta.y).abs();
+        if event.touch_phase != gpui::TouchPhase::Ended {
+            return None;
+        }
+        // Commit on lift so a short swipe can be reversed and momentum is ignored.
+        let (x, y) = self.swipe.take()?;
+        (x.abs() >= 64. && x.abs() > y * 2.).then_some(x < 0.)
+    }
+
     pub(super) fn visit(&mut self, tab: TabId) {
         if self.tabs.get(self.selected) == Some(&tab) {
             return;
@@ -45,6 +73,7 @@ impl ThreadNavigationHistory {
 }
 
 pub(super) struct WorkspacePageHeader<'a> {
+    pub(super) backdrop: Option<AnyElement>,
     pub(super) workspace: &'a Workspace,
     pub(super) sidebar_width: Option<Pixels>,
     pub(super) viewport_width: Pixels,
@@ -93,18 +122,47 @@ impl WorkspacePageHeader<'_> {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> AnyElement {
+        if self.workspace.focus_mode {
+            return titlebar_region("titlebar", true, cx)
+                .w_full()
+                .h(theme::title_bar_height(window))
+                .flex_none()
+                .bg(theme.editor_background)
+                .into_any_element();
+        }
         let compact = self.viewport_width < px(640.);
-        let gutter = if compact { px(12.) } else { px(20.) };
+        let gutter = if compact {
+            DynamicSpacing::Base08
+        } else {
+            DynamicSpacing::Base12
+        }
+        .px(cx);
+        let button_pitch =
+            ButtonSize::Default.rems().to_pixels(window.rem_size()) + DynamicSpacing::Base04.px(cx);
         let chrome = SidebarTitlebar {
             workspace: self.workspace,
             width: self.sidebar_width,
         };
         titlebar_region("titlebar", true, cx)
+            .relative()
             .flex()
             .flex_none()
             .items_center()
-            .h(theme::TITLEBAR_HEIGHT)
+            .h(theme::title_bar_height(window))
             .w_full()
+            .bg(theme
+                .title_bar
+                .opacity(f32::from(theme.glass_opacity) / 100.))
+            .children(self.backdrop)
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(theme.border),
+            )
             .child(chrome.render(theme, cx))
             .when(self.chat_visible, |bar| {
                 bar.child(
@@ -116,18 +174,15 @@ impl WorkspacePageHeader<'_> {
                         .h_full()
                         .flex()
                         .items_center()
-                        .gap(if compact { px(8.) } else { px(12.) })
+                        .gap(DynamicSpacing::Base08.rems(cx))
                         .pl(gutter)
                         .pr(if self.workspace.active.is_none() {
                             gutter
                         } else if self.inline_panel {
-                            gutter + px(40.)
+                            gutter + button_pitch
                         } else {
-                            gutter + px(96.)
+                            gutter + button_pitch * self.workspace.header_control_count(cx)
                         })
-                        .bg(theme.surface)
-                        .border_b_1()
-                        .border_color(theme.hairline())
                         .child(
                             ChatHeader {
                                 workspace: self.workspace,
@@ -171,7 +226,6 @@ pub(super) enum HeaderControlsPlacement {
         painted_width: Pixels,
         remaining: f32,
     },
-    Sheet,
 }
 
 #[derive(Clone, Copy)]
@@ -180,9 +234,45 @@ enum HeaderAction {
     Terminal,
     Panel,
     Maximize,
+    ConversationSplit,
+    FocusMode,
 }
 
 impl Workspace {
+    fn header_control_count(&self, cx: &App) -> f32 {
+        if self.active_project(cx).is_some() {
+            4.
+        } else {
+            3.
+        }
+    }
+
+    pub(super) fn surface_tabbar_controls_inset(&self, cx: &App) -> Pixels {
+        let button_pitch = ButtonSize::Default
+            .rems()
+            .to_pixels(SettingsStore::ui_rem_size(cx))
+            + DynamicSpacing::Base04.px(cx);
+        WINDOW_CONTROLS_INSET + button_pitch * self.header_control_count(cx)
+    }
+
+    pub(crate) fn swipe_history(
+        &mut self,
+        event: &gpui::ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(forward) = self.navigation_history.swipe_direction(event)
+            && let Some((index, id)) = self
+                .navigation_history
+                .destination(forward, |tab| self.threads.contains_key(&tab))
+            && let Some(thread) = self.threads.get(&id).cloned()
+        {
+            self.navigation_history.selected = index;
+            self.activate(thread, window, cx);
+            cx.stop_propagation();
+        }
+    }
+
     pub(crate) fn open_project_settings(
         &mut self,
         project: PathBuf,
@@ -203,32 +293,44 @@ impl Workspace {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let panel_open = self.panel_visible(cx);
+        if self.focus_mode {
+            let mut buttons = vec![self.header_toggle(HeaderAction::FocusMode, false, theme, cx)];
+            if let Some(thread) = &self.active {
+                buttons.extend(self.transcript_toggle(thread, theme, cx));
+            }
+            return WorkspaceTitlebarControls { buttons }.into_any_element();
+        }
+        let panel_open = !self.focus_mode && self.panel_visible(cx);
         let mut buttons = Vec::with_capacity(4);
-        if matches!(
-            placement,
-            HeaderControlsPlacement::Dock { .. } | HeaderControlsPlacement::Sheet
-        ) {
+        if self.active_project(cx).is_some() {
+            buttons.push(self.header_toggle(
+                HeaderAction::ConversationSplit,
+                self.conversation_layout(cx).is_some(),
+                theme,
+                cx,
+            ));
+        }
+        if let HeaderControlsPlacement::Dock { progress } = placement {
             let maximize = self.header_toggle(
                 HeaderAction::Maximize,
                 self.surface_tools.maximized,
                 theme,
                 cx,
             );
-            buttons.push(match placement {
-                HeaderControlsPlacement::Dock { progress } => maximize.opacity(progress),
-                _ => maximize,
-            });
-        }
-        if !matches!(placement, HeaderControlsPlacement::Dock { .. }) {
+            buttons.push(maximize.opacity(progress));
+        } else {
             let details = self.header_toggle(HeaderAction::Details, details_open, theme, cx);
             buttons.push(match placement {
                 HeaderControlsPlacement::ClosingDock {
                     painted_width,
                     remaining,
                 } => {
-                    let closed_inset =
-                        WINDOW_CONTROLS_INSET + (HEADER_BUTTON_SIZE + HEADER_BUTTON_GAP) * 2.;
+                    let closed_inset = WINDOW_CONTROLS_INSET
+                        + (ButtonSize::Default
+                            .rems()
+                            .to_pixels(SettingsStore::ui_rem_size(cx))
+                            + DynamicSpacing::Base04.px(cx))
+                            * 2.;
                     let inset_difference = closed_inset - CHAT_DETAILS_INSET;
                     details
                         .relative()
@@ -237,9 +339,40 @@ impl Workspace {
                 _ => details,
             });
         }
-        buttons.push(self.header_toggle(HeaderAction::Terminal, self.terminal_open, theme, cx));
+        buttons.push(self.header_toggle(
+            HeaderAction::Terminal,
+            !self.focus_mode && self.terminal_open,
+            theme,
+            cx,
+        ));
         buttons.push(self.header_toggle(HeaderAction::Panel, panel_open, theme, cx));
-        WorkspaceTitlebarControls { placement, buttons }.into_any_element()
+        WorkspaceTitlebarControls { buttons }.into_any_element()
+    }
+
+    fn transcript_toggle(
+        &self,
+        thread: &Entity<Thread>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let state = thread.read(cx);
+        if state.transcript.entries.is_empty() {
+            return None;
+        }
+        let id = thread.entity_id();
+        Some(crate::thread_view::transcript_selector(
+            state.transcript_visibility(cx),
+            theme,
+            |mode| {
+                cx.listener(move |workspace, _, _, cx| {
+                    if let Some((view, _)) = workspace.views.get(&id) {
+                        view.update(cx, |view, cx| view.set_transcript_mode(mode, cx));
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                })
+            },
+        ))
     }
 
     fn header_toggle(
@@ -280,8 +413,28 @@ impl Workspace {
                 "Maximize panel",
                 "Maximize panel (⌥⌘E)",
             ),
+            HeaderAction::ConversationSplit if pressed => (
+                "toggle-conversation-split",
+                "panels-top-left",
+                "Show one conversation",
+                "Show one conversation",
+            ),
+            HeaderAction::ConversationSplit => (
+                "toggle-conversation-split",
+                "panels-top-left",
+                "Split conversations",
+                "Split conversations",
+            ),
+            HeaderAction::FocusMode => (
+                "exit-focus-mode",
+                "minimize-2",
+                "Exit focus mode",
+                "Exit focus mode",
+            ),
         };
-        toolbar_button(id, glyph, HEADER_BUTTON_SIZE, px(16.), Some(pressed), theme)
+        IconButton::new(id, glyph)
+            .toggled(pressed)
+            .render(theme)
             .when(matches!(action, HeaderAction::Details), |button| {
                 button.track_focus(&self.details_trigger_focus)
             })
@@ -303,6 +456,12 @@ impl Workspace {
                     }
                     HeaderAction::Panel => workspace.toggle_surface_panel(window, cx),
                     HeaderAction::Maximize => workspace.toggle_surface_maximized(window, cx),
+                    HeaderAction::ConversationSplit => {
+                        workspace.toggle_conversation_split(&ToggleConversationSplit, window, cx)
+                    }
+                    HeaderAction::FocusMode => {
+                        workspace.toggle_focus_mode(&ToggleFocusMode, window, cx)
+                    }
                 }
             }))
     }
@@ -310,37 +469,22 @@ impl Workspace {
 
 #[derive(IntoElement)]
 struct WorkspaceTitlebarControls {
-    placement: HeaderControlsPlacement,
     buttons: Vec<gpui::Stateful<gpui::Div>>,
 }
 
 impl RenderOnce for WorkspaceTitlebarControls {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let button_size = if window.viewport_size().width < px(640.) {
-            px(32.)
-        } else {
-            HEADER_BUTTON_SIZE
-        };
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         div()
             .id("panel-controls")
             .flex()
             .flex_none()
-            .h(theme::TITLEBAR_HEIGHT)
             .items_center()
-            .gap(HEADER_BUTTON_GAP)
-            .when(
-                matches!(self.placement, HeaderControlsPlacement::Sheet),
-                |row| row.mr(px(1.)),
-            )
-            .when(
-                !matches!(self.placement, HeaderControlsPlacement::Sheet),
-                |row| row.absolute().right(WINDOW_CONTROLS_INSET).top_0(),
-            )
-            .children(
-                self.buttons
-                    .into_iter()
-                    .map(|button| button.size(button_size)),
-            )
+            .gap(DynamicSpacing::Base04.rems(cx))
+            .h(theme::title_bar_height(window))
+            .absolute()
+            .right(WINDOW_CONTROLS_INSET)
+            .top_0()
+            .children(self.buttons)
     }
 }
 
@@ -349,71 +493,43 @@ struct SidebarTitlebar<'a> {
     width: Option<Pixels>,
 }
 
-const SIDEBAR_COLLAPSED_CHROME_WIDTH: Pixels = px(78. + 28. + 12.);
+pub(super) fn sidebar_collapsed_chrome_width(cx: &App) -> Pixels {
+    theme::TRAFFIC_LIGHT_PADDING
+        + ButtonSize::Default
+            .rems()
+            .to_pixels(SettingsStore::ui_rem_size(cx))
+        + DynamicSpacing::Base12.px(cx)
+}
 
 impl SidebarTitlebar<'_> {
     fn render(self, theme: &Theme, cx: &mut Context<Workspace>) -> AnyElement {
-        let expanded = self
-            .width
-            .is_some_and(|width| width >= SIDEBAR_COLLAPSED_CHROME_WIDTH);
-        let shrinking = self
-            .width
-            .filter(|&width| width < SIDEBAR_COLLAPSED_CHROME_WIDTH);
+        let collapsed_width = sidebar_collapsed_chrome_width(cx);
+        let expanded = self.width.is_some_and(|width| width >= collapsed_width);
         let header = div()
             .relative()
             .flex()
             .flex_none()
             .h_full()
             .items_center()
-            .gap(px(4.))
+            .gap(theme.spacing(DynamicSpacing::Base04))
             .pl(theme::TRAFFIC_LIGHT_PADDING)
-            .pr(px(12.))
+            .pr(theme.spacing(crate::theme::DynamicSpacing::Base12))
             .overflow_hidden()
             .debug_selector(|| "sidebar-titlebar".into())
-            .when_some(self.width.filter(|_| expanded), |bar, width| {
-                bar.w(width)
-                    .bg(theme.title_bar)
-                    .border_r_1()
-                    .border_color(theme.hairline())
-            })
-            .when(!expanded, |bar| {
-                bar.w(SIDEBAR_COLLAPSED_CHROME_WIDTH)
-                    .bg(theme.surface)
-                    .border_b_1()
-                    .border_color(theme.hairline())
-                    .when_some(shrinking, |bar, width| {
-                        bar.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .h_full()
-                                .w(width)
-                                .bg(theme.title_bar)
-                                .border_r_1()
-                                .border_color(theme.hairline()),
-                        )
-                    })
-            })
+            .w(self.width.unwrap_or_default().max(collapsed_width))
             .child(
-                toolbar_button(
-                    "toggle-sidebar",
-                    "panel-left",
-                    px(28.),
-                    px(16.),
-                    None,
-                    theme,
-                )
-                .aria_label("Toggle main sidebar")
-                .tooltip(tooltip("Toggle main sidebar (⌘B)"))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|workspace, _, window, cx| {
-                    cx.stop_propagation();
-                    workspace.toggle_sidebar(&ToggleSidebar, window, cx);
-                })),
+                IconButton::new("toggle-sidebar", "panel-left")
+                    .toggled(!self.workspace.focus_mode && self.workspace.sidebar_open)
+                    .render(theme)
+                    .aria_label("Toggle main sidebar")
+                    .tooltip(tooltip("Toggle main sidebar (⌘B)"))
+                    .on_click(cx.listener(|workspace, _, window, cx| {
+                        cx.stop_propagation();
+                        workspace.toggle_sidebar(&ToggleSidebar, window, cx);
+                    })),
             );
-        let brand_hover = theme.control_hover();
-        let brand_active = theme.control_active();
+        let brand_hover = theme.ghost_hover;
+        let brand_active = theme.ghost_element_active;
         let brand = div()
             .id("workspace-home")
             .role(gpui::Role::Button)
@@ -422,13 +538,14 @@ impl SidebarTitlebar<'_> {
             .aria_label("Micro home")
             .min_w_0()
             .max_w_full()
-            .h(px(28.))
+            .h(ButtonSize::Default.rems())
             .flex()
             .items_center()
-            .px(px(4.))
-            .rounded(theme::RADIUS_MD)
-            .text_size(px(14.))
-            .font_weight(gpui::FontWeight::MEDIUM)
+            .px(theme.spacing(DynamicSpacing::Base04))
+            .rounded(theme::sizes::RADIUS_SM)
+            .text_size(LabelSize::Small.rems())
+            .line_height(UI_LABEL_LINE_HEIGHT)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
             .cursor_pointer()
             .hover(move |s| s.bg(brand_hover))
             .active(move |s| s.bg(brand_active))
@@ -438,8 +555,9 @@ impl SidebarTitlebar<'_> {
                 cx.stop_propagation();
                 workspace.start_chat(window, cx);
             }))
-            .child(div().min_w_0().truncate().child("Micro"));
+            .child(div().min_w_0().truncate_text().child("Micro"));
         header
+            .on_scroll(cx.listener(Workspace::swipe_history))
             .when(expanded, |header| {
                 header.child(div().flex().flex_1().min_w_0().child(brand))
             })
@@ -461,7 +579,9 @@ impl SidebarTitlebar<'_> {
                             } else {
                                 ("history-back", "arrow-left", "Go back")
                             };
-                            toolbar_button(id, icon, px(28.), px(14.), None, theme)
+                            IconButton::new(id, icon)
+                                .icon_size(IconSize::Small)
+                                .render(theme)
                                 .debug_selector(move || id.into())
                                 .flex_none()
                                 .aria_label(label)
@@ -469,7 +589,6 @@ impl SidebarTitlebar<'_> {
                                 .when(entry.is_none(), |button| {
                                     button.opacity(0.35).cursor_default().tab_stop(false)
                                 })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |workspace, _, window, cx| {
                                     cx.stop_propagation();
                                     if let Some((index, id)) = entry
@@ -540,7 +659,7 @@ impl ChatHeader<'_> {
                         .flex_shrink(1.)
                         .flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(theme.spacing(crate::theme::DynamicSpacing::Base06))
                         .cursor_pointer()
                         .text_color(theme.text_muted)
                         .hover(move |row| row.text_color(color))
@@ -549,8 +668,11 @@ impl ChatHeader<'_> {
                             cx.stop_propagation();
                             workspace.start_default_thread(Some(path.clone()), window, cx);
                         }))
-                        .child(crate::sidebar::project_monogram(&name, theme).size(px(14.)))
-                        .child(div().min_w_0().truncate().child(name)),
+                        .child(
+                            crate::sidebar::project_monogram(&name, theme)
+                                .size(IconSize::Small.rems()),
+                        )
+                        .child(div().min_w_0().truncate_text().child(name)),
                 )
                 .child(div().flex_none().text_color(theme.controls.ink).child("/"))
         });
@@ -585,6 +707,10 @@ impl ChatHeader<'_> {
         });
         let collapsed = fit.as_ref().is_some_and(|fit| *fit.collapsed.read(cx));
         let breadcrumb = breadcrumb.when_some(parent_name, |crumb, name| {
+            let parent_tooltip = parent
+                .as_ref()
+                .map(|thread| self.workspace.thread_title_tooltip(thread, cx));
+            let fallback_tooltip = tooltip(name.clone());
             crumb
                 .child(
                     div()
@@ -593,10 +719,13 @@ impl ChatHeader<'_> {
                         .role(gpui::Role::Button)
                         .tab_index(0)
                         .aria_label(format!("Open parent thread {name}"))
-                        .tooltip(tooltip(name.clone()))
+                        .tooltip(move |window, cx| match parent_tooltip.as_ref() {
+                            Some(tooltip) => tooltip(window, cx),
+                            None => fallback_tooltip(window, cx),
+                        })
                         .min_w_0()
                         .max_w_full()
-                        .truncate()
+                        .truncate_text()
                         .cursor_pointer()
                         .text_color(theme.text_muted)
                         .hover(|s| s.text_color(theme.text))
@@ -612,7 +741,7 @@ impl ChatHeader<'_> {
                         .child(
                             div()
                                 .min_w_0()
-                                .truncate()
+                                .truncate_text()
                                 .debug_selector(move || {
                                     if collapsed {
                                         "parent-breadcrumb-ellipsis".into()
@@ -634,10 +763,10 @@ impl ChatHeader<'_> {
                         .min_w_0()
                         .max_w(px(400.))
                         .flex_1()
-                        .rounded(theme::RADIUS_MD)
+                        .rounded(theme::sizes::RADIUS_SM)
                         .border_1()
                         .border_color(theme.text_accent)
-                        .px(px(4.))
+                        .px(theme.spacing(DynamicSpacing::Base04))
                         .child(rename.input.clone()),
                 ),
             );
@@ -645,6 +774,7 @@ impl ChatHeader<'_> {
         let label = format!("Thread actions for {title}");
         let title_bounds = Rc::new(Cell::new(None::<gpui::Bounds<Pixels>>));
         let measured = title_bounds.clone();
+        let chevron_width = IconSize::Small.rems().to_pixels(window.rem_size());
         let button = div()
             .id("header-thread-title")
             .debug_selector(|| "header-thread-title".into())
@@ -653,13 +783,13 @@ impl ChatHeader<'_> {
             .tab_index(0)
             .focus_visible(|s| s.underline())
             .aria_label(label)
-            .tooltip(tooltip(title.clone()))
+            .tooltip(self.workspace.thread_title_tooltip(active, cx))
             .min_w(px(28.))
             .max_w_full()
             .flex()
             .items_center()
-            .gap(px(4.))
-            .min_h(px(28.))
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .min_h(ButtonSize::Default.rems())
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(
@@ -667,7 +797,7 @@ impl ChatHeader<'_> {
                     cx.stop_propagation();
                     let on_chevron = title_bounds
                         .get()
-                        .is_some_and(|bounds| event.position().x >= bounds.right() - px(14.));
+                        .is_some_and(|bounds| event.position().x >= bounds.right() - chevron_width);
                     if event.click_count() == 2
                         && !on_chevron
                         && event.modifiers() == gpui::Modifiers::default()
@@ -685,13 +815,24 @@ impl ChatHeader<'_> {
                     }
                 }),
             )
-            .child(div().min_w_0().truncate().child(title))
+            .child(
+                div()
+                    .debug_selector(|| "header-thread-title-text".into())
+                    .truncate_text()
+                    .text_size(LabelSize::Default.rems())
+                    .font_weight(THREAD_TITLE_WEIGHT)
+                    .child(title),
+            )
             .child(
                 div()
                     .flex_none()
                     .invisible()
                     .group_hover("header-title", |icon| icon.visible())
-                    .child(icon("chevron-down", px(14.), theme.text_muted)),
+                    .child(icon(
+                        "chevron-down",
+                        crate::theme::IconSize::Small.rems(),
+                        theme.text_muted,
+                    )),
             );
         let breadcrumb = breadcrumb
             .on_mouse_down(
@@ -711,7 +852,8 @@ impl ChatHeader<'_> {
                         measured.set(children.first().copied())
                     })
                     .child(button),
-            );
+            )
+            .children(self.workspace.transcript_toggle(active, theme, cx));
         ParentBreadcrumbFit::wrap(fit, breadcrumb)
     }
 }
@@ -723,24 +865,33 @@ struct ParentBreadcrumbFit {
 
 impl ParentBreadcrumbFit {
     fn new(parent: &str, title: &str, renaming: bool, window: &mut Window, cx: &mut App) -> Self {
-        let style = gpui::TextStyle {
-            font_family: theme::UI_FONT_FAMILY.into(),
-            font_weight: gpui::FontWeight::MEDIUM,
-            ..Default::default()
-        };
-        let width = |label: &str| {
+        let text_width = |label: &str, weight: gpui::FontWeight| {
+            let style = gpui::TextStyle {
+                font_family: theme::UI_FONT_FAMILY.into(),
+                font_weight: weight,
+                ..Default::default()
+            };
             window
                 .text_system()
-                .layout_line(label, px(14.), &[style.to_run(label.len())], None)
+                .layout_line(
+                    label,
+                    LabelSize::Default.rems().to_pixels(window.rem_size()),
+                    &[style.to_run(label.len())],
+                    None,
+                )
                 .width
         };
+        let gap = DynamicSpacing::Base04.rems(cx).to_pixels(window.rem_size());
         let title_width = if renaming {
-            (width(title) + px(10.)).min(px(400.))
+            let input_width = text_width(title, gpui::FontWeight::NORMAL);
+            (input_width + gap * 2. + px(2.)).min(px(400.))
         } else {
-            width(title) + px(4. + 14.)
+            text_width(title, THREAD_TITLE_WEIGHT)
+                + gap
+                + IconSize::Small.rems().to_pixels(window.rem_size())
         };
         Self {
-            required: width(parent) + title_width.max(px(40.)),
+            required: text_width(parent, gpui::FontWeight::NORMAL) + title_width.max(px(40.)),
             collapsed: window.use_keyed_state("parent-breadcrumb-fit", cx, |_, _| false),
         }
     }
@@ -786,9 +937,14 @@ impl WorkspaceBreadcrumb {
             .flex()
             .items_center()
             .overflow_hidden()
-            .gap(px(if self.compact { 8. } else { 12. }))
-            .text_size(px(14.))
-            .font_weight(gpui::FontWeight::MEDIUM)
+            .gap(theme.spacing(if self.compact {
+                DynamicSpacing::Base06
+            } else {
+                DynamicSpacing::Base08
+            }))
+            .text_size(LabelSize::Default.rems())
+            .line_height(UI_LABEL_LINE_HEIGHT)
+            .font_weight(gpui::FontWeight::NORMAL)
             .text_color(theme.text)
     }
 }
@@ -796,8 +952,136 @@ impl WorkspaceBreadcrumb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::Tooltip;
     #[cfg(feature = "dev-control")]
     use crate::store::SideChatOrigin;
+
+    #[cfg(feature = "dev-control")]
+    #[test]
+    fn projectless_transcript_toggle_lives_in_the_chat_header() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::init(cx);
+            crate::automations::init(cx);
+            crate::engine::init(micro_session::SessionStore::in_memory(), cx);
+        });
+        let (owner, cx) = app.add_window_view(Workspace::new);
+        let thread = owner.update_in(cx, |workspace, window, cx| {
+            let mut state = ThreadState::new("Projectless transcript", None);
+            state.chat = true;
+            let thread = workspace.add_thread_entity(directory.path().to_path_buf(), state, cx);
+            workspace
+                .layout
+                .add_tab(tab_id(&thread), TabStyle::default(), None);
+            thread.update(cx, |thread, _| {
+                thread.transcript.entries.push(Entry::User {
+                    timestamp: 0,
+                    text: "Show my activity".into(),
+                    images: Vec::new(),
+                    files: Vec::new(),
+                });
+            });
+            workspace.activate(thread.clone(), window, cx);
+            thread
+        });
+        cx.run_until_parked();
+        let header = cx.debug_bounds("chat-header").expect("chat header");
+        let toggle = cx
+            .debug_bounds("transcript-zen")
+            .expect("transcript switch");
+        assert!(toggle.top() >= header.top() && toggle.bottom() <= header.bottom());
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                thread.read(cx).state.transcript_mode,
+                Some(crate::settings::ToolCallVisibility::Zen)
+            )
+        });
+    }
+
+    #[test]
+    fn thread_title_tooltip_expands_prompt_titles_and_preserves_renames() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::init(cx);
+            crate::automations::init(cx);
+            crate::engine::init(micro_session::SessionStore::in_memory(), cx);
+        });
+        let (owner, cx) = app.add_window_view(Workspace::new);
+        owner.update_in(cx, |workspace, window, cx| {
+            let full =
+                "Compare the worktree behavior in each project and report the results by folder";
+            let short = format!("{}…", full.chars().take(60).collect::<String>());
+            let thread = workspace.add_thread_entity(
+                directory.path().to_path_buf(),
+                ThreadState::new(short.clone(), None),
+                cx,
+            );
+            let id = tab_id(&thread);
+            workspace.layout.add_tab(id, TabStyle::default(), None);
+            thread.update(cx, |thread, _| {
+                thread.transcript.entries.push(Entry::User {
+                    timestamp: 0,
+                    text: format!("{full}\nAdditional prompt details"),
+                    images: Vec::new(),
+                    files: Vec::new(),
+                });
+            });
+            let read_tooltip = |workspace: &Workspace, window: &mut Window, cx: &mut App| {
+                let tooltip = workspace.thread_title_tooltip(&thread, cx)(window, cx)
+                    .downcast::<Tooltip>()
+                    .unwrap();
+                tooltip.read(cx).title().to_owned()
+            };
+            assert_eq!(workspace.thread_title(&thread, cx), short);
+            assert_eq!(read_tooltip(workspace, window, cx), full);
+            workspace
+                .layout
+                .update_style(id, |style| style.name = Some("Custom title…".into()));
+            assert_eq!(read_tooltip(workspace, window, cx), "Custom title…");
+        });
+    }
+
+    #[test]
+    fn thread_title_uses_default_label_size_at_each_ui_scale() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::init(cx);
+            crate::automations::init(cx);
+            crate::engine::init(micro_session::SessionStore::in_memory(), cx);
+        });
+        let (owner, cx) = app.add_window_view(Workspace::new);
+        owner.update_in(cx, |workspace, window, cx| {
+            workspace.push_thread(
+                directory.path().to_path_buf(),
+                ThreadState::new("Scaled chat title", None),
+                window,
+                cx,
+            );
+        });
+        for size in [12., 14., 18.] {
+            cx.update(|_, cx| {
+                SettingsStore::update(cx, |settings| settings.ui_font_size = size);
+            });
+            cx.run_until_parked();
+            let rem = cx.update(|window, _| window.rem_size());
+            let expected = UI_LABEL_LINE_HEIGHT.to_pixels(LabelSize::Default.rems().into(), rem);
+            let title = cx.debug_bounds("header-thread-title-text").unwrap();
+            assert!(
+                (title.size.height - expected).abs() <= px(0.5),
+                "{size}pt: {title:?}"
+            );
+            let header = cx.debug_bounds("chat-header").unwrap();
+            assert!(header.top() <= title.top() && title.bottom() <= header.bottom());
+        }
+    }
 
     #[cfg(feature = "dev-control")]
     #[test]
@@ -825,10 +1109,16 @@ mod tests {
             crate::engine::init(store, cx);
         });
         let (owner, cx) = app.add_window_view(Workspace::new);
-        cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+        cx.simulate_resize(gpui::size(px(1920.), px(900.)));
         owner.update_in(cx, |workspace, window, cx| {
-            let parent = ThreadState::new("Workspace header measurements in nested threads", None);
-            let mut child = ThreadState::new("Review breadcrumbs and project context menus", None);
+            let parent = ThreadState::new(
+                "Workspace header measurements in nested threads across wide and narrow windows",
+                None,
+            );
+            let mut child = ThreadState::new(
+                "Review breadcrumbs and project context menus at each supported window width",
+                None,
+            );
             child.side_chat = Some(SideChatOrigin {
                 parent_key: parent.key.clone(),
                 cwd: project.clone(),
@@ -844,7 +1134,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("parent-breadcrumb-name").is_some());
         owner.update_in(cx, |workspace, _, cx| {
-            workspace.sidebar_width = px(800.);
+            workspace.sidebar_width = px(1260.);
             cx.notify();
         });
         cx.run_until_parked();
@@ -907,12 +1197,45 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+        let clock = cx.update(|_, cx| cx.background_executor().clone());
+        clock.advance_clock(std::time::Duration::from_millis(250));
+        cx.update(|window, app| window.simulate_next_frame(app));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-dialog").is_none());
         open_project_menu(cx);
         assert!(owner.read_with(cx, |workspace, _| matches!(
             workspace.context_menu.as_ref().map(|menu| &menu.kind),
             Some(MenuKind::ThreadTitle(_))
         )));
         assert!(cx.debug_bounds("project-settings").is_some());
+    }
+
+    #[cfg(feature = "dev-control")]
+    #[test]
+    fn surface_add_button_clears_the_conversation_split_control() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::init(cx);
+            crate::automations::init(cx);
+            crate::engine::init(micro_session::SessionStore::in_memory(), cx);
+        });
+        let (owner, cx) = app.add_window_view(Workspace::new);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.simulate_resize(gpui::size(px(1320.), px(720.)));
+        owner.update_in(cx, |workspace, window, cx| {
+            workspace.push_thread(project, ThreadState::new("Files", None), window, cx);
+            workspace.toggle_surface_panel(window, cx);
+            workspace.select_surface(SurfaceTab::Files, window, cx);
+        });
+        cx.run_until_parked();
+
+        let add = cx.debug_bounds("add-surface").unwrap();
+        let split = cx.debug_bounds("toggle-conversation-split").unwrap();
+        assert!(add.right() <= split.left(), "{add:?} overlaps {split:?}");
     }
 
     #[cfg(feature = "dev-control")]
@@ -938,9 +1261,36 @@ mod tests {
             let back = cx.debug_bounds("history-back").unwrap();
             let forward = cx.debug_bounds("history-forward").unwrap();
             assert_eq!(header.size.width, px(width));
-            assert_eq!(header.right() - forward.right(), px(13.));
+            let inset = cx.update(|window, _| window.rem_size() * (12. / 16.));
+            assert!((header.right() - forward.right() - inset).abs() <= px(0.5));
             assert_eq!(back.right(), forward.left());
         }
+    }
+
+    #[test]
+    fn history_swipe_requires_a_deliberate_horizontal_gesture() {
+        let mut history = ThreadNavigationHistory::default();
+        let mut step = |phase, x, y| {
+            history.swipe_direction(&gpui::ScrollEvent {
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+                touch_phase: phase,
+                ..Default::default()
+            })
+        };
+        for (x, y, expected) in [
+            (70., 0., Some(false)),
+            (-88., 12., Some(true)),
+            (30., 0., None),
+            (100., 90., None),
+        ] {
+            assert_eq!(step(gpui::TouchPhase::Started, x, y), None);
+            assert_eq!(step(gpui::TouchPhase::Ended, 0., 0.), expected);
+            assert_eq!(step(gpui::TouchPhase::Moved, 100., 0.), None);
+            assert_eq!(step(gpui::TouchPhase::Ended, 0., 0.), None);
+        }
+        step(gpui::TouchPhase::Started, 120., 0.);
+        step(gpui::TouchPhase::Cancelled, 0., 0.);
+        assert_eq!(step(gpui::TouchPhase::Ended, 0., 0.), None);
     }
 
     #[test]

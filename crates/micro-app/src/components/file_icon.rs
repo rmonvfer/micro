@@ -1,8 +1,8 @@
 mod resolver;
 
 use super::icon;
-use crate::theme::{Appearance, Theme};
-use gpui::{percentage, prelude::*, px, rgb, svg, AnyElement, Hsla, Pixels, Svg, Transformation};
+use crate::theme::{Appearance, IconSize, Theme};
+use gpui::{percentage, prelude::*, rgb, svg, AnyElement, Hsla, Pixels, Svg, Transformation};
 use resolver::{language_path, resolve, symbol_colors, token_colors, Resolution};
 
 /// File artwork from T3 Code's PierreEntryIcon. Its SVG paths are bundled
@@ -37,20 +37,15 @@ pub fn has_language_icon(language: &str) -> bool {
 /// Pierre's file tree gives the disclosure arrow and the file symbol the
 /// same 16-pixel slot. Entries outside the tree use the folder glyph.
 pub fn tree_row_icon(path: &str, expanded: Option<bool>, theme: &Theme) -> AnyElement {
+    let size = IconSize::Medium.rems().to_pixels(theme.ui_rem_size);
     if let Some(expanded) = expanded {
-        return asset("file-tree-icon-chevron", px(16.), theme.text_muted)
+        return asset("file-tree-icon-chevron", size, theme.text_muted)
             .when(!expanded, |arrow| {
                 arrow.with_transformation(Transformation::rotate(percentage(-0.25)))
             })
             .into_any_element();
     }
-    paint(
-        resolver::resolve_path(path),
-        px(16.),
-        theme,
-        theme.text_muted,
-    )
-    .into_any_element()
+    paint(resolver::resolve_path(path), size, theme, theme.text_muted).into_any_element()
 }
 
 fn paint(resolution: Resolution, size: Pixels, theme: &Theme, fallback: Hsla) -> Svg {

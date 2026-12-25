@@ -39,6 +39,29 @@ impl FollowUps {
         self.entries.remove(position)
     }
 
+    fn reorder(&mut self, source: u64, target: u64) -> bool {
+        if source == target || self.editing.is_some() {
+            return false;
+        }
+        let Some(from) = self.entries.iter().position(|entry| entry.id == source) else {
+            return false;
+        };
+        let Some(to) = self.entries.iter().position(|entry| entry.id == target) else {
+            return false;
+        };
+        let Some(entry) = self.entries.remove(from) else {
+            return false;
+        };
+        self.entries.insert(to, entry);
+        // Deferred steers can insert after expedited entries at the front of the queue.
+        let mut expedited = true;
+        for entry in &mut self.entries {
+            expedited &= entry.priority;
+            entry.priority = expedited;
+        }
+        true
+    }
+
     fn next(&mut self) -> Option<Prompt> {
         let entry = self.entries.front()?;
         if self.paused || self.editing == Some(entry.id) {
@@ -203,6 +226,12 @@ impl Thread {
         }
     }
 
+    pub(crate) fn reorder_follow_up(&mut self, source: u64, target: u64, cx: &mut Context<Self>) {
+        if self.follow_ups.reorder(source, target) {
+            self.changed(cx);
+        }
+    }
+
     pub(crate) fn promote_follow_up(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(mut entry) = self.follow_ups.remove(id) else {
             return;
@@ -287,6 +316,26 @@ impl Thread {
 mod tests {
     use super::*;
     use micro_runtime::attachments::Attachment;
+
+    #[test]
+    fn drag_reordering_preserves_messages_and_edit_locks() {
+        let mut queue = FollowUps::default();
+        for text in ["first", "second", "third"] {
+            let item = queue.entry(Prompt::text(text));
+            queue.entries.push_back(item);
+        }
+        queue.entries[0].priority = true;
+        queue.editing = Some(2);
+        assert!(!queue.reorder(0, 2));
+        queue.editing = None;
+        assert!(!queue.reorder(0, 99));
+        assert!(queue.reorder(0, 2));
+        assert!(queue.entries.iter().all(|entry| !entry.priority));
+        assert_eq!(queue.next(), Some(Prompt::text("second")));
+        assert!(queue.reorder(0, 2));
+        assert_eq!(queue.next(), Some(Prompt::text("first")));
+        assert_eq!(queue.next(), Some(Prompt::text("third")));
+    }
 
     #[test]
     fn pending_prompts_keep_their_attachments_and_fifo_order_through_queue_actions() {

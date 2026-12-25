@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::TruncateText;
 
 /// The kinds of schedule the automation form offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,11 +319,11 @@ impl SettingsPage {
             .flex()
             .items_center()
             .justify_between()
-            .px(px(4.))
-            .pb(px(8.))
+            .px(theme.spacing(DynamicSpacing::Base04))
+            .pb(theme.spacing(DynamicSpacing::Base08))
             .child(
                 div()
-                    .text_size(theme::TEXT_SMALL)
+                    .text_size(LabelSize::Small.rems())
                     .text_color(theme.text_muted)
                     .child("Scheduled"),
             )
@@ -348,8 +349,8 @@ impl SettingsPage {
             if !adding {
                 elements.push(
                     card(theme)
-                        .p(px(16.))
-                        .text_size(theme::TEXT_SMALL)
+                        .p(theme.spacing(DynamicSpacing::Base16))
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .child(
                             "Nothing scheduled. An automation sends a prompt to a new thread in a project at the times you choose.",
@@ -370,7 +371,9 @@ impl SettingsPage {
             .collect();
         elements.push(
             div()
-                .when(adding, |list| list.mt(px(12.)))
+                .when(adding, |list| {
+                    list.mt(theme.spacing(DynamicSpacing::Base12))
+                })
                 .child(SettingsGroup::render(rows, theme))
                 .into_any_element(),
         );
@@ -437,20 +440,20 @@ impl SettingsPage {
         div()
             .flex()
             .items_center()
-            .gap(px(16.))
-            .px(px(16.))
-            .py(px(12.))
+            .gap(theme.spacing(DynamicSpacing::Base16))
+            .px(theme.spacing(DynamicSpacing::Base16))
+            .py(theme.spacing(DynamicSpacing::Base12))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
+                    .gap(theme.spacing(DynamicSpacing::Base02))
                     .child(
                         div()
-                            .truncate()
-                            .text_size(theme::TEXT_DEFAULT)
+                            .truncate_text()
+                            .text_size(LabelSize::Default.rems())
                             .text_color(if automation.enabled {
                                 theme.text
                             } else {
@@ -460,14 +463,14 @@ impl SettingsPage {
                     )
                     .child(
                         div()
-                            .truncate()
-                            .text_size(theme::TEXT_SMALL)
+                            .truncate_text()
+                            .text_size(LabelSize::Small.rems())
                             .text_color(theme.text_muted)
                             .child(SharedString::from(detail)),
                     )
                     .children(problem.map(|problem| {
                         div()
-                            .text_size(theme::TEXT_SMALL)
+                            .text_size(LabelSize::Small.rems())
                             .text_color(red)
                             .child(SharedString::from(problem))
                     })),
@@ -477,7 +480,7 @@ impl SettingsPage {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .child(
                         button(format!("automation-run-{id}"), None, "Run now", theme)
                             .debug_selector(|| "run-scheduled-task".into())
@@ -566,9 +569,9 @@ impl SettingsPage {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .px(px(16.))
-                .py(px(12.))
+                .gap(theme.spacing(DynamicSpacing::Base08))
+                .px(theme.spacing(DynamicSpacing::Base16))
+                .py(theme.spacing(DynamicSpacing::Base12))
                 .child(field_label(
                     "Prompt",
                     "Sent to a new thread on every run.",
@@ -577,10 +580,10 @@ impl SettingsPage {
                 ))
                 .child(
                     div()
-                        .min_h(px(PROMPT_FIELD_MIN_HEIGHT))
-                        .px(px(10.))
-                        .py(px(8.))
-                        .rounded(theme::RADIUS_MD)
+                        .min_h(PROMPT_FIELD_MIN_HEIGHT)
+                        .px(theme.spacing(DynamicSpacing::Base08))
+                        .py(theme.spacing(DynamicSpacing::Base08))
+                        .rounded(RADIUS_MD)
                         .border_1()
                         .border_color(if prompt_focused {
                             theme.text_accent
@@ -598,12 +601,12 @@ impl SettingsPage {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .px(px(16.))
-                .py(px(12.))
+                .gap(theme.spacing(DynamicSpacing::Base08))
+                .px(theme.spacing(DynamicSpacing::Base16))
+                .py(theme.spacing(DynamicSpacing::Base12))
                 .child(
                     div()
-                        .text_size(theme::TEXT_DEFAULT)
+                        .text_size(LabelSize::Default.rems())
                         .text_color(theme.text)
                         .child("Model"),
                 )
@@ -682,7 +685,7 @@ impl SettingsPage {
                     .child(
                         field_frame(time_focus.is_focused(window), theme)
                             .flex_none()
-                            .w(px(TIME_FIELD_WIDTH))
+                            .w(TIME_FIELD_WIDTH)
                             .cursor_text()
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 window.focus(&time_focus, cx);
@@ -721,9 +724,9 @@ impl SettingsPage {
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(px(8.))
-                .px(px(16.))
-                .py(px(12.))
+                .gap(theme.spacing(DynamicSpacing::Base08))
+                .px(theme.spacing(DynamicSpacing::Base16))
+                .py(theme.spacing(DynamicSpacing::Base12))
                 .child(
                     button("automation-cancel", None, "Cancel", theme).on_click(cx.listener(
                         |page, _: &ClickEvent, _, cx| {

@@ -1,3 +1,4 @@
+use crate::theme::{DynamicSpacing, IconSize, LabelSize};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -5,13 +6,21 @@ use gpui::{
 };
 
 use super::{
-    components::{elevated_shadow, icon, icon_button, outline_button, tooltip},
-    theme::{self, Theme, TITLEBAR_HEIGHT},
+    components::{icon, icon_button, outline_button, tooltip},
+    theme::{self, Theme},
 };
 
-const TIMEOUT: Duration = Duration::from_secs(5);
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Error,
+    Pending,
+    Success,
+}
 
 struct Notice {
+    kind: Kind,
     id: usize,
     title: SharedString,
     description: SharedString,
@@ -37,7 +46,7 @@ pub(super) fn error(
     description: impl Into<SharedString>,
     cx: &mut App,
 ) {
-    push(title.into(), description.into(), None, cx);
+    push(Kind::Error, title.into(), description.into(), None, cx);
 }
 
 pub(super) fn unsent_message(
@@ -46,6 +55,7 @@ pub(super) fn unsent_message(
     cx: &mut App,
 ) {
     push(
+        Kind::Error,
         "Message not sent".into(),
         description.into(),
         Some(prompt.into()),
@@ -53,16 +63,29 @@ pub(super) fn unsent_message(
     );
 }
 
+pub(super) fn pending(title: &'static str, cx: &mut App) -> usize {
+    push(Kind::Pending, title.into(), "".into(), None, cx)
+}
+
+pub(super) fn finish(id: usize, message: Option<&'static str>, cx: &mut App) {
+    dismiss(id, cx);
+    if let Some(message) = message {
+        push(Kind::Success, message.into(), "".into(), None, cx);
+    }
+}
+
 fn push(
+    kind: Kind,
     title: SharedString,
     description: SharedString,
     failed_message: Option<SharedString>,
     cx: &mut App,
-) {
+) -> usize {
     let queue = cx.default_global::<Toasts>();
     let id = queue.next_id;
     queue.next_id += 1;
     queue.notices.push(Notice {
+        kind,
         id,
         title,
         description,
@@ -72,6 +95,7 @@ fn push(
         copied: false,
     });
     schedule(cx);
+    id
 }
 
 pub(super) fn set_active(active: bool, cx: &mut App) {
@@ -93,7 +117,7 @@ fn schedule(cx: &mut App) {
     let running = queue.active && !queue.hovered;
     let mut next = None;
     queue.notices.retain_mut(|notice| {
-        if notice.failed_message.is_some() {
+        if notice.failed_message.is_some() || notice.kind == Kind::Pending {
             return true;
         }
         if let Some(started) = notice.started.take() {
@@ -130,24 +154,23 @@ impl Notice {
             .failed_message
             .clone()
             .filter(|text| !text.trim().is_empty());
-        div()
+        theme::elevated(theme::Elevation::ModalSurface, theme)
             .id(("toast", id))
-            .role(Role::Alert)
+            .role(if self.kind == Kind::Error {
+                Role::Alert
+            } else {
+                Role::Status
+            })
             .aria_label(self.title.clone())
             .aria_description(self.description.clone())
             .relative()
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(5.))
-            .rounded(theme::RADIUS_LG)
-            .border_1()
-            .border_color(theme.hairline())
-            .bg(theme.menu_surface())
-            .shadow(elevated_shadow())
+            .gap(theme.spacing(DynamicSpacing::Base04))
             .occlude()
-            .px(px(14.))
-            .py(px(12.))
+            .px(theme.spacing(DynamicSpacing::Base12))
+            .py(theme.spacing(DynamicSpacing::Base12))
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_key_down(move |event, _, cx| {
                 if event.keystroke.key == "escape" {
@@ -160,12 +183,24 @@ impl Notice {
                     .flex()
                     .min_w_0()
                     .items_center()
-                    .gap(px(8.))
-                    .child(icon("circle-alert", px(16.), theme.error()))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
+                    .child(match self.kind {
+                        Kind::Error => {
+                            icon("circle-alert", IconSize::Medium.px(theme), theme.error())
+                                .into_any_element()
+                        }
+                        Kind::Pending => crate::components::spinner(
+                            ("work-progress", id),
+                            IconSize::Medium.px(theme),
+                            theme.text_accent,
+                        ),
+                        Kind::Success => icon("check", IconSize::Medium.px(theme), theme.success())
+                            .into_any_element(),
+                    })
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(14.))
+                            .text_size(LabelSize::Default.rems())
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(self.title.clone()),
                     )
@@ -198,8 +233,8 @@ impl Notice {
             .when(!self.description.is_empty(), |row| {
                 row.child(
                     div()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                        .text_size(LabelSize::Default.rems())
+                        .line_height(crate::components::UI_LABEL_LINE_HEIGHT)
                         .text_color(theme.text_muted)
                         .when(self.description.chars().count() >= 180, |text| {
                             text.line_clamp(4)
@@ -225,12 +260,13 @@ impl Notice {
             })
             .child({
                 let dismiss_border = theme.control_border();
+                let size = theme.spacing(DynamicSpacing::Base24);
                 icon_button(("dismiss-toast", id), "x", theme)
                     .absolute()
-                    .top(px(-6.))
-                    .right(px(-6.))
-                    .size(px(24.))
-                    .rounded(theme::RADIUS_MD)
+                    .top(size * -0.25)
+                    .right(size * -0.25)
+                    .size(size)
+                    .rounded(theme::sizes::RADIUS_MD)
                     .border_1()
                     .border_color(dismiss_border)
                     .bg(theme.control_fill())
@@ -248,22 +284,25 @@ impl Notice {
 pub(super) fn viewport(window: &Window, theme: &Theme, cx: &App) -> Option<gpui::AnyElement> {
     let queue = cx.try_global::<Toasts>()?;
     let latest = queue.notices.last()?;
-    let inset = if window.viewport_size().width >= px(640.) {
-        px(32.)
-    } else {
-        px(16.)
-    };
+    let inset = DynamicSpacing::Base12.px(cx);
+    let width = gpui::rems(28.)
+        .to_pixels(window.rem_size())
+        .min((window.viewport_size().width - inset * 2.).max(px(0.)));
     let stack = div()
         .id("toast-viewport")
         .role(Role::Region)
         .aria_label("Notifications")
         .absolute()
-        .top(TITLEBAR_HEIGHT + inset)
-        .right(inset)
-        .w(px(360.).min(window.viewport_size().width - inset * 2.))
+        .bottom(inset)
+        .right(if latest.failed_message.is_some() {
+            inset
+        } else {
+            (window.viewport_size().width - width) / 2.
+        })
+        .w(width)
         .flex()
         .flex_col()
-        .gap(px(12.))
+        .gap(theme.spacing(DynamicSpacing::Base12))
         .on_hover(|hovered, _, cx| {
             cx.global_mut::<Toasts>().hovered = *hovered;
             schedule(cx);
@@ -285,22 +324,45 @@ pub(super) fn viewport(window: &Window, theme: &Theme, cx: &App) -> Option<gpui:
                     .absolute()
                     .left(inset)
                     .right(inset)
-                    .top(px(12. * index as f32))
-                    .bottom(px(-12. * index as f32))
-                    .rounded(theme::RADIUS_LG)
+                    .top(px(-12. * index as f32))
+                    .bottom(px(12. * index as f32))
+                    .rounded(theme::sizes::RADIUS_LG)
                     .border_1()
                     .border_color(theme.hairline())
                     .bg(theme.menu_surface())
             }))
             .child(latest.render(theme))
     };
-    Some(deferred(stack).with_priority(12).into_any_element())
+    Some(
+        deferred(crate::components::BrowserClearance::popover(
+            crate::components::reveal(("notice", latest.id), stack, cx),
+        ))
+        .with_priority(12)
+        .into_any_element(),
+    )
 }
 
 #[cfg(all(test, feature = "dev-control"))]
 mod tests {
     use super::*;
     use crate::{automations, engine, settings::SettingsStore, workspace::Workspace};
+
+    #[test]
+    fn progress_stays_visible_until_its_own_operation_finishes() {
+        let app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            set_active(true, cx);
+            let first = pending("Merging…", cx);
+            let second = pending("Opening…", cx);
+            finish(first, Some("Merged"), cx);
+            let notices = &cx.global::<Toasts>().notices;
+            assert_eq!(notices.len(), 2);
+            assert!(notices[0].id == second && notices[0].started.is_none());
+            assert!(notices[1].kind == Kind::Success && notices[1].started.is_some());
+            finish(second, None, cx);
+            assert_eq!(cx.global::<Toasts>().notices.len(), 1);
+        });
+    }
 
     #[test]
     fn unsent_drafts_remain_copyable_after_transient_notifications_expire() {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::TruncateText;
 use crate::workspace::Workspace;
 
 pub(super) struct ProjectsSettings;
@@ -41,19 +42,19 @@ impl ProjectsSettings {
             .flex()
             .items_center()
             .justify_between()
-            .px(px(16.))
-            .min_h(px(28.))
+            .px(theme.spacing(DynamicSpacing::Base16))
+            .min_h(ButtonSize::Medium.rems())
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(LabelSize::Large.rems())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Projects"),
             )
             .child(add);
         let rows = if projects.is_empty() {
             vec![div()
-                .p(px(16.))
-                .text_size(px(14.))
+                .p(theme.spacing(DynamicSpacing::Base16))
+                .text_size(LabelSize::Default.rems())
                 .text_color(theme.text_muted)
                 .child("No projects open.")
                 .into_any_element()]
@@ -75,27 +76,27 @@ impl ProjectsSettings {
                         })
                         .flex()
                         .items_center()
-                        .gap(px(12.))
-                        .px(px(16.))
-                        .py(px(12.))
-                        .child(icon("folder", px(16.), theme.text_muted))
+                        .gap(theme.spacing(DynamicSpacing::Base12))
+                        .px(theme.spacing(DynamicSpacing::Base16))
+                        .py(theme.spacing(DynamicSpacing::Base12))
+                        .child(icon("folder", IconSize::Medium.rems(), theme.text_muted))
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .min_w_0()
                                 .flex_1()
-                                .gap(px(2.))
+                                .gap(theme.spacing(DynamicSpacing::Base02))
                                 .child(
                                     div()
-                                        .text_size(px(14.))
+                                        .text_size(LabelSize::Default.rems())
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .child(title),
                                 )
                                 .child(
                                     div()
-                                        .truncate()
-                                        .text_size(px(12.))
+                                        .truncate_text()
+                                        .text_size(LabelSize::Small.rems())
                                         .text_color(theme.text_muted)
                                         .child(path),
                                 ),
@@ -116,7 +117,7 @@ impl ProjectsSettings {
         vec![div()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .child(actions)
             .child(SettingsGroup::render(rows, theme))
             .into_any_element()]

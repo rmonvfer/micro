@@ -3,23 +3,27 @@
 //! runs them against the main window, and writes what happened to
 //! `<dir>/out`. Screenshots render the window's last frame straight to an
 //! image, so they need no screen-recording permission.
+//! Set `HARNESS_CONTROL_HIDDEN` to capture a window without presenting it,
+//! activating the app, registering notifications, or running scheduled jobs.
 //!
 //! One command per line:
 //!
 //! ```text
+//! resize 960 720        # set the content size in window points
 //! shot composer          # writes <dir>/composer.png
 //! key cmd-n              # a keystroke, as gpui parses them
 //! type /mod              # text, typed character by character
 //! click 640 780          # a left click at window coordinates
 //! move 640 780           # the pointer moves there
 //! wait 300               # milliseconds
+//! profile-input scroll   # time input through draw for scroll, type, or redraw
 //! busy                   # reports how many agents are working
 //! ```
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{anyhow, bail, Context as _, Result};
@@ -28,7 +32,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, PlatformInput, Point, Window,
 };
 
-use crate::workspace::Workspace;
+use crate::workspace::{SurfaceTab, Workspace};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Time for the window to draw what a command changed.
@@ -79,6 +83,108 @@ async fn run(
     cx: &mut AsyncApp,
 ) -> Result<Option<String>> {
     let (command, argument) = line.split_once(' ').unwrap_or((line, ""));
+    if command == "profile-input" {
+        let mut times = Vec::with_capacity(80);
+        for frame in 0..80 {
+            let start = Instant::now();
+            window.update(cx, |_, win, cx| {
+                match argument {
+                    "scroll" => {
+                        let center = win.viewport_size();
+                        let dy = if frame % 40 < 20 { 36. } else { -36. };
+                        scroll(point(center.width * 0.5, center.height * 0.5), dy, win, cx);
+                    }
+                    "type" => press(if frame % 2 == 0 { "x" } else { "backspace" }, win, cx)?,
+                    "redraw" => win.refresh(),
+                    _ => bail!("expected scroll, type or redraw"),
+                }
+                Ok::<_, anyhow::Error>(())
+            })??;
+            window.update(cx, |_, win, cx| win.draw(cx).clear(cx))?;
+            times.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        times.sort_by(f64::total_cmp);
+        return Ok(Some(format!(
+            "80 frames, median {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+            times[39], times[75], times[79]
+        )));
+    }
+    if command == "profile-frame" {
+        let minimum = argument.parse::<usize>().context("expected entry count")?;
+        let start = Instant::now();
+        loop {
+            let count = window.update(cx, |_, win, cx| {
+                let root = win
+                    .root::<Workspace>()
+                    .flatten()
+                    .context("missing workspace")?;
+                let count = root
+                    .read(cx)
+                    .active
+                    .as_ref()
+                    .map_or(0, |thread| thread.read(cx).transcript.entries.len());
+                if count >= minimum {
+                    win.refresh();
+                    win.draw(cx).clear(cx);
+                }
+                Ok::<_, anyhow::Error>(count)
+            })??;
+            if count >= minimum {
+                fs::write(dir.join("frame-ready"), count.to_string())?;
+                return Ok(Some(format!("{count} entries")));
+            }
+            if start.elapsed() > Duration::from_secs(30) {
+                bail!("loaded {count} of {minimum} entries");
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+    }
+    if command == "profile-switch" {
+        let start = Instant::now();
+        let count = window.update(cx, |_, win, cx| {
+            let root = win
+                .root::<Workspace>()
+                .flatten()
+                .context("missing workspace")?;
+            let workspace = root.read(cx);
+            let next = workspace
+                .threads
+                .values()
+                .find(|thread| Some(*thread) != workspace.active.as_ref())
+                .context("need two threads")?
+                .clone();
+            let count = next.read(cx).transcript.entries.len();
+            root.update(cx, |workspace, cx| workspace.activate(next, win, cx));
+            Ok::<_, anyhow::Error>(count)
+        })??;
+        window.update(cx, |_, win, cx| {
+            win.refresh();
+            win.draw(cx).clear(cx);
+        })?;
+        return Ok(Some(format!(
+            "{count} cached entries, {:.2} ms",
+            start.elapsed().as_secs_f64() * 1000.
+        )));
+    }
+    if command == "surface" {
+        let tab = match argument {
+            "files" => SurfaceTab::Files,
+            "browser" => SurfaceTab::Browser(0),
+            "terminal" => SurfaceTab::Terminal,
+            _ => bail!("expected files, browser or terminal"),
+        };
+        window.update(cx, |_, win, cx| {
+            let root = win
+                .root::<Workspace>()
+                .flatten()
+                .context("missing workspace")?;
+            root.update(cx, |workspace, cx| workspace.select_surface(tab, win, cx));
+            Ok::<_, anyhow::Error>(())
+        })??;
+        return Ok(None);
+    }
     if command == "windows" {
         let count = window.update(cx, |_, _, cx| cx.windows().len())?;
         return Ok(Some(count.to_string()));
@@ -151,6 +257,19 @@ async fn perform(
                 .await;
             Ok(())
         }
+        "resize" => {
+            let dimensions = coordinates(argument)?;
+            if dimensions.x < px(640.) || dimensions.y < px(420.) {
+                bail!("resize needs at least 640 by 420 points");
+            }
+            window.update(cx, |_, window, _| {
+                window.resize(gpui::size(dimensions.x, dimensions.y));
+            })
+        }
+        "draw" => window.update(cx, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        }),
         "shot" => {
             let name = match argument.trim() {
                 "" => "shot",
@@ -223,16 +342,7 @@ async fn perform(
             let y: f32 = values.next().context("scroll needs x y delta")?.parse()?;
             let delta: f32 = values.next().context("scroll needs x y delta")?.parse()?;
             window.update(cx, |_, window, cx| {
-                let _ = window.dispatch_event(
-                    PlatformInput::Scroll(gpui::ScrollEvent {
-                        position: point(px(x), px(y)),
-                        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
-                        modifiers: Modifiers::default(),
-                        touch_phase: gpui::TouchPhase::Moved,
-                        source: gpui::ScrollSource::Pointer,
-                    }),
-                    cx,
-                );
+                scroll(point(px(x), px(y)), delta, window, cx);
             })
         }
         "move" => {
@@ -274,6 +384,19 @@ fn coordinates(argument: &str) -> Result<Point<gpui::Pixels>> {
         (Some(Ok(x)), Some(Ok(y))) => Ok(point(px(x), px(y))),
         _ => bail!("expected two numbers"),
     }
+}
+
+fn scroll(position: Point<gpui::Pixels>, delta: f32, window: &mut Window, cx: &mut App) {
+    let _ = window.dispatch_event(
+        PlatformInput::Scroll(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            modifiers: Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        }),
+        cx,
+    );
 }
 
 fn click(position: Point<gpui::Pixels>, window: &mut Window, cx: &mut App) {

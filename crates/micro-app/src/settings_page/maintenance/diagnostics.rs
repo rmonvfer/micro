@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::TruncateText;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Instant;
 
@@ -151,7 +152,7 @@ impl DiagnosticsSettingsPanel {
             .flex()
             .justify_between()
             .items_center()
-            .p(px(12.))
+            .p(theme.spacing(DynamicSpacing::Base12))
             .child(
                 button(
                     "back-to-maintenance",
@@ -203,9 +204,9 @@ impl DiagnosticsSettingsPanel {
             if snapshot.children.is_empty() {
                 processes.push(
                     div()
-                        .px(px(16.))
-                        .py(px(12.))
-                        .text_size(px(12.))
+                        .px(theme.spacing(DynamicSpacing::Base16))
+                        .py(theme.spacing(DynamicSpacing::Base12))
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .child("No live descendant processes found.")
                         .into_any_element(),
@@ -220,11 +221,17 @@ impl DiagnosticsSettingsPanel {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(12.))
-                            .px(px(16.))
-                            .py(px(8.))
-                            .text_size(px(12.))
-                            .child(div().min_w_0().flex_1().truncate().child(name.to_owned()))
+                            .gap(theme.spacing(DynamicSpacing::Base12))
+                            .px(theme.spacing(DynamicSpacing::Base16))
+                            .py(theme.spacing(DynamicSpacing::Base08))
+                            .text_size(LabelSize::Small.rems())
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate_text()
+                                    .child(name.to_owned()),
+                            )
                             .child(format!("PID {}", process.pid))
                             .child(format!("{:.1}% CPU", process.cpu))
                             .child(memory(process.kib))
@@ -291,14 +298,14 @@ impl ProcessResourceHistoryChart {
             }
         }
         let max = buckets.iter().map(|(_, peak, _)| *peak).fold(1., f32::max);
-        div().p(px(12.)).child(
+        div().p(theme.spacing(DynamicSpacing::Base12)).child(
             div()
                 .h(px(112.))
                 .flex()
                 .items_end()
-                .gap(px(2.))
-                .p(px(8.))
-                .rounded(theme::RADIUS_MD)
+                .gap(theme.spacing(DynamicSpacing::Base02))
+                .p(theme.spacing(DynamicSpacing::Base08))
+                .rounded(RADIUS_MD)
                 .border_1()
                 .border_color(theme.hairline())
                 .bg(theme.badge_fill())
@@ -321,7 +328,7 @@ impl ProcessResourceHistoryChart {
                                             .bottom_0()
                                             .w_full()
                                             .h(relative((value / max).max(0.02)))
-                                            .rounded_t(theme::RADIUS_SM)
+                                            .rounded_t(RADIUS_SM)
                                             .bg(theme.text.opacity(opacity))
                                     };
                                     let text =
@@ -350,24 +357,24 @@ fn stats<const N: usize>(items: [(&'static str, String); N], theme: &Theme) -> D
     div()
         .flex()
         .flex_wrap()
-        .p(px(16.))
-        .gap(px(16.))
+        .p(theme.spacing(DynamicSpacing::Base16))
+        .gap(theme.spacing(DynamicSpacing::Base16))
         .children(items.into_iter().map(|(label, value)| {
             div()
                 .min_w(px(84.))
                 .flex_1()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(theme.spacing(DynamicSpacing::Base04))
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .child(label),
                 )
                 .child(
                     div()
-                        .text_size(px(18.))
+                        .text_size(LabelSize::Large.rems())
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(value),
                 )

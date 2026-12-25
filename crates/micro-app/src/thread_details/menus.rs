@@ -1,3 +1,4 @@
+use crate::theme::{DynamicSpacing, LabelSize};
 use gpui::{
     anchored, deferred, div, point, prelude::*, px, Anchor, AnyElement, Context, MouseButton,
     Pixels, Point, Role,
@@ -5,11 +6,57 @@ use gpui::{
 
 use super::{Action, ThreadDetails, DETAIL_ITEMS};
 use crate::{
-    components::{menu_item, menu_separator, menu_surface, window_popover},
+    components::{menu_item, menu_separator, menu_surface, reveal, window_popover},
+    settings::SettingsStore,
     theme::{self, Theme},
+    thread_view::context_indicator::ContextIndicator,
 };
 
 impl ThreadDetails {
+    pub(super) fn context_meter(
+        &self,
+        meter: ContextIndicator,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let open = SettingsStore::get(cx).thread_details_context_expanded;
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(meter.details_trigger(open, theme).on_click(cx.listener(
+                move |details, _, window, cx| {
+                    SettingsStore::update(cx, |settings| {
+                        settings.thread_details_context_expanded = !open;
+                    });
+                    if !open && let Some(index) = details.context_section {
+                        details.scroll.scroll_to_item(index);
+                    }
+                    window.focus(&details.focus, cx);
+                    cx.notify();
+                },
+            )))
+            .when(open, |section| {
+                section.child(reveal(
+                    "details-context-content",
+                    div().child(meter.details_breakdown(
+                        &self.thread,
+                        theme,
+                        cx,
+                        cx.listener(|details, _, window, cx| {
+                            SettingsStore::update(cx, |settings| {
+                                settings.thread_details_context_expanded = false;
+                            });
+                            window.focus(&details.focus, cx);
+                            cx.notify();
+                        }),
+                    )),
+                    cx,
+                ))
+            })
+            .into_any_element()
+    }
+
     pub(super) fn row_with_menu(
         &self,
         trigger: AnyElement,
@@ -47,7 +94,12 @@ impl ThreadDetails {
             .role(Role::Menu)
             .occlude()
             .w(px(236.).min(self.viewport.width - px(16.)))
-            .max_h((self.viewport.height - theme::TITLEBAR_HEIGHT - px(16.)).max(px(0.)))
+            .max_h(
+                (self.viewport.height
+                    - theme::title_bar_height_at_rem(theme.ui_rem_size)
+                    - px(16.))
+                .max(px(0.)),
+            )
             .overflow_y_scroll()
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .children(rows);
@@ -80,9 +132,9 @@ impl ThreadDetails {
     pub(super) fn customize_rows(&self, theme: &Theme, cx: &Context<Self>) -> Vec<AnyElement> {
         let settings = crate::settings::SettingsStore::get(cx);
         let mut rows = vec![div()
-            .px(px(8.))
-            .py(px(6.))
-            .text_size(px(11.))
+            .px(theme.spacing(DynamicSpacing::Base08))
+            .py(theme.spacing(DynamicSpacing::Base06))
+            .text_size(LabelSize::Small.rems())
             .text_color(theme.text_muted)
             .child("Show in thread details")
             .into_any_element()];

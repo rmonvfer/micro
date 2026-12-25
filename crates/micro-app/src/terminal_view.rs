@@ -1,3 +1,4 @@
+use crate::components::TruncateText;
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
@@ -32,7 +33,7 @@ use libghostty_vt::{
 
 use crate::{
     agents::{self, Activity, Agent, AgentStatus},
-    components::{elevated_shadow, icon, icon_button},
+    components::{icon, icon_button},
     git::{self, DiffStats},
     grid::{CellMetrics, GridRenderer},
     input::{to_mods, translate_keystroke},
@@ -957,17 +958,17 @@ impl TerminalView {
             .left(left)
             .top(top)
             .max_w(px(520.))
-            .px(px(8.))
-            .py(px(3.))
-            .rounded(theme::RADIUS_MD)
+            .px(theme.spacing(crate::theme::DynamicSpacing::Base08))
+            .py(theme.spacing(crate::theme::DynamicSpacing::Base03))
+            .rounded(theme::sizes::RADIUS_MD)
             .border_1()
-            .border_color(theme.hairline())
-            .bg(theme.menu_surface())
-            .shadow(elevated_shadow())
+            .border_color(theme.border_variant)
+            .bg(theme.elevated_surface)
+            .shadow(theme::Elevation::ElevatedSurface.shadow(&theme))
             .font_family(theme::UI_FONT_FAMILY)
-            .text_size(theme::TEXT_SMALL)
+            .text_size(theme::LabelSize::Small.rems())
             .text_color(theme.text)
-            .truncate()
+            .truncate_text()
             .child(SharedString::from(destination))
             .into_any_element()
     }
@@ -998,23 +999,29 @@ impl TerminalView {
                     .cursor(CursorStyle::Arrow)
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(theme.spacing(crate::theme::DynamicSpacing::Base06))
                     .w(px(320.))
-                    .h(px(32.))
-                    .pl(px(10.))
-                    .pr(px(4.))
-                    .rounded(theme::RADIUS_LG)
+                    .h(theme::PANEL_HEADER_HEIGHT.rems(cx))
+                    .pl(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                    .pr(theme.spacing(crate::theme::DynamicSpacing::Base04))
+                    .rounded(theme::sizes::RADIUS_LG)
                     .border_1()
-                    .border_color(theme.hairline())
-                    .bg(theme.menu_surface())
-                    .shadow(elevated_shadow())
+                    .border_color(theme.border_variant)
+                    .bg(theme.elevated_surface)
+                    .shadow(theme::Elevation::ElevatedSurface.shadow(&theme))
                     .font_family(theme::UI_FONT_FAMILY)
-                    .child(icon("search", theme::ICON_SMALL, theme.text_muted))
+                    .child(icon(
+                        "search",
+                        theme::IconSize::Small
+                            .rems()
+                            .to_pixels(SettingsStore::ui_rem_size(cx)),
+                        theme.text_muted,
+                    ))
                     .child(div().flex_1().min_w_0().child(search.input.clone()))
                     .child(
                         div()
                             .flex_none()
-                            .text_size(theme::TEXT_SMALL)
+                            .text_size(theme::LabelSize::Small.rems())
                             .text_color(if has_query && count == 0 {
                                 theme::to_hsla(theme.terminal.ansi[1])
                             } else {

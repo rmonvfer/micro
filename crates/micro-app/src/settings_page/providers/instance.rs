@@ -1,5 +1,6 @@
 use super::models::ProviderModelsSection;
 use super::*;
+use crate::components::TruncateText;
 
 pub(super) struct ProviderInstanceCard;
 
@@ -26,10 +27,10 @@ impl ProviderInstanceCard {
             .id(SharedString::from(format!("provider-instance-{id}")))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .px(px(16.))
-            .min_h(px(72.))
-            .py(px(12.))
+            .gap(theme.spacing(DynamicSpacing::Base12))
+            .px(theme.spacing(DynamicSpacing::Base16))
+            .min_h(theme.spacing(DynamicSpacing::Base48) + theme.spacing(DynamicSpacing::Base24))
+            .py(theme.spacing(DynamicSpacing::Base12))
             .border_b_1()
             .border_color(theme.hairline())
             .when(selected, |row| row.bg(active_fill))
@@ -46,18 +47,21 @@ impl ProviderInstanceCard {
                     .items_start()
                     .min_w_0()
                     .flex_1()
-                    .gap(px(12.))
-                    .child(ProviderInstanceIcon::provider(&id, &name).render(px(20.), theme))
+                    .gap(theme.spacing(DynamicSpacing::Base12))
+                    .child(
+                        ProviderInstanceIcon::provider(&id, &name)
+                            .render(IconSize::Medium.px(theme), theme),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .min_w_0()
-                            .gap(px(2.))
+                            .gap(theme.spacing(DynamicSpacing::Base02))
                             .child(
                                 div()
-                                    .truncate()
-                                    .text_size(px(14.))
+                                    .truncate_text()
+                                    .text_size(LabelSize::Default.rems())
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .child(name.clone()),
                             )
@@ -105,10 +109,16 @@ impl ProviderInstanceCard {
         div()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .text_size(px(12.))
+            .gap(theme.spacing(DynamicSpacing::Base06))
+            .text_size(LabelSize::Small.rems())
             .text_color(theme.text_muted)
-            .child(div().size(px(6.)).flex_none().rounded_full().bg(color))
+            .child(
+                div()
+                    .size(crate::theme::sizes::INDICATOR_SIZE)
+                    .flex_none()
+                    .rounded_full()
+                    .bg(color),
+            )
             .child(label)
     }
 
@@ -136,16 +146,16 @@ impl ProviderInstanceCard {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .px(px(16.))
-                    .min_h(px(28.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
+                    .px(theme.spacing(DynamicSpacing::Base16))
+                    .min_h(ButtonSize::Medium.rems())
                     .child(
                         ProviderInstanceIcon::provider(&status.provider, &name)
-                            .render(px(20.), theme),
+                            .render(IconSize::Medium.px(theme), theme),
                     )
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(LabelSize::Large.rems())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(name),
                     ),
@@ -171,8 +181,8 @@ impl ProviderInstanceCard {
         div()
             .flex()
             .flex_col()
-            .gap(px(24.))
-            .py(px(16.))
+            .gap(theme.spacing(DynamicSpacing::Base24))
+            .py(theme.spacing(DynamicSpacing::Base16))
             .child(identity)
             .child(
                 div()

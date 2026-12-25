@@ -1,18 +1,2 @@
-<!-- @license lucide-static v1.52.0 - ISC -->
-<svg
-  class="lucide lucide-plug"
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="1.75"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M12 22v-5" />
-  <path d="M15 8V2" />
-  <path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z" />
-  <path d="M9 8V2" />
-</svg>
+<!-- Blueprint icon "link" - Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M4.227 6.47a.75.75 0 0 1 1.061 1.06L3.416 9.403l.001.001a2.25 2.25 0 0 0 .013 3.17 2.25 2.25 0 0 0 3.169.013l1.87-1.874a.75.75 0 0 1 1.062 1.06L7.655 13.65l-.005.005a3.75 3.75 0 0 1-5.302-5.303l.004-.004zm5.243-1a.75.75 0 1 1 1.06 1.06l-4 4a.75.75 0 1 1-1.06-1.06zm1.528-4.2a3.751 3.751 0 0 1 2.658 6.38l-.005.005-1.878 1.876a.75.75 0 0 1-1.06-1.061l1.874-1.872a2.25 2.25 0 0 0-3.183-3.181L7.53 5.288a.751.751 0 0 1-1.06-1.061l1.879-1.875.004-.004a3.75 3.75 0 0 1 2.645-1.078"/></svg>

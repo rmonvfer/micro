@@ -1,7 +1,11 @@
 use super::*;
+use std::{fs::File, io::Read};
+
+use gpui::StyledText;
 
 pub(super) enum Menu {
     Add,
+    Context,
     Models(Entity<ModelPicker>),
 }
 
@@ -9,6 +13,7 @@ pub(super) enum Menu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MenuAnchor {
     Add,
+    Context,
     Model,
 }
 
@@ -16,6 +21,7 @@ impl Menu {
     pub(super) fn anchor(&self) -> MenuAnchor {
         match self {
             Menu::Add => MenuAnchor::Add,
+            Menu::Context => MenuAnchor::Context,
             Menu::Models(_) => MenuAnchor::Model,
         }
     }
@@ -56,6 +62,143 @@ pub(super) struct MentionMatches {
     pub(super) query: String,
     pub(super) index: Arc<FileIndex>,
     pub(super) matches: Vec<FileMatch>,
+}
+
+pub(super) struct MentionPreview {
+    root: PathBuf,
+    path: String,
+    text: Option<SharedString>,
+    _task: gpui::Task<()>,
+}
+
+const MENTION_PREVIEW_BYTES: usize = 8 * 1024;
+const MENTION_PREVIEW_LINES: usize = 4;
+
+fn read_mention_preview(root: &Path, path: &str) -> Option<SharedString> {
+    let root = root.canonicalize().ok()?;
+    let path = root.join(path).canonicalize().ok()?;
+    if !path.starts_with(&root) || !path.is_file() {
+        return None;
+    }
+
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(MENTION_PREVIEW_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(error) if error.error_len().is_none() && bytes.len() == MENTION_PREVIEW_BYTES => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    if text.contains('\0') || text.trim().is_empty() {
+        return None;
+    }
+    let mut lines = text.lines();
+    let mut excerpt = lines
+        .by_ref()
+        .take(MENTION_PREVIEW_LINES)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if lines.next().is_some() || bytes.len() == MENTION_PREVIEW_BYTES {
+        excerpt.push('…');
+    }
+    Some(excerpt.into())
+}
+
+impl ThreadView {
+    pub(super) fn update_mention_preview(
+        &mut self,
+        palette: Option<&Palette>,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = palette
+            .filter(|palette| palette.kind == PaletteKind::Mention)
+            .and(self.mention.as_ref())
+            .and_then(|mention| {
+                let selected = self
+                    .palette_selected
+                    .min(mention.matches.len().saturating_sub(1));
+                let found = mention.matches.get(selected)?;
+                mention.index.entries().get(found.index)
+            })
+            .filter(|entry| !entry.is_dir)
+            .map(|entry| entry.path.as_str())
+            .or_else(|| {
+                if palette.is_none() && self.menu.is_none() {
+                    self.hovered_mention.as_deref()
+                } else {
+                    None
+                }
+            });
+        let Some(selected) = selected else {
+            self.mention_preview = None;
+            return;
+        };
+        let root = self.thread.read(cx).cwd();
+        if self
+            .mention_preview
+            .as_ref()
+            .is_some_and(|preview| preview.root == root && preview.path == selected)
+        {
+            return;
+        }
+
+        let path = selected.to_owned();
+        let requested = (root.clone(), path.clone());
+        let task = cx.spawn(async move |entity, cx| {
+            let (root, path) = requested;
+            let (preview_root, preview_path) = (root.clone(), path.clone());
+            let text = cx
+                .background_executor()
+                .spawn(async move { read_mention_preview(&preview_root, &preview_path) })
+                .await;
+            let _ = entity.update(cx, |view, cx| {
+                if let Some(preview) = &mut view.mention_preview
+                    && preview.root == root
+                    && preview.path == path
+                {
+                    preview.text = text;
+                    cx.notify();
+                }
+            });
+        });
+        self.mention_preview = Some(MentionPreview {
+            root,
+            path,
+            text: None,
+            _task: task,
+        });
+    }
+
+    pub(super) fn render_mention_preview(&self, theme: &Theme, cx: &App) -> Option<AnyElement> {
+        let preview = self.mention_preview.as_ref()?;
+        let text = preview.text.clone()?;
+        let language = crate::highlight::language_for_path(&preview.path);
+        let highlights = crate::highlight::highlight(&text, language.as_deref(), theme);
+        Some(
+            div()
+                .debug_selector(|| "composer-mention-preview".into())
+                .min_w_0()
+                .w_full()
+                .overflow_hidden()
+                .border_b_1()
+                .border_color(theme.hairline())
+                .bg(theme.code_background())
+                .px(theme.spacing(crate::theme::DynamicSpacing::Base12))
+                .py(theme.spacing(crate::theme::DynamicSpacing::Base08))
+                .font_family(markdown_style(cx).code_font)
+                .text_size(crate::theme::LabelSize::Small.rems())
+                .line_height(relative(1.35))
+                .text_color(theme.code_foreground())
+                .whitespace_nowrap()
+                .child(StyledText::new(text).with_highlights(highlights))
+                .into_any_element(),
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -204,7 +347,12 @@ pub(super) fn add_palette(commands: &[SlashCommand], context_used: Option<f32>) 
 }
 
 /// An image cropped to a rounded square of `side` pixels.
-pub(super) fn thumbnail(image: Arc<Image>, side: f32, radius: Pixels, theme: &Theme) -> gpui::Div {
+pub(super) fn thumbnail(
+    image: Arc<Image>,
+    side: f32,
+    radius: gpui::Rems,
+    theme: &Theme,
+) -> gpui::Div {
     div()
         .flex_none()
         .size(px(side))
@@ -244,24 +392,15 @@ pub(super) fn composer_popup(card: impl IntoElement, anchor: Anchor, inset: Pixe
 pub(super) fn markdown_style(cx: &App) -> MarkdownStyle {
     let settings = SettingsStore::get(cx);
     MarkdownStyle {
-        text_size: px(settings.ui_font_size),
+        text_size: theme::sizes::CHAT_TEXT_SIZE.to_pixels(SettingsStore::ui_rem_size(cx)),
         code_font: SharedString::from(settings.code_font_family.clone()),
     }
 }
 
-/// What the thread's model is called, as best known before and after its
-/// session starts.
-/// A model's name without the vendor prefix aggregators put on it:
-/// "Z.ai: GLM 5.3" reads "GLM 5.3".
-pub(crate) fn short_model_name(name: &str) -> &str {
-    name.split_once(": ").map_or(name, |(_, rest)| rest)
-}
-
 /// Text that pulses while `live`, the way a working label breathes.
-pub(super) fn shimmer(id: impl Into<gpui::ElementId>, text: String, live: bool) -> AnyElement {
+pub(super) fn shimmer(id: impl Into<gpui::ElementId>, text: gpui::Div, live: bool) -> AnyElement {
     match live {
-        true => div()
-            .child(text)
+        true => text
             .with_animation(
                 id,
                 Animation::new(Duration::from_millis(1600))
@@ -270,7 +409,7 @@ pub(super) fn shimmer(id: impl Into<gpui::ElementId>, text: String, live: bool) 
                 |label, delta| label.opacity(delta),
             )
             .into_any_element(),
-        false => div().child(text).into_any_element(),
+        false => text.into_any_element(),
     }
 }
 
@@ -321,7 +460,7 @@ fn terminal_selection_preserves_the_draft_and_nested_fences() {
 
 pub(super) fn worked_label(seconds: Option<u64>) -> String {
     seconds.map_or_else(
-        || "Worked".into(),
+        || "Turn activity".into(),
         |seconds| format!("Worked for {}", work_duration(seconds)),
     )
 }

@@ -31,7 +31,7 @@ impl ThreadDetailsItemsRow {
                 selected: false,
             });
         }
-        let selector = page.dropdown(
+        let selector = page.checklist(
             ID,
             format!("{enabled} of {} on", DETAIL_ITEMS.len()).into(),
             options,
@@ -49,7 +49,7 @@ impl ThreadDetailsItemsRow {
         let actions = div()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(theme.spacing(DynamicSpacing::Base06))
             .when(customized, |actions| {
                 actions.child(
                     icon_button("reset-thread-details", "refresh-cw", theme)

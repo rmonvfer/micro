@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use micro_types::ThinkingLevel;
 use serde::Deserialize;
 
-use crate::catalog::UNKNOWN_LIMIT;
+use crate::catalog::{advertised_efforts, has_advertised_reasoning, UNKNOWN_LIMIT};
 use crate::{Error, Modality, ModelDef, Result, WireApi};
 
 const PROVIDER: &str = "openai-codex";
@@ -21,7 +20,7 @@ struct CatalogResponse {
 #[derive(Deserialize)]
 struct AccountModel {
     slug: String,
-    display_name: String,
+    display_name: Option<String>,
     visibility: String,
     context_window: Option<u32>,
     max_output_tokens: Option<u32>,
@@ -82,19 +81,10 @@ fn parse(body: &str) -> Result<Vec<ModelDef>> {
                 && ids.insert(model.slug.clone())
         })
         .map(|model| {
-            let levels = model.supported_reasoning_levels.unwrap_or_default();
-            let mut thinking: BTreeMap<_, _> = ThinkingLevel::ALL
-                .into_iter()
-                .map(|level| (level.as_str().to_owned(), None))
-                .collect();
-            for level in &levels {
-                let name = if level.effort == "none" {
-                    "off"
-                } else {
-                    &level.effort
-                };
-                thinking.insert(name.to_owned(), Some(level.effort.clone()));
-            }
+            let thinking = model
+                .supported_reasoning_levels
+                .map(|levels| advertised_efforts(levels.into_iter().map(|level| level.effort)))
+                .unwrap_or_default();
             let input = model.input_modalities.map_or_else(
                 || vec![Modality::Text],
                 |modes| {
@@ -109,14 +99,14 @@ fn parse(body: &str) -> Result<Vec<ModelDef>> {
                 },
             );
             ModelDef {
+                name: model.display_name.unwrap_or_else(|| model.slug.clone()),
                 id: model.slug,
-                name: model.display_name,
                 provider: PROVIDER.into(),
                 api: WireApi::OpenaiResponses,
                 base_url: BASE_URL.into(),
                 context_window: model.context_window.unwrap_or(UNKNOWN_LIMIT),
                 max_output_tokens: model.max_output_tokens.unwrap_or(UNKNOWN_LIMIT),
-                reasoning: levels.iter().any(|entry| entry.effort != "none"),
+                reasoning: has_advertised_reasoning(&thinking),
                 input,
                 output: Vec::new(),
                 headers: BTreeMap::new(),
@@ -136,6 +126,7 @@ fn parse(body: &str) -> Result<Vec<ModelDef>> {
 mod tests {
     use super::*;
     use crate::Catalog;
+    use micro_types::ThinkingLevel;
     #[test]
     fn refresh_removes_retired_account_models_and_preserves_known_and_custom_definitions() {
         let listed = |id: &str| {
@@ -182,10 +173,37 @@ mod tests {
     }
 
     #[test]
+    fn catalog_name_survives_blank_or_slug_only_account_labels() {
+        let listing = parse(
+            r#"{"models":[
+            {"slug":"gpt-5.6-sol","display_name":"gpt-5.6-sol","visibility":"list"},
+            {"slug":"gpt-5.6-terra","display_name":"  ","visibility":"list"},
+            {"slug":"unlisted-model","visibility":"list"}
+        ]}"#,
+        )
+        .unwrap();
+        let mut catalog = Catalog::bundled();
+        let labels = ["gpt-5.6-sol", "gpt-5.6-terra"].map(|id| {
+            (
+                id,
+                catalog.get(PROVIDER, id).unwrap().display_name().to_owned(),
+            )
+        });
+        catalog.apply_codex_listing(&listing);
+        for (id, name) in labels {
+            let model = catalog.get(PROVIDER, id).unwrap();
+            assert_eq!(model.display_name(), name);
+            assert_eq!(model.id, id);
+        }
+        let unknown = catalog.get(PROVIDER, "unlisted-model").unwrap();
+        assert_eq!(unknown.display_name(), "unlisted-model");
+    }
+
+    #[test]
     fn account_listing_replaces_bundled_choices_and_keeps_model_specific_efforts() {
         let listing = parse(r#"{"models":[
             {"slug":"gpt-5.6-sol","display_name":"Known","visibility":"list","supported_reasoning_levels":[{"effort":"high"}]},
-            {"slug":"new-codex","display_name":"Account model","visibility":"list","context_window":500000,"input_modalities":["text","image"],"supported_reasoning_levels":[{"effort":"low"},{"effort":"xhigh"}]},
+            {"slug":"new-codex","display_name":"Account model","visibility":"list","context_window":500000,"input_modalities":["text","image"],"supported_reasoning_levels":[{"effort":"none"},{"effort":"low"},{"effort":"x_high"},{"effort":"unrecognized"}]},
             {"slug":"internal","display_name":"Internal","visibility":"hide"}
         ]}"#).unwrap();
         let mut catalog = Catalog::bundled();
@@ -193,16 +211,38 @@ mod tests {
         catalog.apply_codex_listing(&listing);
         let known = catalog.get(PROVIDER, "gpt-5.6-sol").unwrap();
         assert_eq!(known.cost, previous.cost);
+        assert_eq!(known.display_name(), "Known");
         assert_eq!(known.thinking_levels(), [ThinkingLevel::High]);
         let model = catalog.get(PROVIDER, "new-codex").unwrap();
         assert_eq!(model.context_window, 500_000);
         assert!(model.accepts(Modality::Image));
         assert_eq!(
             model.thinking_levels(),
-            [ThinkingLevel::Low, ThinkingLevel::XHigh]
+            [ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::XHigh]
         );
+        assert_eq!(model.thinking["xhigh"].as_deref(), Some("x_high"));
+        assert_eq!(model.thinking["off"].as_deref(), Some("none"));
+        assert!(!model.thinking.contains_key("unrecognized"));
         assert!(catalog.get(PROVIDER, "internal").is_none());
         assert!(catalog.get(PROVIDER, "gpt-5.4").is_none());
         assert!(parse(r#"{"data":[]}"#).is_err());
+    }
+
+    #[test]
+    fn missing_efforts_preserve_bundled_choices_but_an_empty_list_does_not() {
+        let mut catalog = Catalog::bundled();
+        let id = "gpt-5.6-sol";
+        let before = catalog.get(PROVIDER, id).unwrap().thinking_levels();
+        assert!(before.len() > 1);
+        let listing = parse(r#"{"models":[{"slug":"gpt-5.6-sol","visibility":"list"}]}"#).unwrap();
+        catalog.apply_codex_listing(&listing);
+        assert_eq!(catalog.get(PROVIDER, id).unwrap().thinking_levels(), before);
+
+        let listing = parse(r#"{"models":[{"slug":"gpt-5.6-sol","visibility":"list","supported_reasoning_levels":[]}]}"#).unwrap();
+        catalog.apply_codex_listing(&listing);
+        assert_eq!(
+            catalog.get(PROVIDER, id).unwrap().thinking_levels(),
+            [ThinkingLevel::Off]
+        );
     }
 }

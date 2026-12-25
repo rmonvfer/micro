@@ -1,3 +1,4 @@
+use crate::theme::LabelSize;
 use std::ops::Range;
 
 use crate::{
@@ -109,7 +110,7 @@ impl TextInput {
     pub fn sidebar_search(cx: &mut Context<Self>) -> Self {
         Self {
             sidebar_search: true,
-            ..Self::new("Search", cx)
+            ..Self::new("Filter threads", cx)
         }
     }
 
@@ -366,7 +367,7 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let focused = self.focus_handle.is_focused(window);
-        let font_size = theme::TEXT_DEFAULT;
+        let font_size = LabelSize::Default.rems().to_pixels(window.rem_size());
         let empty = self.buffer.content.is_empty();
         let display: SharedString = if empty {
             self.placeholder.clone()
@@ -468,6 +469,25 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    crate::edit_menu::show(
+                        &this.focus_handle,
+                        !this.secret && !this.buffer.selected_range.is_empty(),
+                        !this.buffer.content.is_empty(),
+                        [
+                            Box::new(Cut),
+                            Box::new(Copy),
+                            Box::new(Paste),
+                            Box::new(SelectAll),
+                        ],
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.selecting = false),

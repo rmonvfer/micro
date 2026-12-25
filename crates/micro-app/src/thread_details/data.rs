@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
+    time::{Duration, Instant},
 };
 
 use anyhow::{bail, Context, Result};
@@ -156,40 +157,61 @@ pub(super) struct LocalServer {
     pub process: String,
 }
 
-pub(super) fn local_servers(cwd: &Path) -> Vec<LocalServer> {
-    let Ok(root) = cwd.canonicalize() else {
-        return Vec::new();
-    };
-    let Ok(listeners) = Command::new("lsof")
-        .args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])
-        .output()
-    else {
-        return Vec::new();
-    };
-    let processes = listening_processes(&String::from_utf8_lossy(&listeners.stdout));
-    if processes.is_empty() {
-        return Vec::new();
-    }
-    let pids = processes
-        .keys()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    let Ok(dirs) = Command::new("lsof")
-        .args(["-nP", "-a", "-p", &pids, "-d", "cwd", "-Fpn"])
-        .output()
-    else {
-        return Vec::new();
-    };
-    project_listeners(&root, &processes, &String::from_utf8_lossy(&dirs.stdout))
+struct ListeningProcess {
+    directory: PathBuf,
+    name: String,
+    ports: Vec<u16>,
 }
 
-fn listening_processes(listeners: &str) -> BTreeMap<u32, (String, Vec<u16>)> {
-    let mut processes = BTreeMap::<u32, (String, Vec<u16>)>::new();
+pub(super) async fn local_servers(cwd: &Path, force: bool) -> Vec<LocalServer> {
+    const SCAN_INTERVAL: Duration = Duration::from_secs(8);
+    static LISTENERS: tokio::sync::Mutex<Option<(Instant, Vec<ListeningProcess>)>> =
+        tokio::sync::Mutex::const_new(None);
+
+    let requested_at = Instant::now();
+    let Ok(root) = tokio::fs::canonicalize(cwd).await else {
+        return Vec::new();
+    };
+    let mut listeners = LISTENERS.lock().await;
+    if let Some((checked_at, processes)) = listeners.as_ref()
+        && (*checked_at >= requested_at || !force && checked_at.elapsed() < SCAN_INTERVAL)
+    {
+        return project_listeners(&root, processes);
+    }
+    let processes = scan_listeners().await;
+    let servers = project_listeners(&root, &processes);
+    *listeners = Some((Instant::now(), processes));
+    servers
+}
+
+async fn scan_listeners() -> Vec<ListeningProcess> {
+    const SCAN_TIMEOUT: Duration = Duration::from_secs(2);
+    let output = tokio::process::Command::new("/usr/sbin/lsof")
+        .args(["-bwnP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])
+        .kill_on_drop(true)
+        .output();
+    let Ok(Ok(output)) = tokio::time::timeout(SCAN_TIMEOUT, output).await else {
+        return Vec::new();
+    };
+    listening_processes(&String::from_utf8_lossy(&output.stdout))
+        .into_iter()
+        .filter_map(|(pid, (name, ports))| {
+            let directory = crate::process_info::working_directory(pid)?;
+            Some(ListeningProcess {
+                directory,
+                name,
+                ports,
+            })
+        })
+        .collect()
+}
+
+fn listening_processes(listeners: &str) -> BTreeMap<i32, (String, Vec<u16>)> {
+    let mut processes = BTreeMap::<i32, (String, Vec<u16>)>::new();
     let mut current = None;
     for line in listeners.lines() {
         if let Some(pid) = line.strip_prefix('p') {
-            current = pid.parse::<u32>().ok();
+            current = pid.parse::<i32>().ok();
         } else if let Some(pid) = current {
             let item = processes.entry(pid).or_default();
             if let Some(name) = line.strip_prefix('c') {
@@ -207,23 +229,14 @@ fn listening_processes(listeners: &str) -> BTreeMap<u32, (String, Vec<u16>)> {
     processes
 }
 
-fn project_listeners(
-    root: &Path,
-    processes: &BTreeMap<u32, (String, Vec<u16>)>,
-    dirs: &str,
-) -> Vec<LocalServer> {
-    let mut current = None;
+fn project_listeners(root: &Path, processes: &[ListeningProcess]) -> Vec<LocalServer> {
     let mut servers = BTreeMap::new();
-    for line in dirs.lines() {
-        if let Some(pid) = line.strip_prefix('p') {
-            current = pid.parse::<u32>().ok();
-        } else if let Some(dir) = line.strip_prefix('n')
-            && Path::new(dir).starts_with(root)
-            && let Some((name, ports)) = current.and_then(|pid| processes.get(&pid))
-        {
-            for port in ports {
-                servers.insert(*port, name.clone());
-            }
+    for process in processes
+        .iter()
+        .filter(|process| process.directory.starts_with(root))
+    {
+        for port in &process.ports {
+            servers.insert(*port, process.name.clone());
         }
     }
     servers
@@ -274,15 +287,6 @@ pub(super) fn format_bytes(bytes: u64) -> String {
         value /= 1024.;
     }
     unreachable!()
-}
-
-pub(super) fn format_context_tokens(tokens: u64) -> String {
-    match tokens {
-        0..1_000 => tokens.to_string(),
-        1_000..10_000 => format!("{}k", (tokens as f64 / 100.).round() / 10.),
-        10_000..999_500 => format!("{:.0}k", (tokens as f64 / 1_000.).round()),
-        _ => format!("{}m", (tokens as f64 / 100_000.).round() / 10.),
-    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -386,15 +390,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capacity_and_context_formatting_use_the_card_units() {
+    fn capacity_formatting_uses_the_card_units() {
         assert_eq!(format_bytes(0), "0 B");
         assert_eq!(format_bytes(1536), "1.50 KB");
         assert_eq!(format_bytes(1_048_575), "1.00 MB");
         assert_eq!(Capacity::new(2048, 1024).unwrap().fraction(), 1.);
-        assert_eq!(format_context_tokens(1500), "1.5k");
-        assert_eq!(format_context_tokens(12_000), "12k");
-        assert_eq!(format_context_tokens(999_500), "1m");
-        assert_eq!(format_context_tokens(1_500_000), "1.5m");
     }
 
     #[test]
@@ -429,12 +429,21 @@ mod tests {
     fn servers_only_include_listeners_under_the_selected_checkout() {
         let listeners =
             listening_processes("p31\ncnode\nn*:3000\nn[::1]:3000\np72\ncruby\nn127.0.0.1:8082");
+        let directories = [
+            PathBuf::from("/work/app/web"),
+            PathBuf::from("/work/app-other"),
+        ];
+        let processes: Vec<_> = listeners
+            .into_values()
+            .zip(directories)
+            .map(|((name, ports), directory)| ListeningProcess {
+                directory,
+                name,
+                ports,
+            })
+            .collect();
         assert_eq!(
-            project_listeners(
-                Path::new("/work/app"),
-                &listeners,
-                "p31\nn/work/app/web\np72\nn/work/app-other"
-            ),
+            project_listeners(Path::new("/work/app"), &processes),
             vec![LocalServer {
                 port: 3000,
                 process: "node".to_string()

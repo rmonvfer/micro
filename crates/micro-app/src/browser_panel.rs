@@ -1,3 +1,5 @@
+use crate::components::TruncateText;
+use crate::theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -179,6 +181,11 @@ impl BrowserPanel {
             .to_owned()
     }
 
+    #[cfg(all(test, feature = "dev-control"))]
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     pub(super) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible == visible {
             return;
@@ -209,23 +216,30 @@ impl BrowserPanel {
         if self.title_poll.is_some() {
             return;
         }
-        self.title_poll = Some(cx.spawn(async move |panel, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(250))
-                .await;
-            if panel
-                .update(cx, |panel, cx| {
+        self.title_poll = Some(cx.spawn(async move |panel, cx| {
+            let mut delay = Duration::from_millis(250);
+            loop {
+                cx.background_executor().timer(delay).await;
+                let Ok(active) = panel.update(cx, |panel, cx| {
                     if let Some(title) = panel.native.as_ref().and_then(|native| native.title())
                         && panel.title.as_ref() != Some(&title)
                     {
                         panel.title = Some(title);
                         cx.emit(BrowserEvent::Changed);
                         cx.notify();
+                        return true;
                     }
-                })
-                .is_err()
-            {
-                return;
+                    panel.loading
+                }) else {
+                    return;
+                };
+                // WebKit sends navigation changes directly. Poll only for changes
+                // made by scripts after loading, backing off on quiet pages.
+                delay = if active {
+                    Duration::from_millis(250)
+                } else {
+                    (delay * 2).min(Duration::from_secs(2))
+                };
             }
         }));
     }
@@ -408,15 +422,22 @@ impl BrowserPanel {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        toolbar_button(id, glyph, px(24.), theme::ICON_SMALL, pressed, theme)
-            .tooltip(tooltip(label))
-            .when(!enabled, |control| control.opacity(0.35))
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                if enabled {
-                    run(view, cx);
-                }
-            }))
-            .into_any_element()
+        toolbar_button(
+            id,
+            glyph,
+            ButtonSize::Default.rems(),
+            IconSize::Small.px(theme),
+            pressed,
+            theme,
+        )
+        .tooltip(tooltip(label))
+        .when(!enabled, |control| control.opacity(0.35))
+        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            if enabled {
+                run(view, cx);
+            }
+        }))
+        .into_any_element()
     }
 
     fn toolbar(
@@ -434,9 +455,9 @@ impl BrowserPanel {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
-            .px(px(6.))
-            .py(px(5.))
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .px(theme.spacing(DynamicSpacing::Base06))
+            .h(theme.panel_toolbar_height())
             .border_b_1()
             .border_color(theme.hairline())
             .child(Self::control(
@@ -486,23 +507,12 @@ impl BrowserPanel {
                 cx,
             ))
             .child(
-                div()
+                crate::components::input_frame(address_focused, theme)
                     .id("browser-address-bar")
-                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(26.))
-                    .px(px(8.))
-                    .rounded(theme::RADIUS_MD)
-                    .border_1()
-                    .border_color(if address_focused {
-                        theme.text_accent
-                    } else {
-                        theme.control_border()
-                    })
-                    .bg(theme.control_fill())
+                    .gap(theme.spacing(DynamicSpacing::Base06))
+                    .px(theme.spacing(DynamicSpacing::Base06))
                     .when(!address_focused, |bar| {
                         bar.hover(move |s| s.bg(address_hover))
                             .active(move |s| s.bg(address_active))
@@ -511,7 +521,7 @@ impl BrowserPanel {
                     .on_click(cx.listener(|panel, _, window, cx| {
                         window.focus(&panel.address.focus_handle(cx), cx);
                     }))
-                    .child(icon("globe", px(13.), theme.controls.ink))
+                    .child(icon("globe", IconSize::Small.rems(), theme.controls.ink))
                     .child(div().min_w_0().flex_1().child(self.address.clone())),
             )
             .child(Self::control(
@@ -596,8 +606,8 @@ impl BrowserPanel {
                     } else {
                         "corner-up-right"
                     },
-                    px(24.),
-                    theme::ICON_SMALL,
+                    ButtonSize::Default.rems(),
+                    IconSize::Small.px(theme),
                     Some(self.floating.is_some()),
                     theme,
                 )
@@ -625,15 +635,15 @@ impl BrowserPanel {
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .p(px(6.))
+                .gap(theme.spacing(DynamicSpacing::Base06))
+                .py(theme.spacing(DynamicSpacing::Base06))
+                .px(theme.spacing(DynamicSpacing::Base06) * 2.)
                 .border_b_1()
                 .border_color(theme.hairline())
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
-                        .truncate()
+                        .truncate_text()
                         .child(element.selector.clone()),
                 )
                 .child(
@@ -743,7 +753,7 @@ impl Render for BrowserPanel {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(10.))
+                .p(theme.spacing(DynamicSpacing::Base08))
                 .text_color(theme.text_muted)
                 .child(message)
                 .into_any_element()
@@ -754,23 +764,27 @@ impl Render for BrowserPanel {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.surface)
+            .bg(theme.tab_active_background)
             .font_family(theme::UI_FONT_FAMILY)
-            .text_size(theme::TEXT_SMALL)
+            .text_size(LabelSize::Small.rems())
             .text_color(theme.text)
             .child(self.toolbar(address_focused, &theme, cx))
             .when(self.loading, |panel| {
-                panel.child(div().px(px(6.)).child(spinner(
-                    "browser-loading",
-                    theme::ICON_SMALL,
-                    theme.text_muted,
-                )))
+                panel.child(
+                    div()
+                        .px(theme.spacing(DynamicSpacing::Base06))
+                        .child(spinner(
+                            "browser-loading",
+                            IconSize::Small.px(&theme),
+                            theme.text_muted,
+                        )),
+                )
             })
             .when_some(self.notice.clone(), |panel, notice| {
                 panel.child(
                     div()
-                        .px(px(8.))
-                        .py(px(4.))
+                        .px(theme.spacing(DynamicSpacing::Base06) * 2.)
+                        .py(theme.spacing(DynamicSpacing::Base06))
                         .border_b_1()
                         .border_color(theme.hairline())
                         .text_color(theme.text_muted)

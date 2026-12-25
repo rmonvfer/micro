@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::TruncateText;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::settings_page) enum AddStep {
@@ -58,10 +59,10 @@ impl AddProviderDialog {
             AddStep::Provider => div()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(theme.spacing(DynamicSpacing::Base08))
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(LabelSize::Default.rems())
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child("Provider"),
                 )
@@ -69,22 +70,22 @@ impl AddProviderDialog {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap(px(8.))
+                        .gap(theme.spacing(DynamicSpacing::Base08))
                         .children(Self::options(page, theme, cx)),
                 ),
             AddStep::Identity => div()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(theme.spacing(DynamicSpacing::Base08))
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(LabelSize::Default.rems())
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child("Display name"),
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .child("Shown in the provider list."),
                 )
@@ -102,13 +103,13 @@ impl AddProviderDialog {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .pl(px(24.))
-                    .pr(px(12.))
-                    .h(px(56.))
+                    .pl(theme.spacing(DynamicSpacing::Base24))
+                    .pr(theme.spacing(DynamicSpacing::Base12))
+                    .h(theme.spacing(DynamicSpacing::Base48))
                     .flex_none()
                     .child(
                         div()
-                            .text_size(px(18.))
+                            .text_size(LabelSize::Large.rems())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Add provider"),
                     )
@@ -124,12 +125,12 @@ impl AddProviderDialog {
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
-                    .px(px(24.))
-                    .pb(px(16.))
+                    .px(theme.spacing(DynamicSpacing::Base24))
+                    .pb(theme.spacing(DynamicSpacing::Base16))
                     .child(
                         div()
-                            .mb(px(16.))
-                            .text_size(px(14.))
+                            .mb(theme.spacing(DynamicSpacing::Base16))
+                            .text_size(LabelSize::Default.rems())
                             .text_color(theme.text_muted)
                             .child("Add an account or configure a provider on this device."),
                     )
@@ -152,9 +153,9 @@ impl AddProviderDialog {
                     .flex_none()
                     .items_center()
                     .justify_end()
-                    .gap(px(8.))
-                    .px(px(24.))
-                    .py(px(12.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
+                    .px(theme.spacing(DynamicSpacing::Base24))
+                    .py(theme.spacing(DynamicSpacing::Base12))
                     .border_t_1()
                     .border_color(theme.hairline())
                     .child(
@@ -253,11 +254,11 @@ impl AddProviderDialog {
                         .cursor_pointer()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(theme.spacing(DynamicSpacing::Base08))
                         .w(relative(0.48))
-                        .h(px(48.))
-                        .px(px(12.))
-                        .rounded(theme::RADIUS_MD)
+                        .h(theme.spacing(DynamicSpacing::Base40))
+                        .px(theme.spacing(DynamicSpacing::Base12))
+                        .rounded(RADIUS_MD)
                         .border_1()
                         .border_color(if current {
                             theme.text_accent
@@ -273,8 +274,16 @@ impl AddProviderDialog {
                             row.hover(move |row| row.bg(hover))
                                 .active(move |row| row.bg(active))
                         })
-                        .child(ProviderInstanceIcon::provider(&id, &name).render(px(20.), theme))
-                        .child(div().min_w_0().truncate().text_size(px(14.)).child(name))
+                        .child(
+                            ProviderInstanceIcon::provider(&id, &name)
+                                .render(IconSize::Medium.px(theme), theme),
+                        )
+                        .child(
+                            div()
+                                .truncate_text()
+                                .text_size(LabelSize::Default.rems())
+                                .child(name),
+                        )
                         .on_click(cx.listener(move |page, _, _, cx| {
                             let name = SettingsStore::get(cx)
                                 .provider_names
@@ -312,10 +321,10 @@ impl ProviderWizardSteps {
         let active_press = theme.control_active();
         div()
             .flex()
-            .gap(px(4.))
-            .mb(px(20.))
-            .p(px(4.))
-            .rounded(theme::RADIUS_LG)
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .mb(theme.spacing(DynamicSpacing::Base20))
+            .p(theme.spacing(DynamicSpacing::Base04))
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(theme.hairline())
             .bg(theme.badge_fill())
@@ -330,17 +339,17 @@ impl ProviderWizardSteps {
                     .items_center()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(8.))
-                    .rounded(theme::RADIUS_MD)
+                    .gap(theme.spacing(DynamicSpacing::Base08))
+                    .rounded(RADIUS_MD)
                     .border_1()
                     .border_color(if active {
                         theme.control_border()
                     } else {
                         gpui::transparent_black()
                     })
-                    .py(px(8.))
-                    .px(px(10.))
-                    .text_size(px(13.))
+                    .py(theme.spacing(DynamicSpacing::Base08))
+                    .px(theme.spacing(DynamicSpacing::Base08))
+                    .text_size(LabelSize::Default.rems())
                     .text_color(if active { theme.text } else { theme.text_muted })
                     .when(active, |row| row.bg(theme.control_fill()))
                     .when(can_visit, |row| {
@@ -359,11 +368,11 @@ impl ProviderWizardSteps {
                     })
                     .child(
                         div()
-                            .size(px(20.))
+                            .size(ButtonSize::Default.rems())
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(theme::RADIUS_SM)
+                            .rounded(RADIUS_SM)
                             .border_1()
                             .border_color(if active {
                                 theme.controls.primary.blend(gpui::black().opacity(0.16))
@@ -380,7 +389,7 @@ impl ProviderWizardSteps {
                             } else {
                                 theme.text_muted
                             })
-                            .text_size(px(11.))
+                            .text_size(LabelSize::Small.rems())
                             .child((index + 1).to_string()),
                     )
                     .child(label)

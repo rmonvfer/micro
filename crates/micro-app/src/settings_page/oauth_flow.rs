@@ -1,9 +1,9 @@
 //! OAuth device-code and browser link presentation for provider sign-in flows.
 
-use gpui::{div, prelude::*, px, App, ClipboardItem, Div, ElementId, Window};
+use gpui::{div, prelude::*, App, ClipboardItem, Div, ElementId, Window};
 
 use crate::components::{button, icon_button, tooltip};
-use crate::theme::{self, Theme};
+use crate::theme::{self, sizes::RADIUS_SM, DynamicSpacing, Theme};
 
 /// Validate that `url` is a trusted web address and open it in the default browser.
 pub(super) fn open_trusted_url(url: &str) -> Result<(), &'static str> {
@@ -21,12 +21,12 @@ pub(super) fn device_code_chip(copy_id: impl Into<ElementId>, code: String, them
     div()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(theme.spacing(DynamicSpacing::Base06))
         .child(
             div()
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(theme::RADIUS_SM)
+                .px(theme.spacing(DynamicSpacing::Base08))
+                .py(theme.spacing(DynamicSpacing::Base04))
+                .rounded(RADIUS_SM)
                 .border_1()
                 .border_color(theme.hairline())
                 .bg(theme.badge_fill())
@@ -55,7 +55,7 @@ pub(super) fn oauth_link_controls(
     div()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(theme.spacing(DynamicSpacing::Base06))
         .child(
             button(open_id, None, "Open browser", theme)
                 .on_click(move |_, window, cx| on_open(window, cx)),

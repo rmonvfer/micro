@@ -26,9 +26,10 @@ bundle="target/$profile/$name.app"
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "target/$profile/micro-app" "$bundle/Contents/MacOS/$executable"
+cp crates/micro-app/assets/macos/Micro.icns "$bundle/Contents/Resources/Micro.icns"
 mkdir -p "$bundle/Contents/Resources/ThirdPartyNotices"
 cp crates/micro-app/assets/app/device-viewer/LICENSE-T3 "$bundle/Contents/Resources/ThirdPartyNotices/T3Devices.txt"
-cp crates/micro-cli/assets/app/device-tools/{NOTICE,LICENSE}-serve-sim "$bundle/Contents/Resources/ThirdPartyNotices/"
+cp crates/micro-device/assets/app/device-tools/{NOTICE,LICENSE}-serve-sim "$bundle/Contents/Resources/ThirdPartyNotices/"
 
 models="${MICRO_DEVICE_MODELS_DIR:-target/device-models}"
 if [[ -d "$models" ]]; then
@@ -52,6 +53,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>$name</string>
   <key>CFBundleIdentifier</key><string>$identifier</string>
   <key>CFBundleExecutable</key><string>$executable</string>
+  <key>CFBundleIconFile</key><string>Micro.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>

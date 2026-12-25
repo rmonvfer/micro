@@ -1,5 +1,6 @@
 use super::*;
 use crate::components::muted_button;
+use crate::theme::{DynamicSpacing, IconSize, LabelSize};
 use crate::transcript::{decode_image, readable_error};
 
 impl ThreadView {
@@ -79,7 +80,7 @@ impl ThreadView {
         let error_id = failure.map(|error| error.id);
         let expanded = expandable && error_id.is_some() && self.expanded_error == error_id;
         let message = if expanded { raw.to_owned() } else { summary };
-        let maximum = px(SettingsStore::get(cx).chat_width_px()).min(px(768.));
+        let maximum = px(SettingsStore::get(cx).chat_width_px()).min(px(496.));
         let available = self.lane.content_width(maximum);
         let details = div()
             .id("thread-error-message")
@@ -96,27 +97,11 @@ impl ThreadView {
             .flex()
             .flex_col()
             .items_start()
-            .gap(px(4.))
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .text_color(theme.error_foreground().opacity(0.8))
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .text_size(LabelSize::Small.rems())
+            .line_height(crate::components::UI_LABEL_LINE_HEIGHT)
+            .text_color(theme.text)
             .child(details)
-            .when(expandable, |description| {
-                let label = if expanded {
-                    "Show less"
-                } else {
-                    "Show full error"
-                };
-                description.child(
-                    muted_button("thread-error-toggle", None, label, theme)
-                        .debug_selector(|| "thread-error-toggle".into())
-                        .aria_expanded(expanded)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.expanded_error = if expanded { None } else { error_id };
-                            cx.notify();
-                        })),
-                )
-            })
             .when(recover, |description| {
                 description.child(
                     muted_button("restore-unsent", None, "Restore message", theme)
@@ -127,28 +112,50 @@ impl ThreadView {
                         })),
                 )
             });
-        let alert = div()
+        let alert = theme::elevated(theme::Elevation::ModalSurface, theme)
             .id("thread-error-banner")
             .role(gpui::Role::Alert)
             .debug_selector(|| "thread-error-banner".into())
             .min_w_0()
             .max_w(available)
             .when(expandable, |alert| alert.w(available))
+            .occlude()
             .flex()
-            .items_start()
-            .gap(px(10.))
-            .rounded(theme::RADIUS_LG)
-            .border_1()
-            .border_color(theme.hairline())
-            .bg(theme.error_surface())
-            .px(px(14.))
-            .py(px(12.))
-            .child(div().mt(px(2.)).flex_shrink_0().child(icon(
+            .items_center()
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .pl(theme.spacing(DynamicSpacing::Base12))
+            .pr(theme.spacing(DynamicSpacing::Base08))
+            .py(theme.spacing(DynamicSpacing::Base06))
+            .child(icon(
                 "circle-alert",
-                px(16.),
+                IconSize::Small.px(theme),
                 theme.error(),
-            )))
+            ))
             .child(description)
+            .when(expandable, |alert| {
+                alert.child(
+                    icon_button(
+                        "thread-error-toggle",
+                        if expanded {
+                            "chevron-up"
+                        } else {
+                            "chevron-down"
+                        },
+                        theme,
+                    )
+                    .debug_selector(|| "thread-error-toggle".into())
+                    .aria_label(if expanded {
+                        "Hide error details"
+                    } else {
+                        "Show error details"
+                    })
+                    .aria_expanded(expanded)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.expanded_error = if expanded { None } else { error_id };
+                        cx.notify();
+                    })),
+                )
+            })
             .when(failure.is_some(), |alert| {
                 alert.child(
                     icon_button("dismiss-thread-error", "x", theme)
@@ -164,7 +171,9 @@ impl ThreadView {
         Some(
             self.lane
                 .frame(maximum)
-                .pt(px(12.))
+                .absolute()
+                .left_0()
+                .top(theme.spacing(DynamicSpacing::Base08))
                 .child(alert)
                 .into_any_element(),
         )
@@ -206,6 +215,7 @@ mod tests {
                 view.update(cx, |view, cx| view.set_canvas_width(px(width), false, cx));
             });
             cx.run_until_parked();
+            let composer = cx.debug_bounds("chat-composer-lane").unwrap();
             let banner = cx.debug_bounds("thread-error-banner").unwrap();
             let toggle = cx.debug_bounds("thread-error-toggle").unwrap();
             cx.simulate_click(toggle.center(), gpui::Modifiers::default());
@@ -214,6 +224,7 @@ mod tests {
             let details = cx.debug_bounds("thread-error-message").unwrap();
             let dismiss = cx.debug_bounds("dismiss-thread-error").unwrap();
             assert_eq!(expanded.size.width, banner.size.width);
+            assert_eq!(cx.debug_bounds("chat-composer-lane").unwrap(), composer);
             assert!(expanded.size.width >= px(width - 96.));
             assert!(details.size.width > px(190.));
             assert!(details.right() < dismiss.left());

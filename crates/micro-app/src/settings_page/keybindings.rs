@@ -41,8 +41,24 @@ pub(super) const SHORTCUT_GROUPS: [(&str, &[Shortcut]); 6] = [
                 action: "Add project",
             },
             Shortcut {
+                keys: &["⇧", "⌘", "P"],
+                action: "Command palette",
+            },
+            Shortcut {
+                keys: &["⌥", "⌘", "F"],
+                action: "Toggle focus mode",
+            },
+            Shortcut {
+                keys: &["⇧", "⌘", r"\"],
+                action: "Toggle conversation split",
+            },
+            Shortcut {
                 keys: &["⌘", "B"],
                 action: "Toggle sidebar",
+            },
+            Shortcut {
+                keys: &["⇧", "⌘", "F"],
+                action: "Filter threads",
             },
             Shortcut {
                 keys: &["⇧", "⌘", "D"],
@@ -352,10 +368,10 @@ impl ShortcutEditor {
         };
         let focus = self.record_focus.clone();
         let recording = focus.is_focused(window);
-        div().flex().flex_col().gap(px(8.)).p(px(12.)).rounded(theme::RADIUS_LG).border_1().border_color(theme.hairline()).bg(theme.surface)
-            .child(div().text_size(px(13.)).text_color(theme.text).child("Shortcut"))
+        div().flex().flex_col().gap(theme.spacing(DynamicSpacing::Base08)).p(theme.spacing(DynamicSpacing::Base12)).rounded(RADIUS_LG).border_1().border_color(theme.hairline()).bg(theme.surface)
+            .child(div().text_size(LabelSize::Default.rems()).text_color(theme.text).child("Shortcut"))
             .child(
-                div().flex().gap(px(6.)).items_center()
+                div().flex().gap(theme.spacing(DynamicSpacing::Base06)).items_center()
                     .child(field_frame(self.keys.focus_handle(cx).is_focused(window), theme)
                         .flex_1().min_w_0().child(self.keys.clone()))
                     .child(button("record-shortcut", None, if recording { "Press a key" } else { "Record" }, theme)
@@ -363,13 +379,13 @@ impl ShortcutEditor {
                         .track_focus(&self.record_focus)
                         .on_click(move |_: &ClickEvent, window, cx| window.focus(&focus, cx))),
             )
-            .child(div().text_size(px(13.)).text_color(theme.text).child("When"))
+            .child(div().text_size(LabelSize::Default.rems()).text_color(theme.text).child("When"))
             .child(field_frame(self.when.focus_handle(cx).is_focused(window), theme).child(self.when.clone()))
-            .child(div().text_size(px(12.)).text_color(theme.text_muted)
+            .child(div().text_size(LabelSize::Small.rems()).text_color(theme.text_muted)
                 .child("Use contexts such as Workspace, Chat, Composer, or Terminal. Combine them with &&, ||, or !."))
-            .children(notice.map(|message| div().text_size(px(12.)).text_color(theme.error_foreground()).child(message)))
+            .children(notice.map(|message| div().text_size(LabelSize::Small.rems()).text_color(theme.error_foreground()).child(message)))
             .child(
-                div().flex().gap(px(6.)).justify_end()
+                div().flex().gap(theme.spacing(DynamicSpacing::Base06)).justify_end()
                     .child(button("cancel-shortcut", None, "Cancel", theme).on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
                         page.keybinding_editor = None;
                         cx.notify();
@@ -398,10 +414,10 @@ impl KeybindingsSettings {
             .anchor_scroll(page.search_anchor_for("Keyboard shortcuts"))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(16.))
-            .py(px(12.))
-            .child(icon("search", px(16.), theme.text_muted))
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .px(theme.spacing(DynamicSpacing::Base16))
+            .py(theme.spacing(DynamicSpacing::Base12))
+            .child(icon("search", IconSize::Medium.rems(), theme.text_muted))
             .child(
                 field_frame(focus.is_focused(window), theme)
                     .flex_1()
@@ -422,7 +438,7 @@ impl KeybindingsSettings {
             .child(
                 div()
                     .flex()
-                    .gap(px(6.))
+                    .gap(theme.spacing(DynamicSpacing::Base06))
                     .child(
                         button("reload-keybindings", None, "Reload", theme).on_click(cx.listener(
                             |page, _: &ClickEvent, _, cx| {
@@ -454,9 +470,9 @@ impl KeybindingsSettings {
         {
             top.push(
                 div()
-                    .px(px(16.))
-                    .py(px(8.))
-                    .text_size(px(13.))
+                    .px(theme.spacing(DynamicSpacing::Base16))
+                    .py(theme.spacing(DynamicSpacing::Base08))
+                    .text_size(LabelSize::Default.rems())
                     .text_color(theme.error_foreground())
                     .child(error.to_owned())
                     .into_any_element(),
@@ -518,13 +534,13 @@ impl KeybindingsSettings {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(3.))
+                                .gap(theme.spacing(DynamicSpacing::Base03))
                                 .children(keys.iter().map(|key| keycap(*key, theme)))
                                 .when_some(alternate, |keys, alternate| {
                                     keys.child(
                                         div()
-                                            .px(px(4.))
-                                            .text_size(px(12.))
+                                            .px(theme.spacing(DynamicSpacing::Base04))
+                                            .text_size(LabelSize::Small.rems())
                                             .text_color(theme.text_muted)
                                             .child("/"),
                                     )
@@ -541,8 +557,8 @@ impl KeybindingsSettings {
         if sections.len() == 1 {
             sections.push(
                 div()
-                    .px(px(16.))
-                    .text_size(px(14.))
+                    .px(theme.spacing(DynamicSpacing::Base16))
+                    .text_size(LabelSize::Default.rems())
                     .text_color(theme.text_muted)
                     .child("No keybindings match your search.")
                     .into_any_element(),
@@ -567,22 +583,27 @@ impl KeybindingsSettings {
             .anchor_scroll(page.search_anchor_for(shortcut.action))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(16.))
-            .py(px(10.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .px(theme.spacing(DynamicSpacing::Base16))
+            .py(theme.spacing(DynamicSpacing::Base08))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
-                    .child(div().min_w_0().text_size(px(14.)).child(shortcut.action))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(LabelSize::Default.rems())
+                            .child(shortcut.action),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .justify_end()
-                            .gap(px(4.))
+                            .gap(theme.spacing(DynamicSpacing::Base04))
                             .child(
                                 button("add-binding", None, "Add", theme).on_click(cx.listener(
                                     move |page, _: &ClickEvent, window, cx| {
@@ -613,7 +634,7 @@ impl KeybindingsSettings {
         if empty {
             row = row.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(LabelSize::Small.rems())
                     .text_color(theme.text_muted)
                     .child("Unassigned"),
             );
@@ -624,7 +645,7 @@ impl KeybindingsSettings {
                     .id(index)
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(theme.spacing(DynamicSpacing::Base08))
                     .child(
                         div()
                             .min_w_0()
@@ -632,7 +653,7 @@ impl KeybindingsSettings {
                             .flex()
                             .items_center()
                             .flex_wrap()
-                            .gap(px(8.))
+                            .gap(theme.spacing(DynamicSpacing::Base08))
                             .children(binding.keys.split_whitespace().map(|key| {
                                 let label = gpui::Keystroke::parse_with_os(key, os).map_or_else(
                                     |_| key.to_owned(),
@@ -642,7 +663,7 @@ impl KeybindingsSettings {
                             }))
                             .children(binding.when.map(|expression| {
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(LabelSize::Small.rems())
                                     .text_color(theme.text_muted)
                                     .child(expression)
                             })),
@@ -691,7 +712,11 @@ impl Shortcut {
             "Previous thread" => "workspace::PreviousThread",
             "Browse earlier sessions" => "workspace::OpenEarlierSession",
             "Add project" => "workspace::AddProject",
+            "Command palette" => "workspace::OpenPalette",
+            "Toggle conversation split" => "workspace::ToggleConversationSplit",
+            "Toggle focus mode" => "workspace::ToggleFocusMode",
             "Toggle sidebar" => "workspace::ToggleSidebar",
+            "Filter threads" => "workspace::FocusSidebarFilter",
             "Toggle diff" => "workspace::ToggleDiff",
             "Toggle thread details" => "workspace::ToggleThreadDetails",
             "Toggle terminal" => "workspace::ToggleTerminal",

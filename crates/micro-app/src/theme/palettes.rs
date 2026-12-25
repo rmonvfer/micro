@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fs::OpenOptions, io::Write};
 
+use objc2_app_kit::NSWorkspace;
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -61,10 +62,19 @@ impl ThemeDocument {
 
     fn native(&self, mode: Appearance, source: ThemeSource) -> Result<Theme> {
         let c = |key| theme_color(self.color(mode, key));
+        let authored = |key| {
+            self.colors(mode)
+                .and_then(|colors| colors.get(key))
+                .map(|value| theme_color(value))
+                .transpose()
+        };
+        let optional = |key, fallback| authored(key)?.map_or_else(|| c(fallback), Ok);
         Ok(Theme {
             name: self.name_for(mode).into(),
             appearance: mode,
             source,
+            ui_density: UiDensity::default(),
+            ui_rem_size: px(16.),
             content: Some(ContentColors {
                 message_surface: c("messageSurface")?,
                 message_foreground: c("messageForeground")?,
@@ -72,8 +82,6 @@ impl ThemeDocument {
                 composer_surface: c("surfaceRaised")?,
                 sidebar_foreground: c("sidebarForeground")?,
                 sidebar_muted_foreground: c("sidebarMutedForeground")?,
-                sidebar_active: c("sidebarRowActive")?,
-                muted_surface: c("muted")?,
                 error_foreground: c("errorForeground")?,
                 error_surface: c("errorSurface")?,
             }),
@@ -94,11 +102,19 @@ impl ThemeDocument {
             glass_opacity: 80,
             title_bar: c("sidebar")?,
             status_bar: c("toolbar")?,
+            panel_background: optional("panel.background", "sidebar")?,
+            tab_bar_background: optional("tab_bar.background", "toolbar")?,
+            tab_active_background: optional("tab.active_background", "codeBackground")?,
+            tab_inactive_background: optional("tab.inactive_background", "toolbar")?,
             border: c("border")?,
             border_variant: c("sidebarBorder")?,
+            border_focused: optional("border.focused", "focus")?,
             element_background: c("accentSurface")?,
             ghost_hover: c("sidebarRowHover")?,
             ghost_selected: c("sidebarRowSelected")?,
+            ghost_element_active: optional("ghost_element.active", "sidebarRowSelected")?,
+            scrollbar_thumb: authored("scrollbar.thumb.background")?
+                .map_or_else(|| c("textMuted").map(|color| color.opacity(0.45)), Ok)?,
             text: c("text")?,
             text_muted: c("textMuted")?,
             text_placeholder: c("placeholder")?,
@@ -299,7 +315,21 @@ pub fn apply(cx: &mut App) {
     };
     let mut palette = resolve(cx.global::<ThemeRegistry>(), &name);
     let settings = SettingsStore::get(cx);
-    adjust_interface(Arc::make_mut(&mut palette), settings);
+    let system = NSWorkspace::sharedWorkspace();
+    if system.accessibilityDisplayShouldIncreaseContrast()
+        || system.accessibilityDisplayShouldReduceTransparency()
+    {
+        let mut effective = settings.clone();
+        if system.accessibilityDisplayShouldIncreaseContrast() {
+            effective.appearance_contrast = effective.appearance_contrast.max(135);
+        }
+        if system.accessibilityDisplayShouldReduceTransparency() {
+            effective.glass_opacity = 100;
+        }
+        adjust_interface(Arc::make_mut(&mut palette), &effective);
+    } else {
+        adjust_interface(Arc::make_mut(&mut palette), settings);
+    }
     if cx
         .try_global::<ActiveTheme>()
         .is_none_or(|active| active.0 != palette)
@@ -309,6 +339,8 @@ pub fn apply(cx: &mut App) {
 }
 
 fn adjust_interface(theme: &mut Theme, settings: &Settings) {
+    theme.ui_density = settings.density;
+    theme.ui_rem_size = settings.ui_rem_size();
     let backdrop = match theme.appearance {
         Appearance::Light => gpui::white(),
         Appearance::Dark => gpui::black(),
@@ -319,6 +351,10 @@ fn adjust_interface(theme: &mut Theme, settings: &Settings) {
         &mut theme.elevated_surface,
         &mut theme.title_bar,
         &mut theme.status_bar,
+        &mut theme.panel_background,
+        &mut theme.tab_bar_background,
+        &mut theme.tab_active_background,
+        &mut theme.tab_inactive_background,
         &mut theme.element_background,
         &mut theme.editor_background,
     ] {
@@ -489,7 +525,7 @@ mod tests {
             assert_eq!(color_string(t3.card_surface()), "#ffffff");
             assert_eq!(color_string(t3.elevated_surface), "#ffffff");
             assert_eq!(color_string(t3.title_bar), "#fafafa");
-            assert_eq!(color_string(t3.sidebar_active()), "#ffffff");
+            assert_eq!(color_string(t3.ghost_selected), "#ffffff");
             assert_eq!(color_string(t3.sidebar_search().hover), "#fcfcfc");
             assert_eq!(color_string(t3.controls.selected), "#f4f4f5");
             assert_eq!(color_string(t3.error_foreground()), "#c10007");
@@ -501,7 +537,7 @@ mod tests {
                 github.card_surface(),
                 github.menu_surface(),
                 github.composer_surface(),
-                github.sidebar_active(),
+                github.tab_active_background,
             ] {
                 assert_eq!(color_string(background), "#ffffff");
             }

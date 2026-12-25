@@ -1,5 +1,8 @@
+use super::work_log::WorkLogRow;
 use super::*;
+use crate::components::TruncateText;
 use crate::components::{focus_ring, ProviderInstanceIcon};
+use crate::theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize};
 use micro_types::{
     AgentEvent, ChildAgentActivity, ChildAgentStatus, ContentBlock, Message, StreamEvent,
 };
@@ -67,35 +70,30 @@ fn agent_avatar(avatar: AnyElement, dot: Option<Hsla>, theme: &Theme) -> gpui::D
     div()
         .relative()
         .flex_none()
-        .size(px(24.))
+        .size(ButtonSize::Compact.rems())
         .flex()
         .items_center()
         .justify_center()
-        .rounded(theme::RADIUS_MD)
-        .border_1()
-        .border_color(theme.hairline())
-        .bg(theme.badge_fill())
         .child(avatar)
         .when_some(dot, |avatar, dot| {
             avatar.child(
-                div()
+                crate::components::Indicator::new(dot)
+                    .render()
                     .absolute()
-                    .bottom(px(-1.))
-                    .right(px(-1.))
-                    .size(px(8.))
-                    .rounded_full()
+                    .bottom_0()
+                    .right_0()
                     .border_1()
-                    .border_color(theme.surface)
-                    .bg(dot),
+                    .border_color(theme.editor_background),
             )
         })
 }
 
 fn provider_avatar(child: Option<&ChildAgentActivity>, theme: &Theme) -> AnyElement {
     if let Some(child) = child.filter(|child| !child.provider.is_empty()) {
-        ProviderInstanceIcon::provider(&child.provider, &child.provider).render(px(14.), theme)
+        ProviderInstanceIcon::provider(&child.provider, &child.provider)
+            .render(IconSize::Small.px(theme), theme)
     } else {
-        icon("bot", px(14.), theme.text_muted).into_any_element()
+        icon("bot", IconSize::Small.px(theme), theme.text_muted).into_any_element()
     }
 }
 
@@ -104,23 +102,23 @@ fn agent_label(title: String, detail: &str, failed: bool, theme: &Theme) -> gpui
         .min_w_0()
         .flex_1()
         .flex()
-        .flex_col()
+        .items_center()
+        .gap(theme.spacing(DynamicSpacing::Base06))
         .child(
             div()
                 .min_w_0()
-                .truncate()
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .font_weight(FontWeight::MEDIUM)
+                .flex_1()
+                .truncate_text()
+                .text_size(LabelSize::ToolCall.rems())
+                .line_height(ButtonSize::Default.rems())
                 .text_color(theme.text)
                 .child(title),
         )
         .child(
             div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(11.))
-                .line_height(px(16.))
+                .flex_none()
+                .text_size(LabelSize::Small.rems())
+                .line_height(LabelSize::Large.rems())
                 .text_color(if failed {
                     theme.error()
                 } else {
@@ -139,6 +137,7 @@ pub(super) fn queued_agent(call_id: &str, task: &str, theme: &Theme) -> AnyEleme
     let row_id = SharedString::from(format!("queued-child-{call_id}"));
     div()
         .id(row_id.clone())
+        .group("subagent-link")
         .debug_selector(move || row_id.to_string())
         .role(gpui::Role::Status)
         .aria_label(format!("Queued: {title}"))
@@ -146,13 +145,13 @@ pub(super) fn queued_agent(call_id: &str, task: &str, theme: &Theme) -> AnyEleme
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(10.))
-        .rounded(theme::RADIUS_MD)
-        .px(px(8.))
-        .py(px(6.))
+        .gap(theme.spacing(DynamicSpacing::Base08))
+        .rounded(theme::sizes::RADIUS_MD)
+        .px(theme.spacing(DynamicSpacing::Base04))
+        .py(theme.spacing(DynamicSpacing::Base02))
         .tooltip(tooltip(format!("Queued\n\nPrompt\n{}", preview_text(task))))
         .child(agent_avatar(
-            icon("bot", px(14.), theme.text_muted).into_any_element(),
+            icon("bot", IconSize::Small.px(theme), theme.text_muted).into_any_element(),
             Some(theme.text_muted),
             theme,
         ))
@@ -168,15 +167,15 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = range.start;
-        let visibility = SettingsStore::get(cx).tool_call_visibility;
+        let visibility = self.thread.read(cx).transcript_visibility(cx);
         let calls: Vec<_> = self.thread.read(cx).transcript.entries[range]
             .iter()
             .filter_map(super::rows::subagent_call)
             .filter(|call| super::rows::tool_visible(call, visibility))
             .cloned()
             .collect();
-        let open = self.open_groups.contains(&key);
-        let id = SharedString::from(format!("subagent-group-{key}"));
+        let open = (visibility == ToolCallVisibility::Verbose) != self.open_groups.contains(&key);
+        let id = format!("subagent-group-{key}");
         let title = format!("{} subagents", calls.len());
         let summary = SubagentGroupSummary::from_calls(&calls);
         let elapsed = summary.elapsed();
@@ -188,103 +187,44 @@ impl ThreadView {
         } else {
             theme.text_muted
         };
-        let mut avatars = div().flex().flex_none().items_center();
-        for (index, call) in calls.iter().take(3).enumerate() {
-            avatars = avatars.child(div().when(index > 0, |avatar| avatar.ml(px(-6.))).child(
-                agent_avatar(provider_avatar(call.child.as_ref(), theme), None, theme),
-            ));
-        }
-        if calls.len() > 3 {
-            avatars = avatars.child(
-                div().ml(px(-6.)).child(agent_avatar(
-                    div()
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(format!("+{}", calls.len() - 3))
-                        .into_any_element(),
-                    None,
-                    theme,
-                )),
-            );
-        }
         let summary = summary.label();
-        let text = theme.text;
-        let ring = theme.text_accent;
-        let header = div()
-            .id(id.clone())
-            .debug_selector(move || id.to_string())
-            .role(gpui::Role::Button)
-            .aria_expanded(open)
-            .aria_label(title.clone())
-            .aria_description(summary.clone())
-            .tab_index(0)
-            .w_full()
-            .min_w_0()
+        let label = div()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .py(px(8.))
-            .pr(px(13.))
-            .rounded(theme::RADIUS_MD)
-            .cursor_pointer()
-            .text_color(if open || active {
-                text
-            } else {
-                theme.text_muted
-            })
-            .hover(move |style| style.text_color(text))
-            .focus_visible(move |style| style.shadow(focus_ring(ring.opacity(0.7), 2.)))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                if !view.open_groups.remove(&key) {
-                    view.open_groups.insert(key);
-                }
-                view.relayout(cx);
-            }))
-            .child(avatars)
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .child(div().flex_none().child(title.clone()))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(10.))
-                            .line_height(px(14.))
-                            .text_color(color)
-                            .child(summary),
-                    ),
+                    .truncate_text()
+                    .text_color(color)
+                    .child(summary.clone()),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
-                    .text_color(theme.text_muted)
+                    .text_size(LabelSize::Small.rems())
                     .children(elapsed),
-            )
-            .child(icon(
-                if open { "chevron-up" } else { "chevron-down" },
-                px(14.),
-                theme.text_muted,
-            ));
+            );
+        let header = WorkLogRow::render(
+            id,
+            icon("bot", IconSize::Small.px(theme), theme.text_muted),
+            label,
+            title,
+            Some(open),
+            theme,
+        )
+        .aria_description(summary)
+        .on_click(cx.listener(move |view, _, _, cx| {
+            if !view.open_groups.remove(&key) {
+                view.open_groups.insert(key);
+            }
+            view.relayout(cx);
+        }));
         let mut group = div().w_full().min_w_0().child(header);
         if open {
-            let mut panel = div()
-                .mt(px(4.))
-                .mb(px(4.))
-                .p(px(4.))
-                .rounded(theme::RADIUS_LG)
-                .border_1()
-                .border_color(theme.hairline())
-                .bg(theme.card_surface());
+            let mut panel = WorkLogRow::detail(theme);
             for call in &calls {
                 panel = panel.child(self.render_step(call, theme, cx));
             }
@@ -310,15 +250,6 @@ impl ThreadView {
             .then(|| micro_runtime::runtime::watch_child(&child.session_id))
             .flatten()
             .and_then(|watch| live_progress(&watch.borrow()));
-        let detail = progress.as_deref().or_else(|| {
-            child
-                .error
-                .as_deref()
-                .filter(|error| !error.trim().is_empty())
-                .or_else(|| (!call.output.trim().is_empty()).then_some(call.output.as_str()))
-                .and_then(|text| text.lines().find(|line| !line.trim().is_empty()))
-                .map(str::trim)
-        });
         let title = child
             .task
             .lines()
@@ -326,26 +257,27 @@ impl ThreadView {
             .find(|line| !line.is_empty())
             .unwrap_or("Subagent")
             .to_owned();
-        let elapsed_ms = child
+        let elapsed = child
             .finished_at
-            .unwrap_or_else(micro_types::now_ms)
-            .saturating_sub(child.started_at)
-            .max(0);
+            .or_else(|| (child.status == ChildAgentStatus::Running).then(micro_types::now_ms))
+            .map(|end| format_duration(end.saturating_sub(child.started_at).max(0) as u64 / 1000));
         let avatar = provider_avatar(Some(child), theme);
         let ring = theme.text_accent;
         let hover = theme.control_hover();
         let active = theme.control_active();
-        let hairline = theme.hairline();
         let session_id = child.session_id.clone();
         let alternate_id = session_id.clone();
         let keyboard_id = session_id.clone();
         let menu_id = session_id.clone();
-        let mut preview = format!(
-            "{status} · {} · {}\n\nPrompt\n{}",
-            child.model,
-            format_duration(elapsed_ms as u64 / 1000),
-            preview_text(&child.task)
-        );
+        let model = crate::engine::known_model_name(&child.provider, &child.model)
+            .unwrap_or_else(|| child.model.clone());
+        let mut preview = format!("{status} · {model}");
+        if let Some(duration) = &elapsed {
+            preview.push_str(" · ");
+            preview.push_str(duration);
+        }
+        preview.push_str("\n\nPrompt\n");
+        preview.push_str(&preview_text(&child.task));
         if let Some(progress) = &progress {
             preview.push_str("\n\nProgress\n");
             preview.push_str(progress);
@@ -363,6 +295,7 @@ impl ThreadView {
         let row_id = SharedString::from(format!("child-session-{}", child.tool_call_id));
         div()
             .id(row_id.clone())
+            .group("subagent-link")
             .debug_selector(move || row_id.to_string())
             .role(gpui::Role::Button)
             .tab_index(0)
@@ -372,15 +305,13 @@ impl ThreadView {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .rounded(theme::RADIUS_MD)
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .px(px(8.))
-            .py(px(6.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .rounded(theme::sizes::RADIUS_MD)
+            .px(theme.spacing(DynamicSpacing::Base04))
+            .py(theme.spacing(DynamicSpacing::Base02))
             .cursor_pointer()
-            .hover(move |style| style.bg(hover).border_color(hairline))
-            .active(move |style| style.bg(active).border_color(hairline))
+            .hover(move |style| style.bg(hover))
+            .active(move |style| style.bg(active))
             .focus_visible(move |style| style.shadow(focus_ring(ring.opacity(0.7), 2.)))
             .tooltip(tooltip(preview))
             .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
@@ -426,38 +357,28 @@ impl ThreadView {
             .child(agent_avatar(avatar, Some(dot), theme))
             .child(agent_label(
                 title,
-                detail.unwrap_or(status),
+                status,
                 child.status == ChildAgentStatus::Failed,
                 theme,
             ))
-            .when(
-                detail.is_some() && child.status != ChildAgentStatus::Completed,
-                |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(if child.status == ChildAgentStatus::Failed {
-                                theme.error()
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(status),
-                    )
-                },
-            )
+            .when_some(elapsed, |row, duration| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_size(LabelSize::Small.rems())
+                        .text_color(theme.text_muted)
+                        .child(duration),
+                )
+            })
             .child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.))
-                    .text_color(theme.text_muted)
-                    .child(format_duration(elapsed_ms as u64 / 1000)),
+                icon(
+                    "chevron-right",
+                    IconSize::Small.px(theme),
+                    theme.text_muted.opacity(0.6),
+                )
+                .invisible()
+                .group_hover("subagent-link", |s| s.visible()),
             )
-            .child(icon(
-                "chevron-right",
-                px(14.),
-                theme.text_muted.opacity(0.6),
-            ))
             .into_any_element()
     }
 }
@@ -589,10 +510,20 @@ mod tests {
 
     #[test]
     fn child_link_uses_the_recorded_session_and_keeps_a_running_child_visible_under_the_fold() {
+        child_link_uses_recorded_session(ToolCallVisibility::HideSuccessful);
+    }
+
+    #[test]
+    fn child_link_uses_the_recorded_session_in_the_default_transcript() {
+        child_link_uses_recorded_session(ToolCallVisibility::ShowAll);
+    }
+
+    fn child_link_uses_recorded_session(visibility: ToolCallVisibility) {
         let directory = tempfile::tempdir().unwrap();
         let mut app = gpui::TestAppContext::single();
         app.update(|cx| {
             SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            SettingsStore::update(cx, |settings| settings.tool_call_visibility = visibility);
             theme::install_test_theme(cx);
             crate::engine::init(micro_session::SessionStore::in_memory(), cx);
         });
@@ -675,6 +606,11 @@ mod tests {
                 _ => {}
             })
         });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("turn-work-3").is_some(),
+            visibility == ToolCallVisibility::HideSuccessful
+        );
         let group = cx.debug_bounds("subagent-group-1").unwrap();
         assert!(cx.debug_bounds("child-session-actual-tool-call").is_none());
         assert!(cx.debug_bounds("queued-child-waiting-review").is_none());
@@ -693,6 +629,15 @@ mod tests {
         let child = cx.debug_bounds("child-session-actual-tool-call").unwrap();
         assert!(cx.debug_bounds("child-session-ordinary").is_none());
         let queued = cx.debug_bounds("queued-child-waiting-review").unwrap();
+        assert_eq!(queued.left(), child.left());
+        assert_eq!(queued.right(), child.right());
+        assert_eq!(
+            cx.debug_bounds("subagent-group-1-label")
+                .unwrap()
+                .left()
+                .floor(),
+            (child.left() - px(1.)).floor()
+        );
         cx.simulate_click(queued.center(), gpui::Modifiers::default());
         assert!(opened.borrow().is_empty());
         cx.simulate_click(child.center(), gpui::Modifiers::default());

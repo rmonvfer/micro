@@ -1,3 +1,4 @@
+use crate::theme::{DynamicSpacing, LabelSize};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, px, AnyElement, ClickEvent, Context, Focusable, InteractiveElement, IntoElement,
@@ -94,27 +95,27 @@ impl ThreadView {
             .id("questionnaire")
             .flex()
             .flex_col()
-            .rounded(theme::RADIUS_LG)
+            .rounded(theme::sizes::RADIUS_LG)
             .border_1()
             .border_color(theme.hairline())
             .bg(theme.card_surface())
             .font_family(theme::UI_FONT_FAMILY)
             .overflow_hidden()
-            .gap(px(10.))
-            .px(px(16.))
-            .py(px(14.));
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .px(theme.spacing(DynamicSpacing::Base16))
+            .py(theme.spacing(DynamicSpacing::Base12));
         let mut content = div()
             .id(("questionnaire-content", batch.index))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(theme.spacing(DynamicSpacing::Base08))
             .max_h(px(260.))
             .overflow_y_scroll();
         let can_continue = if let Some(question) = batch.questions.get(batch.index) {
             content = content
                 .child(
                     div()
-                        .text_size(super::ROW_TEXT)
+                        .text_size(LabelSize::Default.rems())
                         .text_color(theme.text_muted)
                         .child(format!(
                             "Question {} of {}",
@@ -130,7 +131,7 @@ impl ThreadView {
             if question.multi_select && !question.options.is_empty() {
                 content = content.child(
                     div()
-                        .text_size(super::ROW_TEXT)
+                        .text_size(LabelSize::Default.rems())
                         .text_color(theme.text_muted)
                         .child("Select all that apply"),
                 );
@@ -142,7 +143,7 @@ impl ThreadView {
                     div()
                         .id(("questionnaire-option", index))
                         .cursor_pointer()
-                        .rounded(theme::RADIUS_MD)
+                        .rounded(theme::sizes::RADIUS_MD)
                         .border_1()
                         .border_color(if selected {
                             theme.text_accent
@@ -154,13 +155,13 @@ impl ThreadView {
                         } else {
                             theme.control_fill()
                         })
-                        .px(px(10.))
-                        .py(px(6.))
+                        .px(theme.spacing(DynamicSpacing::Base08))
+                        .py(theme.spacing(DynamicSpacing::Base06))
                         .hover(move |style| style.bg(if selected { active } else { hover }))
                         .active(move |style| style.bg(active))
                         .child(
                             div()
-                                .text_size(super::ROW_TEXT)
+                                .text_size(LabelSize::Default.rems())
                                 .text_color(theme.text)
                                 .child(format!(
                                     "{}  {}",
@@ -170,7 +171,7 @@ impl ThreadView {
                         )
                         .children(option.description.as_ref().map(|description| {
                             div()
-                                .text_size(super::ROW_TEXT)
+                                .text_size(LabelSize::Default.rems())
                                 .text_color(theme.text_muted)
                                 .child(description.clone())
                         }))
@@ -186,18 +187,14 @@ impl ThreadView {
                         })),
                 );
             }
-            content = content.child(
-                input_frame(false, theme)
-                    .min_h(px(34.))
-                    .child(self.answer.clone()),
-            );
+            content = content.child(input_frame(false, theme).child(self.answer.clone()));
             batch.can_advance()
         } else {
             content = content.child(div().text_color(theme.text).child("Review answers"));
             for (index, question) in batch.questions.iter().enumerate() {
                 content = content.child(
                     div()
-                        .text_size(super::ROW_TEXT)
+                        .text_size(LabelSize::Default.rems())
                         .child(
                             div()
                                 .text_color(theme.text_muted)
@@ -221,7 +218,7 @@ impl ThreadView {
             .child(
                 div()
                     .flex()
-                    .gap(px(6.))
+                    .gap(theme.spacing(DynamicSpacing::Base06))
                     .justify_end()
                     .child(
                         muted_button("Cancel", None, "Cancel", theme).on_click(cx.listener(

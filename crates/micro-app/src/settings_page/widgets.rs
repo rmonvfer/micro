@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::TruncateText;
 
 impl SettingsPage {
     /// An on/off switch. `change` receives the new state.
@@ -64,50 +65,28 @@ impl SettingsPage {
             let next = step_value(value, step, range, direction);
             let disabled = next == value;
             let change = change.clone();
-            let hover = theme.control_hover();
-            let active = theme.control_active();
-            div()
-                .id((id, index))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(CONTROL_HEIGHT - 6.))
-                .rounded(theme::RADIUS_SM)
-                .map(|button| {
-                    if disabled {
-                        button.child(icon(icon_name, theme::ICON_XSMALL, theme.text_disabled()))
-                    } else {
-                        button
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(hover))
-                            .active(move |style| style.bg(active))
-                            .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| {
-                                change(next, page, cx);
-                                cx.notify();
-                            }))
-                            .child(icon(icon_name, theme::ICON_XSMALL, theme.text_muted))
-                    }
-                })
+            IconButton::new((id, index), icon_name)
+                .size(ButtonSize::Default)
+                .icon_size(IconSize::XSmall)
+                .disabled(disabled)
+                .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| {
+                    change(next, page, cx);
+                    cx.notify();
+                }))
+                .render(theme)
         };
 
-        div()
-            .flex()
+        field_frame(false, theme)
             .flex_none()
-            .items_center()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(theme::RADIUS_MD)
-            .border_1()
-            .border_color(theme.control_border())
-            .bg(theme.control_fill())
+            .gap(theme.spacing(DynamicSpacing::Base02))
+            .px(theme.spacing(DynamicSpacing::Base02))
             .child(step_button(0, "minus", -1.))
             .child(
                 div()
-                    .w(px(64.))
+                    .w(rems(4.))
                     .flex()
                     .justify_center()
-                    .text_size(theme::TEXT_SMALL)
-                    .font_family(theme::FONT_FAMILY)
+                    .text_size(LabelSize::Default.rems())
                     .text_color(theme.text)
                     .child(SharedString::from(label)),
             )
@@ -116,7 +95,7 @@ impl SettingsPage {
 
     /// A button showing `current` that opens a list of `items` beneath it.
     /// `change` receives the index of the picked item.
-    pub(super) fn dropdown(
+    pub(super) fn preference_dropdown(
         &self,
         id: &'static str,
         current: SharedString,
@@ -126,27 +105,90 @@ impl SettingsPage {
         change: impl Fn(usize, &mut Self, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
         let open = self.open_dropdown == Some(id);
-        let trigger = outline_button(id, theme)
-            .aria_label(current.clone())
-            .aria_expanded(open)
-            .justify_between()
-            .w(px(DROPDOWN_WIDTH))
-            .h(px(CONTROL_HEIGHT))
-            .when(open, |button| button.border_color(theme.text_accent))
-            .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| {
+        let change = Rc::new(change);
+        let trigger = dropdown_button(id, current, open, theme).on_click(cx.listener(
+            move |page, _, window, cx| {
+                let page_entity = cx.entity().downgrade();
+                let menu = cx.new(|cx| {
+                    let weak = page_entity.clone();
+                    let mut menu = ContextMenu::new(cx).on_dismiss(move |window, cx| {
+                        let _ = weak.update(cx, |page, cx| {
+                            if page.open_dropdown == Some(id) {
+                                page.open_dropdown = None;
+                                page.preference_menu = None;
+                                window.focus(&page.focus_handle, cx);
+                                cx.notify();
+                            }
+                        });
+                    });
+                    let mut group = None;
+                    for (index, item) in items.iter().enumerate() {
+                        if item.group.as_ref() != group {
+                            if index > 0 {
+                                menu = menu.separator();
+                            }
+                            if let Some(title) = &item.group {
+                                menu = menu.header(title.clone());
+                            }
+                            group = item.group.as_ref();
+                        }
+                        let change = change.clone();
+                        let weak = page_entity.clone();
+                        menu = menu.entry(
+                            MenuEntry::new(item.label.clone())
+                                .toggled(item.selected)
+                                .on_click(move |_, cx| {
+                                    let _ = weak.update(cx, |page, cx| change(index, page, cx));
+                                }),
+                        );
+                    }
+                    menu
+                });
+                window.focus(&menu.focus_handle(cx), cx);
+                page.open_dropdown = Some(id);
+                page.preference_menu = Some(menu);
+                cx.notify();
+            },
+        ));
+        div().relative().flex_none().child(trigger).when_some(
+            self.preference_menu.clone().filter(|_| open),
+            |container, menu| {
+                container.child(self.dropdown_backdrop(cx)).child(
+                    div()
+                        .absolute()
+                        .top(ButtonSize::Medium.rems() + theme.spacing(DynamicSpacing::Base04))
+                        .right_0()
+                        .child(
+                            deferred(crate::components::window_popover(
+                                Anchor::TopRight,
+                                None,
+                                px(0.),
+                                menu,
+                            ))
+                            .with_priority(crate::components::MODAL_MENU),
+                        ),
+                )
+            },
+        )
+    }
+
+    /// A selector whose callback may keep the list open for another choice.
+    pub(super) fn checklist(
+        &self,
+        id: &'static str,
+        current: SharedString,
+        items: Vec<DropdownItem>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+        change: impl Fn(usize, &mut Self, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        let open = self.open_dropdown == Some(id);
+        let trigger = dropdown_button(id, current, open, theme).on_click(cx.listener(
+            move |page, _: &ClickEvent, _, cx| {
                 page.open_dropdown = Some(id);
                 cx.notify();
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(theme::TEXT_SMALL)
-                    .text_color(theme.text)
-                    .child(current),
-            )
-            .child(icon("chevron-down", theme::ICON_XSMALL, theme.text_muted));
+            },
+        ));
 
         div()
             .relative()
@@ -156,16 +198,16 @@ impl SettingsPage {
                 container.child(self.dropdown_backdrop(cx)).child(
                     div()
                         .absolute()
-                        .top(px(CONTROL_HEIGHT + 4.))
+                        .top(ButtonSize::Medium.rems() + theme.spacing(DynamicSpacing::Base04))
                         .right_0()
                         .child(
                             deferred(crate::components::window_popover(
                                 Anchor::TopRight,
                                 None,
                                 px(0.),
-                                self.dropdown_menu(id, items, theme, cx, change),
+                                self.dropdown_menu(id, items, true, theme, cx, change),
                             ))
-                            .with_priority(2),
+                            .with_priority(crate::components::MODAL_MENU),
                         ),
                 )
             })
@@ -192,117 +234,114 @@ impl SettingsPage {
                                     return;
                                 }
                                 page.open_dropdown = None;
+                                if page.preference_menu.take().is_some() {
+                                    window.focus(&page.focus_handle, cx);
+                                }
                                 cx.notify();
                             }),
                         ),
                 ),
         )
-        .with_priority(1)
+        .with_priority(crate::components::MODAL_MENU_BACKDROP)
     }
 
     pub(super) fn dropdown_menu(
         &self,
         id: &'static str,
         items: Vec<DropdownItem>,
+        checkboxes: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
         change: impl Fn(usize, &mut Self, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
         let change: Change<usize> = Rc::new(change);
-        let hover = theme.control_hover();
-        let active = theme.control_active();
         let mut previous_group: Option<SharedString> = None;
         let mut children: Vec<AnyElement> = Vec::new();
         for (index, item) in items.into_iter().enumerate() {
-            if item.group.is_some() && item.group != previous_group {
+            if let Some(group) = &item.group
+                && item.group != previous_group
+            {
                 children.push(
-                    div()
-                        .flex_none()
-                        .line_height(px(16.))
-                        .px(px(8.))
-                        .pt(px(8.))
-                        .pb(px(4.))
-                        .text_size(px(11.))
-                        .text_color(theme.text_placeholder)
-                        .children(item.group.clone())
+                    ListSubHeader::new(group.clone())
+                        .render(theme)
                         .into_any_element(),
                 );
                 previous_group = item.group.clone();
             }
             let change = change.clone();
             children.push(
-                div()
-                    .id((id, index))
+                ContextMenu::list_row((id, index))
+                    .selected(item.selected)
+                    .content(div().truncate_text().child(item.label.clone()))
+                    .end_slot(if checkboxes && item.group.is_some() {
+                        Checkbox::new("choice", item.selected)
+                            .render(theme)
+                            .tab_stop(false)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex_none()
+                            .size(IconSize::Small.rems())
+                            .when(item.selected, |slot| {
+                                slot.child(icon("check", IconSize::Small.rems(), theme.text))
+                            })
+                            .into_any_element()
+                    })
+                    .render(theme)
                     .debug_selector(move || format!("{id}-{index}"))
-                    .role(gpui::Role::MenuItem)
+                    .role(if checkboxes && item.group.is_some() {
+                        gpui::Role::MenuItemCheckBox
+                    } else {
+                        gpui::Role::MenuItem
+                    })
+                    .when(checkboxes && item.group.is_some(), |row| {
+                        row.aria_toggled(gpui::Toggled::from(item.selected))
+                    })
                     .aria_label(item.label.clone())
                     .tab_index(0)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_h(px(CONTROL_HEIGHT))
-                    .line_height(px(16.))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(theme::RADIUS_MD)
                     .cursor_pointer()
-                    .when(item.selected, |entry| entry.bg(active))
-                    .hover(move |style| style.bg(hover))
-                    .active(move |style| style.bg(active))
                     .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| {
                         page.open_dropdown = None;
                         change(index, page, cx);
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .line_height(px(16.))
-                            .text_size(theme::TEXT_SMALL)
-                            .text_color(theme.text)
-                            .child(item.label),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(theme::ICON_SMALL)
-                            .when(item.selected, |slot| {
-                                slot.child(icon("check", theme::ICON_SMALL, theme.text))
-                            }),
-                    )
                     .into_any_element(),
             );
         }
 
-        menu_surface(theme)
+        ContextMenu::surface(theme)
             .id(SharedString::from(format!("{id}-menu")))
-            .w(px(DROPDOWN_WIDTH + 60.))
-            .max_h(px(DROPDOWN_MENU_MAX_HEIGHT))
+            .w(DROPDOWN_WIDTH + rems(3.75))
+            .max_h(DROPDOWN_MENU_MAX_HEIGHT)
             .overflow_y_scroll()
             .occlude()
             .children(children)
     }
 }
 
+fn dropdown_button(
+    id: &'static str,
+    current: SharedString,
+    open: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    outline_button(id, theme)
+        .debug_selector(move || id.into())
+        .aria_label(current.clone())
+        .aria_expanded(open)
+        .justify_between()
+        .w(DROPDOWN_WIDTH)
+        .when(open, |button| button.border_color(theme.border_focused))
+        .child(div().min_w_0().flex_1().truncate_text().child(current))
+        .child(icon(
+            "chevron-down",
+            IconSize::XSmall.rems(),
+            theme.text_muted,
+        ))
+}
+
 pub(super) fn keycap(key: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .min_w(px(22.))
-        .h(px(21.))
-        .px(px(6.))
-        .rounded(theme::RADIUS_SM)
-        .border_1()
-        .border_color(theme.hairline())
-        .bg(theme.badge_fill())
-        .font_family(theme::FONT_FAMILY)
-        .text_size(px(11.))
-        .text_color(theme.text_muted)
-        .child(key.into())
+    KeyBinding::new(key).render(theme)
 }
 
 /// The provider's display name, falling back to its id.
@@ -379,47 +418,41 @@ pub(super) fn usage_table(
     rows: Vec<(SharedString, SharedString, Totals)>,
     theme: &Theme,
 ) -> AnyElement {
-    let header = usage_columns()
-        .py(px(8.))
-        .text_size(theme::TEXT_SMALL)
+    let header = usage_columns(theme)
+        .py(theme.spacing(DynamicSpacing::Base08))
+        .text_size(LabelSize::Small.rems())
         .text_color(theme.text_placeholder)
         .child(div().flex_1().min_w_0().child(subject))
         .child(
             div()
                 .flex_none()
-                .w(px(USAGE_TOKENS_COLUMN_WIDTH))
+                .w(USAGE_TOKENS_COLUMN_WIDTH)
                 .text_right()
                 .child("Tokens"),
         )
         .child(
             div()
                 .flex_none()
-                .w(px(USAGE_COST_COLUMN_WIDTH))
+                .w(USAGE_COST_COLUMN_WIDTH)
                 .text_right()
                 .child("Cost"),
         )
         .into_any_element();
     let separator = theme.hairline();
     let rows = rows.into_iter().map(|(name, detail, totals)| {
-        usage_columns()
-            .py(px(10.))
+        usage_columns(theme)
+            .py(theme.spacing(DynamicSpacing::Base08))
             .border_t_1()
             .border_color(separator)
-            .text_size(theme::TEXT_SMALL)
+            .text_size(LabelSize::Small.rems())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.text)
-                            .child(name),
-                    )
+                    .gap(theme.spacing(DynamicSpacing::Base08))
+                    .child(div().truncate_text().text_color(theme.text).child(name))
                     .when(!detail.is_empty(), |cell| {
                         cell.child(div().flex_none().text_color(theme.text_muted).child(detail))
                     }),
@@ -427,7 +460,7 @@ pub(super) fn usage_table(
             .child(
                 div()
                     .flex_none()
-                    .w(px(USAGE_TOKENS_COLUMN_WIDTH))
+                    .w(USAGE_TOKENS_COLUMN_WIDTH)
                     .text_right()
                     .font_family(theme::FONT_FAMILY)
                     .text_color(theme.text_muted)
@@ -436,7 +469,7 @@ pub(super) fn usage_table(
             .child(
                 div()
                     .flex_none()
-                    .w(px(USAGE_COST_COLUMN_WIDTH))
+                    .w(USAGE_COST_COLUMN_WIDTH)
                     .text_right()
                     .font_family(theme::FONT_FAMILY)
                     .text_color(theme.text)
@@ -448,8 +481,12 @@ pub(super) fn usage_table(
 }
 
 /// A table row's frame: a flexible name column, then fixed figure columns.
-pub(super) fn usage_columns() -> Div {
-    div().flex().items_center().gap(px(16.)).px(px(16.))
+pub(super) fn usage_columns(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(theme.spacing(DynamicSpacing::Base16))
+        .px(theme.spacing(DynamicSpacing::Base16))
 }
 
 /// The color of a problem with a setting.
@@ -470,20 +507,20 @@ pub(super) fn field_label(
         .flex_col()
         .flex_1()
         .min_w_0()
-        .gap(px(2.))
+        .gap(theme.spacing(DynamicSpacing::Base02))
         .child(
             div()
-                .text_size(theme::TEXT_DEFAULT)
+                .text_size(LabelSize::Default.rems())
                 .text_color(theme.text)
                 .child(label),
         )
         .child(match error {
             Some(error) => div()
-                .text_size(theme::TEXT_SMALL)
+                .text_size(LabelSize::Small.rems())
                 .text_color(error_color(theme))
                 .child(error),
             None => div()
-                .text_size(theme::TEXT_SMALL)
+                .text_size(LabelSize::Small.rems())
                 .text_color(theme.text_muted)
                 .child(description.into()),
         })
@@ -500,9 +537,9 @@ pub(super) fn form_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(24.))
-        .px(px(16.))
-        .py(px(12.))
+        .gap(theme.spacing(DynamicSpacing::Base16))
+        .px(theme.spacing(DynamicSpacing::Base16))
+        .py(theme.spacing(DynamicSpacing::Base12))
         .child(field_label(label, description, error, theme))
 }
 
@@ -515,7 +552,7 @@ pub(super) fn text_field(
     let focus = input.focus_handle(cx);
     field_frame(focus.is_focused(window), theme)
         .flex_none()
-        .w(px(TEXT_FIELD_WIDTH))
+        .w(TEXT_FIELD_WIDTH)
         .cursor_text()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             window.focus(&focus, cx);
@@ -526,13 +563,13 @@ pub(super) fn text_field(
 pub(super) fn version_label(version: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
     div()
         .flex_none()
-        .px(px(6.))
-        .py(px(2.))
-        .rounded(theme::RADIUS_SM)
+        .px(theme.spacing(DynamicSpacing::Base06))
+        .py(theme.spacing(DynamicSpacing::Base02))
+        .rounded(RADIUS_SM)
         .border_1()
         .border_color(theme.hairline())
         .bg(theme.badge_fill())
-        .text_size(px(11.))
+        .text_size(LabelSize::Small.rems())
         .font_family(theme::FONT_FAMILY)
         .text_color(theme.text_muted)
         .child(version.into())
@@ -542,11 +579,15 @@ pub(super) fn loading_card(message: &'static str, theme: &Theme) -> AnyElement {
     card(theme)
         .flex_row()
         .items_center()
-        .gap(px(8.))
-        .p(px(16.))
-        .text_size(theme::TEXT_SMALL)
+        .gap(theme.spacing(DynamicSpacing::Base08))
+        .p(theme.spacing(DynamicSpacing::Base16))
+        .text_size(LabelSize::Small.rems())
         .text_color(theme.text_muted)
-        .child(spinner(message, theme::ICON_SMALL, theme.text_muted))
+        .child(spinner(
+            message,
+            IconSize::Small.px(theme),
+            theme.text_muted,
+        ))
         .child(message)
         .into_any_element()
 }
@@ -556,26 +597,29 @@ pub(super) fn notice_card(title: &'static str, message: String, theme: &Theme) -
     let red = theme.error_foreground();
     card(theme)
         .flex_row()
-        .gap(px(12.))
-        .p(px(16.))
+        .gap(theme.spacing(DynamicSpacing::Base12))
+        .p(theme.spacing(DynamicSpacing::Base16))
         .bg(theme.error_surface())
-        .child(icon("circle-alert", theme::ICON_SMALL, red).mt(px(2.)))
+        .child(
+            icon("circle-alert", IconSize::Small.rems(), red)
+                .mt(theme.spacing(DynamicSpacing::Base02)),
+        )
         .child(
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w_0()
-                .gap(px(2.))
+                .gap(theme.spacing(DynamicSpacing::Base02))
                 .child(
                     div()
-                        .text_size(theme::TEXT_DEFAULT)
+                        .text_size(LabelSize::Default.rems())
                         .text_color(theme.text)
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(theme::TEXT_SMALL)
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .child(SharedString::from(message)),
                 ),
@@ -597,9 +641,9 @@ pub(super) fn file_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(16.))
-        .px(px(16.))
-        .py(px(12.))
+        .gap(theme.spacing(DynamicSpacing::Base16))
+        .px(theme.spacing(DynamicSpacing::Base16))
+        .py(theme.spacing(DynamicSpacing::Base12))
         .child(
             div()
                 .flex()
@@ -607,14 +651,14 @@ pub(super) fn file_row(
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(theme::TEXT_SMALL)
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .child(label),
                 )
                 .child(
                     div()
-                        .truncate()
-                        .text_size(theme::TEXT_SMALL)
+                        .truncate_text()
+                        .text_size(LabelSize::Small.rems())
                         .font_family(theme::FONT_FAMILY)
                         .text_color(theme.text_placeholder)
                         .child(SharedString::from(shown)),

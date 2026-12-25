@@ -1,9 +1,6 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, Pixels};
 
-use crate::{
-    theme::{self, Theme},
-    workspace::Workspace,
-};
+use crate::{theme::Theme, workspace::Workspace};
 
 pub(in crate::workspace) struct RightPanelSheet {
     pub(in crate::workspace) panel: AnyElement,
@@ -22,19 +19,21 @@ impl RightPanelSheet {
     pub(in crate::workspace) fn render(
         self,
         theme: &Theme,
+        title_bar_height: Pixels,
         cx: &mut Context<Workspace>,
     ) -> impl IntoElement {
         div()
             .id("right-panel-sheet")
             .absolute()
             .inset_0()
-            .occlude()
             .child(
                 div()
                     .id("right-panel-backdrop")
                     .debug_selector(|| "right-panel-backdrop".into())
                     .absolute()
                     .inset_0()
+                    .top(title_bar_height)
+                    .occlude()
                     .bg(theme.surface.opacity(0.60 * self.progress))
                     .on_click(cx.listener(|workspace, _, window, cx| {
                         cx.stop_propagation();
@@ -49,14 +48,11 @@ impl RightPanelSheet {
                     .role(gpui::Role::Dialog)
                     .aria_label("Workspace panel")
                     .absolute()
-                    .top(theme::TITLEBAR_HEIGHT)
+                    .top_0()
                     .bottom_0()
                     .right(px(-32.) * (1. - self.progress))
                     .opacity(self.progress)
                     .occlude()
-                    .border_t_1()
-                    .border_color(theme.hairline())
-                    .shadow(crate::components::elevated_shadow())
                     .child(self.panel),
             )
     }

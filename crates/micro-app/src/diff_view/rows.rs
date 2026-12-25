@@ -1,4 +1,6 @@
 use super::*;
+use crate::components::FadeText;
+use crate::theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize};
 
 impl Row {
     pub(super) fn file(&self) -> usize {
@@ -145,26 +147,7 @@ pub(super) fn text_button(
     label: impl Into<SharedString>,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let hover = theme.control_hover();
-    let active = theme.control_active();
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(24.))
-        .px(px(8.))
-        .rounded(theme::RADIUS_MD)
-        .border_1()
-        .border_color(theme.control_border())
-        .bg(theme.control_fill())
-        .cursor_pointer()
-        .text_size(theme::TEXT_SMALL)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text)
-        .hover(move |style| style.bg(hover))
-        .active(move |style| style.bg(active))
-        .child(label.into())
+    crate::components::button(id, None, label, theme)
 }
 
 /// A borderless button holding one small icon in `color`.
@@ -182,12 +165,12 @@ pub(super) fn tinted_icon_button(
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(24.))
-        .rounded(theme::RADIUS_MD)
+        .size(ButtonSize::Default.rems())
+        .rounded(theme::sizes::RADIUS_MD)
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(active))
-        .child(icon(name, theme::ICON_SMALL, color))
+        .child(icon(name, IconSize::Small.px(theme), color))
 }
 
 /// A small filled button for the main action of a bar; dimmed and inert
@@ -198,53 +181,41 @@ pub(super) fn primary_button(
     enabled: bool,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let primary = theme.controls.primary;
-    let rim = primary.blend(gpui::black().opacity(0.16));
-    let hover = primary.blend(gpui::white().opacity(0.10));
-    let active = primary.blend(gpui::black().opacity(0.12));
-    let button = div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(24.))
-        .px(px(10.))
-        .rounded(theme::RADIUS_MD)
-        .border_1()
-        .border_color(rim)
-        .bg(primary)
-        .text_size(theme::TEXT_SMALL)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.controls.on_primary)
-        .child(label.into());
-    if enabled {
-        button
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .active(move |style| style.bg(active))
-    } else {
-        button.opacity(0.45)
-    }
+    crate::components::Button::new(id, label)
+        .accent()
+        .disabled(!enabled)
+        .render(theme)
 }
 
 /// The row around a comment card or box, lined up with the code.
-pub(super) fn comment_container() -> Div {
+pub(super) fn comment_container(theme: &Theme, compact: bool) -> Div {
     div()
         .w_full()
-        .pl(CODE_INDENT)
-        .pr(px(12.))
-        .pt(px(4.))
-        .pb(px(6.))
+        .pl(if compact {
+            theme
+                .spacing(DynamicSpacing::Base12)
+                .to_pixels(theme.ui_rem_size)
+        } else {
+            CODE_INDENT
+        })
+        .pr(theme.spacing(DynamicSpacing::Base12))
+        .pt(theme.spacing(DynamicSpacing::Base04))
+        .pb(theme.spacing(DynamicSpacing::Base06))
 }
 
 /// "+12 −3" in the added and removed colors.
-pub(super) fn line_counts(additions: usize, deletions: usize, colors: &DiffColors) -> Div {
+pub(super) fn line_counts(
+    additions: usize,
+    deletions: usize,
+    colors: &DiffColors,
+    theme: &Theme,
+) -> Div {
     div()
         .flex()
         .flex_none()
-        .gap(px(4.))
+        .gap(theme.spacing(DynamicSpacing::Base04))
         .font_family(theme::FONT_FAMILY)
-        .text_size(px(11.))
+        .text_size(LabelSize::Small.rems())
         .child(div().text_color(colors.added).child(format!(
             "+{}",
             crate::usage::format_tokens(additions as u64)
@@ -257,7 +228,7 @@ pub(super) fn line_counts(additions: usize, deletions: usize, colors: &DiffColor
 
 /// The file name in full color after its dimmed directory, plus the
 /// previous path for renames.
-pub(super) fn path_label(file: &FileDiff, theme: &Theme) -> Div {
+pub(super) fn path_label(file: &FileDiff, theme: &Theme, background: gpui::Hsla) -> Div {
     let (directory, name) = match file.path.rfind('/') {
         Some(split) => (&file.path[..=split], &file.path[split + 1..]),
         None => ("", file.path.as_str()),
@@ -270,28 +241,25 @@ pub(super) fn path_label(file: &FileDiff, theme: &Theme) -> Div {
         .whitespace_nowrap()
         .when(!directory.is_empty(), |label| {
             label.child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis_start()
-                    .text_color(theme.text_muted)
-                    .child(directory.to_string()),
+                FadeText::new(directory.to_owned(), background)
+                    .fade_start()
+                    .render()
+                    .text_color(theme.text_muted),
             )
         })
         .child(
-            div()
-                .min_w_0()
-                .truncate()
+            FadeText::new(name.to_owned(), background)
+                .render()
+                .flex_none()
+                .max_w_full()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .child(name.to_string()),
+                .text_color(theme.text),
         )
         .when_some(file.old_path.clone(), |label, old_path| {
             label.child(
                 div()
                     .flex_none()
-                    .pl(px(6.))
+                    .pl(theme.spacing(DynamicSpacing::Base06))
                     .text_color(theme.text_placeholder)
                     .child(format!("← {old_path}")),
             )
@@ -311,10 +279,10 @@ pub(super) fn status_badge(status: FileStatus, theme: &Theme, colors: &DiffColor
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(16.))
-        .rounded(theme::RADIUS_SM)
+        .size(IconSize::Medium.rems())
+        .rounded(theme::sizes::RADIUS_SM)
         .bg(color.opacity(0.12))
-        .text_size(px(11.))
+        .text_size(LabelSize::Small.rems())
         .font_weight(FontWeight::MEDIUM)
         .text_color(color)
         .child(label)
@@ -325,8 +293,8 @@ pub(super) fn hunk_header(header: &str, theme: &Theme, wrap: bool, index: usize)
         .id(("diff-hunk", index))
         .flex_none()
         .w_full()
-        .px(px(8.))
-        .py(px(2.5))
+        .px(theme.spacing(DynamicSpacing::Base08))
+        .py(theme.spacing(DynamicSpacing::Base03))
         .when(wrap, |row| row.whitespace_normal())
         .when(!wrap, |row| row.whitespace_nowrap().overflow_x_scroll())
         .bg(theme.element_background)
@@ -396,7 +364,7 @@ pub(super) fn diff_row(
 pub(super) fn code_text(element: Div) -> Div {
     element
         .font(theme::terminal_font(FontWeight::NORMAL, FontStyle::Normal))
-        .text_size(px(12.))
+        .text_size(LabelSize::Small.rems())
         .line_height(LINE_HEIGHT)
 }
 
@@ -406,15 +374,15 @@ pub(super) fn gutter(number: Option<u32>, theme: &Theme) -> Div {
         .flex_none()
         .justify_end()
         .w(GUTTER_WIDTH)
-        .pr(px(8.))
+        .pr(theme.spacing(DynamicSpacing::Base08))
         .text_color(theme.text_placeholder)
         .when_some(number, |gutter, number| gutter.child(number.to_string()))
 }
 
 pub(super) fn file_note(text: &'static str, theme: &Theme) -> Div {
     div()
-        .px(px(12.))
-        .py(px(8.))
+        .px(theme.spacing(DynamicSpacing::Base12))
+        .py(theme.spacing(DynamicSpacing::Base08))
         .text_color(theme.text_muted)
         .child(text)
 }

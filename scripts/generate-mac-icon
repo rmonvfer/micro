@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Requires librsvg and the macOS iconutil tool.
+set -euo pipefail
+cd "$(dirname "$0")/../crates/micro-app/assets/macos"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+icons="$work/Micro.iconset"
+mkdir "$icons"
+for points in 16 32 128 256 512; do
+  for scale in 1 2; do
+    suffix=""
+    if [[ $scale == 2 ]]; then suffix="@2x"; fi
+    rsvg-convert -w "$((points * scale))" Micro.svg -o "$icons/icon_${points}x${points}${suffix}.png"
+  done
+done
+iconutil -c icns "$icons" -o Micro.icns

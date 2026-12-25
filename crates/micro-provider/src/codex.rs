@@ -469,14 +469,13 @@ fn build_payload(backend: Backend, model: &Model, context: &Context) -> Result<V
     Ok(payload)
 }
 
-/// The effort to ask for: what the model's thinking map names the level, else the nearest effort
-/// every model takes, and nothing when thinking is off.
+/// The effort this Responses model accepts for the selected level.
 fn reasoning_effort(model: &Model) -> Option<String> {
-    if model.thinking == ThinkingLevel::Off {
+    if !model.reasoning {
         return None;
     }
-    if let Some(Some(named)) = model.compat.thinking.get(model.thinking.as_str()) {
-        return Some(named.clone());
+    if let Some(effort) = model.compat.thinking.get(model.thinking.as_str()) {
+        return effort.clone();
     }
     let effort = match model.thinking {
         ThinkingLevel::Off => None,
@@ -1184,6 +1183,7 @@ mod tests {
     #[test]
     fn reasoning_effort_rides_with_the_request_when_it_is_asked_for() {
         let mut model = model();
+        model.reasoning = true;
         model.thinking = ThinkingLevel::High;
         let payload = build_payload(
             Backend::ChatGpt,
@@ -1225,6 +1225,7 @@ mod tests {
     #[test]
     fn reasoning_effort_is_what_the_thinking_map_names_it() {
         let mut model = model();
+        model.reasoning = true;
         model.thinking = ThinkingLevel::XHigh;
         model
             .compat
@@ -1239,6 +1240,22 @@ mod tests {
         assert_eq!(reasoning_effort(&model).as_deref(), Some("low"));
         model.thinking = ThinkingLevel::Off;
         assert_eq!(reasoning_effort(&model), None);
+    }
+
+    #[test]
+    fn sends_named_off_but_omits_a_level_the_responses_model_disallows() {
+        let mut model = model();
+        model.reasoning = true;
+        model.compat.thinking.extend([
+            ("off".into(), Some("none".into())),
+            ("minimal".into(), None),
+        ]);
+        let request = build_payload(Backend::ChatGpt, &model, &Context::default()).unwrap();
+        assert_eq!(request["reasoning"]["effort"], "none");
+
+        model.thinking = ThinkingLevel::Minimal;
+        let request = build_payload(Backend::ChatGpt, &model, &Context::default()).unwrap();
+        assert!(request.get("reasoning").is_none());
     }
 
     /// A call and the result answering it are joined by the id the call was given.

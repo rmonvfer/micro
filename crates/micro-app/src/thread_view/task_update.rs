@@ -1,3 +1,5 @@
+use crate::components::TruncateText;
+use crate::theme::{DynamicSpacing, IconSize};
 use gpui::{HighlightStyle, StrikethroughStyle, StyledText};
 use micro_runtime::tasks::TaskStatus;
 
@@ -14,7 +16,8 @@ impl ThreadView {
     ) -> AnyElement {
         let list = update.list();
         let label = update.summary(list.as_ref());
-        let open = self.open_steps.contains(&call.id);
+        let full = self.full_transcript(cx);
+        let open = self.tool_details_open(&call.id, cx);
         let id = call.id.clone();
         let running = call.status == ToolStatus::Running;
         let error = match call.status {
@@ -24,7 +27,7 @@ impl ThreadView {
             }
             ToolStatus::Running | ToolStatus::Done => None,
         };
-        let disclosure = (list.is_some() || error.is_some()).then_some(open);
+        let disclosure = (full || list.is_some() || error.is_some()).then_some(open);
         let (glyph, color) = match call.status {
             ToolStatus::Failed => ("circle-alert", theme.error()),
             ToolStatus::Stopped => ("circle-stop", theme.text_muted),
@@ -33,10 +36,10 @@ impl ThreadView {
         };
         let header = WorkLogRow::render(
             format!("step-{}", call.id),
-            icon(glyph, px(16.), color),
-            div().min_w_0().truncate().child(shimmer(
+            icon(glyph, IconSize::Small.px(theme), color),
+            div().truncate_text().child(shimmer(
                 SharedString::from(format!("tool-activity-{}", call.id)),
-                label.clone(),
+                self.composer_glass.label(label.clone()),
                 running,
             )),
             label,
@@ -45,10 +48,7 @@ impl ThreadView {
         )
         .when_some(disclosure, |row, _| {
             row.on_click(cx.listener(move |view, _, _, cx| {
-                if !view.open_steps.remove(&id) {
-                    view.open_steps.insert(id.clone());
-                }
-                view.relayout(cx);
+                view.toggle_tool_details(&id, cx);
             }))
         });
         let details = disclosure == Some(true);
@@ -60,20 +60,14 @@ impl ThreadView {
             .when(details, |row| {
                 let selector = SharedString::from(format!("task-checklist-{}", call.id));
                 row.child(
-                    div()
+                    WorkLogRow::detail(theme)
                         .id(selector.clone())
                         .debug_selector(move || selector.to_string())
-                        .min_w_0()
-                        .ml(px(30.))
                         .max_h(px(320.))
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
-                        .pt(px(3.))
-                        .pb(px(8.))
-                        .text_size(px(13.))
-                        .line_height(px(19.))
+                        .gap(theme.spacing(DynamicSpacing::Base04))
                         .when_some(error, |detail, text| {
                             detail.child(div().text_color(color).child(text.to_owned()))
                         })
@@ -98,6 +92,9 @@ impl ThreadView {
                                 ))
                         }),
                 )
+            })
+            .when(full && open, |row| {
+                row.child(self.render_step_details(call, theme, cx))
             })
             .into_any_element()
     }
@@ -133,9 +130,13 @@ fn task_row(
         .min_w_0()
         .flex()
         .items_start()
-        .gap(px(8.))
+        .gap(theme.spacing(DynamicSpacing::Base08))
         .aria_label(format!("{status_text}: {label}"))
-        .child(div().pt(px(2.)).child(icon(marker, px(14.), color)))
+        .child(div().pt(theme.spacing(DynamicSpacing::Base02)).child(icon(
+            marker,
+            IconSize::Small.px(theme),
+            color,
+        )))
         .child(
             div()
                 .min_w_0()

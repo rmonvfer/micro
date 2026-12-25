@@ -51,8 +51,8 @@ impl BoringSidebarRow {
             .when(settings.sidebar_project_folders, |section| {
                 section.child(
                     div()
-                        .mx(px(16.))
-                        .mb(px(8.))
+                        .mx(theme.spacing(DynamicSpacing::Base16))
+                        .mb(theme.spacing(DynamicSpacing::Base08))
                         .border_l_1()
                         .border_color(theme.hairline())
                         .child(BoringSidebarMultilineRow::render(page, settings, theme, cx)),

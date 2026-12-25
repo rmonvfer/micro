@@ -1,6 +1,2 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">
-<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M12 7v14" />
-      <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" />
-    </g>
-</svg>
+<!-- Blueprint icon "book" - Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M12.249 1.25c.69 0 1.25.559 1.251 1.25v11c0 .69-.56 1.25-1.25 1.25H5c-.683 0-1.302-.327-1.737-.763-.436-.435-.763-1.055-.763-1.737v-8.5A2.5 2.5 0 0 1 5 1.25zM5 11.25c-.203 0-.459.105-.677.323S4 12.047 4 12.25s.105.459.323.677.474.323.677.323h7v-2zm0-8.5a1 1 0 0 0-1 1v6.237a2.3 2.3 0 0 1 1-.237h7v-7z"/></svg>

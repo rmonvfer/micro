@@ -6,6 +6,7 @@ mod automations;
 mod browser_panel;
 mod components;
 mod composer;
+mod composer_glass;
 mod composer_menus;
 mod confirm;
 #[cfg(feature = "dev-control")]
@@ -18,6 +19,7 @@ mod device_tools;
 mod diff;
 mod diff_view;
 mod draft;
+mod edit_menu;
 mod engine;
 mod floating_panel;
 mod fuzzy;
@@ -65,12 +67,13 @@ mod toast;
 mod tokio_bridge;
 mod tool_label;
 mod transcript;
+mod transcript_blur;
 mod usage;
 mod workspace;
 
 use gpui::{
-    point, prelude::*, px, size, App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions,
-    WindowBounds, WindowOptions,
+    prelude::*, px, size, App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
+    WindowOptions,
 };
 use gpui_platform::application;
 
@@ -78,9 +81,10 @@ use crate::{
     assets::Assets,
     settings::SettingsStore,
     workspace::{
-        AddProject, NewThread, NewWorktreeThread, NextThread, OpenEarlierSession, OpenSettings,
-        PreviousThread, Quit, ToggleDiff, ToggleRightPanel, ToggleRightPanelMaximized,
-        ToggleSidebar, ToggleTerminal, ToggleThreadDetails, Workspace,
+        AddProject, FocusSidebarFilter, NewThread, NewWorktreeThread, NextThread,
+        OpenEarlierSession, OpenPalette, OpenSettings, PreviousThread, Quit,
+        ToggleConversationSplit, ToggleDiff, ToggleFocusMode, ToggleRightPanel,
+        ToggleRightPanelMaximized, ToggleSidebar, ToggleTerminal, ToggleThreadDetails, Workspace,
     },
 };
 
@@ -113,7 +117,11 @@ pub fn run(sessions: micro_session::SessionStore) {
                 MenuItem::separator(),
                 MenuItem::action("Settings…", OpenSettings),
                 MenuItem::separator(),
+                MenuItem::action("Command Palette…", OpenPalette),
+                MenuItem::action("Toggle Conversation Split", ToggleConversationSplit),
+                MenuItem::action("Toggle Focus Mode", ToggleFocusMode),
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
+                MenuItem::action("Filter Threads", FocusSidebarFilter),
                 MenuItem::action("Toggle Thread Details", ToggleThreadDetails),
                 MenuItem::action("Toggle Diff", ToggleDiff),
                 MenuItem::action("Toggle Terminal", ToggleTerminal),
@@ -132,13 +140,20 @@ pub fn run(sessions: micro_session::SessionStore) {
         .detach();
 
         let bounds = Bounds::centered(None, size(px(1320.), px(840.)), cx);
+        let show_window = !(cfg!(feature = "dev-control")
+            && std::env::var_os("HARNESS_CONTROL_DIR").is_some()
+            && std::env::var_os("HARNESS_CONTROL_HIDDEN").is_some());
         let opened = cx.open_window(
             WindowOptions {
+                show: show_window,
+                focus: show_window,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some(APP_NAME.into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(12.), px(19.))),
+                    traffic_light_position: Some(theme::sizes::traffic_light_position(
+                        SettingsStore::ui_rem_size(cx),
+                    )),
                 }),
                 app_owns_titlebar_drag: true,
                 window_min_size: Some(size(px(640.), px(420.))),
@@ -161,12 +176,16 @@ pub fn run(sessions: micro_session::SessionStore) {
                 }
             };
             cx.update(|cx| {
+                #[cfg(feature = "dev-control")]
+                dev_control::init(handle.into(), cx);
+                if !show_window {
+                    return;
+                }
+                assets::set_dock_icon();
                 if let Ok(workspace) = handle.update(cx, |_, _, cx| cx.entity()) {
                     notifications::init(handle.into(), workspace.downgrade(), cx);
                     automations::start_scheduler(handle.into(), workspace.downgrade(), cx);
                 }
-                #[cfg(feature = "dev-control")]
-                dev_control::init(handle.into(), cx);
                 cx.activate(true);
             });
         })
@@ -192,7 +211,11 @@ fn default_key_bindings() -> Vec<KeyBinding> {
             Some("SettingsPage"),
         ),
         KeyBinding::new("cmd-shift-o", OpenEarlierSession, Some("Workspace")),
+        KeyBinding::new("cmd-shift-p", OpenPalette, Some("Workspace")),
+        KeyBinding::new(r"cmd-shift-\", ToggleConversationSplit, Some("Workspace")),
+        KeyBinding::new("cmd-alt-f", ToggleFocusMode, Some("Workspace")),
         KeyBinding::new("cmd-b", ToggleSidebar, Some("Workspace")),
+        KeyBinding::new("cmd-shift-f", FocusSidebarFilter, Some("Workspace")),
         KeyBinding::new(
             "cmd-shift-b",
             ToggleThreadDetails,

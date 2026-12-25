@@ -1,3 +1,5 @@
+use crate::components::TruncateText;
+use crate::theme::{DynamicSpacing, IconSize, LabelSize};
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
@@ -230,7 +232,11 @@ impl DeviceTools {
     ) -> Div {
         let selected = self.menu == Some(label);
         let button = button(label, None, SharedString::from(current.to_string()), theme)
-            .child(icon("chevron-down", px(12.), theme.text_muted))
+            .child(icon(
+                "chevron-down",
+                IconSize::XSmall.px(theme),
+                theme.text_muted,
+            ))
             .when(self.pending.is_none(), |button| {
                 button.on_click(cx.listener(move |panel, _, _, cx| {
                     panel.menu = (!selected).then_some(label);
@@ -240,16 +246,16 @@ impl DeviceTools {
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(theme.spacing(DynamicSpacing::Base04))
             .child(row(label, button, theme))
             .when(selected, |menu| {
                 menu.child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
-                        .p(px(4.))
-                        .rounded(theme::RADIUS_LG)
+                        .gap(theme.spacing(DynamicSpacing::Base02))
+                        .p(theme.spacing(DynamicSpacing::Base04))
+                        .rounded(theme::sizes::RADIUS_LG)
                         .border_1()
                         .border_color(theme.hairline())
                         .bg(theme.card_surface())
@@ -313,14 +319,14 @@ fn section(label: &'static str, theme: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(8.))
-        .px(px(12.))
-        .py(px(10.))
+        .gap(theme.spacing(DynamicSpacing::Base08))
+        .px(theme.spacing(DynamicSpacing::Base12))
+        .py(theme.spacing(DynamicSpacing::Base08))
         .border_b_1()
         .border_color(theme.hairline())
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(LabelSize::Small.rems())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
                 .child(label),
@@ -333,38 +339,29 @@ fn row(label: &'static str, control: impl IntoElement, theme: &Theme) -> Div {
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(theme.spacing(DynamicSpacing::Base12))
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(LabelSize::Small.rems())
                 .text_color(theme.text_muted)
                 .child(label),
         )
         .child(control)
 }
 
-fn controls() -> Div {
-    div().flex().items_center().gap(px(6.))
+fn controls(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(theme.spacing(DynamicSpacing::Base06))
 }
 
 fn input_box(input: &Entity<TextInput>, window: &Window, theme: &Theme, cx: &App) -> Div {
     let focused = input.focus_handle(cx).is_focused(window);
     let hover = theme.control_hover();
     let target = input.clone();
-    div()
+    crate::components::input_frame(focused, theme)
         .min_w_0()
-        .flex()
-        .items_center()
-        .h(px(28.))
-        .px(px(8.))
-        .rounded(theme::RADIUS_MD)
-        .border_1()
-        .border_color(if focused {
-            theme.text_accent
-        } else {
-            theme.control_border()
-        })
-        .bg(theme.control_fill())
         .when(!focused, |el| el.hover(move |s| s.bg(hover)))
         .cursor_text()
         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
@@ -390,7 +387,7 @@ impl Render for DeviceTools {
         let alert = self.alert.read(cx).text().to_owned();
         let mut application = section("App", &theme).child(row(
             "Foreground",
-            div().truncate().child(
+            div().truncate_text().child(
                 self.details
                     .foreground
                     .clone()
@@ -400,7 +397,7 @@ impl Render for DeviceTools {
         ));
         if let Some(foreground) = &self.details.foreground {
             application = application.child(
-                controls()
+                controls(&theme)
                     .child(self.action(
                         "Terminate",
                         Action::Terminate(foreground.clone()),
@@ -412,12 +409,12 @@ impl Render for DeviceTools {
         }
         let application = application
             .child(
-                controls()
+                controls(&theme)
                     .child(field(&self.url, window, &theme, cx))
                     .child(self.action("Open", Action::Open(open), &theme, cx)),
             )
             .child(
-                controls()
+                controls(&theme)
                     .child(field(&self.app, window, &theme, cx))
                     .child(self.action("Launch", Action::Launch(launch), &theme, cx)),
             );
@@ -555,13 +552,17 @@ impl Render for DeviceTools {
         };
         let location = section("Location", &theme)
             .child(
-                controls()
+                controls(&theme)
                     .child(field(&self.lat, window, &theme, cx))
                     .child(field(&self.lon, window, &theme, cx)),
             )
             .child(
                 button("location-preset", None, "Preset…", &theme)
-                    .child(icon("chevron-down", px(12.), theme.text_muted))
+                    .child(icon(
+                        "chevron-down",
+                        IconSize::XSmall.px(&theme),
+                        theme.text_muted,
+                    ))
                     .when(self.pending.is_none(), |button| {
                         button.on_click(cx.listener(|panel, _, _, cx| {
                             panel.menu = if panel.menu == Some("Location preset") {
@@ -578,9 +579,9 @@ impl Render for DeviceTools {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
-                        .p(px(4.))
-                        .rounded(theme::RADIUS_LG)
+                        .gap(theme.spacing(DynamicSpacing::Base02))
+                        .p(theme.spacing(DynamicSpacing::Base04))
+                        .rounded(theme::sizes::RADIUS_LG)
                         .border_1()
                         .border_color(theme.hairline())
                         .bg(theme.card_surface())
@@ -596,7 +597,7 @@ impl Render for DeviceTools {
                 )
             })
             .child(
-                controls()
+                controls(&theme)
                     .child(self.action("Set location", Action::Location(lat, lon), &theme, cx))
                     .when(ios, |group| {
                         group.child(self.action("Clear", Action::ClearLocation, &theme, cx))
@@ -613,7 +614,7 @@ impl Render for DeviceTools {
                 cx,
             ))
             .child(
-                controls()
+                controls(&theme)
                     .child(self.action("Grant", permission("grant"), &theme, cx))
                     .child(self.action("Revoke", permission("revoke"), &theme, cx))
                     .when(ios, |group| {
@@ -665,7 +666,7 @@ impl Render for DeviceTools {
             .when(ios, |panel| {
                 panel.child(
                     section("Push notification", &theme).child(
-                        controls()
+                        controls(&theme)
                             .child(field(&self.alert, window, &theme, cx))
                             .child(self.action("Send", Action::Push { app, alert }, &theme, cx)),
                     ),
@@ -676,9 +677,9 @@ impl Render for DeviceTools {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(8.))
-                        .px(px(12.))
-                        .py(px(10.))
+                        .gap(theme.spacing(DynamicSpacing::Base08))
+                        .px(theme.spacing(DynamicSpacing::Base12))
+                        .py(theme.spacing(DynamicSpacing::Base08))
                         .border_b_1()
                         .border_color(theme.hairline())
                         .child(
@@ -695,9 +696,9 @@ impl Render for DeviceTools {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(4.))
-                                    .p(px(8.))
-                                    .rounded(theme::RADIUS_LG)
+                                    .gap(theme.spacing(DynamicSpacing::Base04))
+                                    .p(theme.spacing(DynamicSpacing::Base08))
+                                    .rounded(theme::sizes::RADIUS_LG)
                                     .border_1()
                                     .border_color(theme.hairline())
                                     .bg(theme.card_surface())
@@ -705,13 +706,15 @@ impl Render for DeviceTools {
                                         if entries.is_empty() {
                                             card.child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(LabelSize::Small.rems())
                                                     .text_color(theme.text_muted)
                                                     .child("No events yet."),
                                             )
                                         } else {
                                             card.children(entries.iter().map(|event| {
-                                                div().text_size(px(12.)).child(event.clone())
+                                                div()
+                                                    .text_size(LabelSize::Small.rems())
+                                                    .child(event.clone())
                                             }))
                                         }
                                     }),
@@ -722,8 +725,8 @@ impl Render for DeviceTools {
             .when_some(self.error.clone(), |panel, error| {
                 panel.child(
                     div()
-                        .p(px(12.))
-                        .text_size(px(12.))
+                        .p(theme.spacing(DynamicSpacing::Base12))
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.error())
                         .child(error),
                 )

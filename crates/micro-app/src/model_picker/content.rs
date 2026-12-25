@@ -2,12 +2,14 @@ use gpui::{div, prelude::*, px, App, Context, Entity, Focusable, KeyDownEvent, W
 
 use super::{
     is_target, ModelPickerDelegate, ModelPickerEvent, ModelPickerSidebar, ProviderModelPicker,
-    LIST_MAX_HEIGHT, MENU_RADIUS, WIDTH,
 };
 use crate::{
-    picker::{Picker, PickerDelegate},
+    picker::{self, Picker, PickerDelegate},
     text_input,
-    theme::ActiveThemeExt,
+    theme::{
+        sizes::{PICKER_MAX_HEIGHT, PICKER_TOP_INSET},
+        ActiveThemeExt, DynamicSpacing,
+    },
 };
 
 pub(super) struct ModelPickerContent;
@@ -20,25 +22,30 @@ impl ModelPickerContent {
         cx: &Context<ProviderModelPicker>,
     ) -> gpui::AnyElement {
         let viewport = window.viewport_size();
-        let stacked = docked && viewport.width < px(640.);
-        let height = if stacked {
-            px(224.)
-        } else {
-            px(LIST_MAX_HEIGHT)
-        };
+        let theme = cx.theme();
+        let bottom_margin = theme
+            .spacing(DynamicSpacing::Base08)
+            .to_pixels(window.rem_size());
+        let available =
+            (viewport.height - PICKER_TOP_INSET.to_pixels(window.rem_size()) - bottom_margin)
+                .max(px(0.));
+        let height = PICKER_MAX_HEIGHT
+            .to_pixels(window.rem_size())
+            .min(available);
         let left_picker = picker.clone();
         let right_picker = picker.clone();
         let tab_picker = picker.clone();
-        div()
+        let content = if docked {
+            div().flex_1()
+        } else {
+            picker::surface(theme, window).h(height)
+        };
+        content
             .id("model-picker-content")
             .flex()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .w(px(WIDTH).min((viewport.width - px(16.)).max(px(0.))))
-            .h(height.min((viewport.height - px(100.)).max(px(0.))))
-            .rounded(px(MENU_RADIUS - 1.))
-            .bg(cx.theme().menu_surface())
             .capture_action(move |_: &text_input::Left, window, cx| {
                 Self::focus_sidebar(&left_picker, true, window, cx);
             })

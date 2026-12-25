@@ -1,4 +1,14 @@
 use super::*;
+use crate::components::TruncateText;
+
+use crate::{
+    components::{ContextMenu, Label, LabelColor},
+    picker,
+    theme::{
+        sizes::{PICKER_EFFORT_WIDTH, PICKER_MAX_HEIGHT, PICKER_QUERY_HEIGHT},
+        title_bar_height, DynamicSpacing, IconSize, LabelSize,
+    },
+};
 
 struct EffortLevelRow {
     index: usize,
@@ -12,50 +22,35 @@ impl EffortLevelRow {
     fn render(self, theme: &Theme, cx: &Context<ThreadView>) -> impl IntoElement {
         let level = self.level;
         let label = effort_label(level);
-        let hover = theme.control_hover();
-        let active = theme.control_active();
-        let hairline = theme.hairline();
-        div()
-            .id(("effort-level", self.index))
+        let row = ContextMenu::list_row(("effort-level", self.index))
+            .selected(self.selected)
+            .focused(self.highlighted)
+            .start_slot(
+                div()
+                    .when(!self.selected, |check| check.invisible())
+                    .child(icon("check", IconSize::Small.rems(), theme.text_accent)),
+            )
+            .content(div().truncate_text().child(label));
+        let row = if self.default && !self.selected {
+            row.end_slot(
+                Label::new("Default")
+                    .size(LabelSize::Small)
+                    .color(LabelColor::Muted)
+                    .render(theme),
+            )
+        } else {
+            row
+        };
+        row.render(theme)
             .debug_selector(move || format!("effort-level-{}", level.as_str()))
             .role(gpui::Role::RadioButton)
             .aria_label(label)
             .aria_toggled(gpui::Toggled::from(self.selected))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .h(px(32.))
-            .px(px(8.))
-            .rounded(theme::RADIUS_MD)
-            .border_1()
-            .border_color(if self.highlighted {
-                hairline
-            } else {
-                gpui::transparent_black()
-            })
-            .text_size(theme::TEXT_DEFAULT)
-            .text_color(theme.text)
             .cursor_pointer()
-            .when(self.highlighted, |s| s.bg(hover))
-            .hover(move |s| s.bg(hover).border_color(hairline))
-            .active(move |s| s.bg(active).border_color(hairline))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.choose_effort(level, cx);
                 window.focus(&this.effort_focus, cx);
             }))
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .when(self.selected, |s| {
-                s.child(icon("check", px(14.), theme.text))
-            })
-            .when(self.default && !self.selected, |s| {
-                s.child(
-                    div()
-                        .text_size(theme::TEXT_SMALL)
-                        .text_color(theme.text_muted)
-                        .child("Default"),
-                )
-            })
     }
 }
 
@@ -111,16 +106,17 @@ impl ThreadView {
                     window.focus(&picker.focus_handle(cx), cx);
                 }
             }
-            "enter" | "space" if !levels.is_empty() => self.choose_effort(levels[index], cx),
-            "up" | "down" if !levels.is_empty() => {
-                let next = if key == "up" {
-                    index.saturating_sub(1)
-                } else {
-                    (index + 1).min(levels.len() - 1)
+            "enter" | "space" if levels.len() > 1 => self.choose_effort(levels[index], cx),
+            "up" | "down" | "home" | "end" if levels.len() > 1 => {
+                let next = match key {
+                    "up" => index.saturating_sub(1),
+                    "down" => (index + 1).min(levels.len() - 1),
+                    "home" => 0,
+                    _ => levels.len() - 1,
                 };
                 self.effort_highlight = Some(levels[next]);
             }
-            letter if letter.len() == 1 => {
+            letter if levels.len() > 1 && letter.len() == 1 => {
                 let Some(level) = levels
                     .iter()
                     .cycle()
@@ -159,19 +155,18 @@ impl ThreadView {
             .flex_none()
             .items_center()
             .justify_between()
-            .gap(px(8.))
-            .mx(px(12.))
-            .h(px(43.))
+            .gap(theme.spacing(DynamicSpacing::Base06))
+            .px(theme.spacing(DynamicSpacing::Base08))
+            .h(PICKER_QUERY_HEIGHT)
             .border_b_1()
-            .border_color(theme.hairline())
-            .text_color(theme.text_muted)
-            .child(div().text_size(theme::TEXT_DEFAULT).child("Effort"))
+            .border_color(theme.border_variant)
+            .child(Label::new("Effort").render(theme))
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(theme::TEXT_SMALL)
-                    .child(thread.model_label().to_owned()),
+                Label::new(thread.model_label())
+                    .size(LabelSize::Small)
+                    .color(LabelColor::Muted)
+                    .render(theme)
+                    .truncate_text(),
             );
         let rows = div()
             .id("effort-levels")
@@ -181,21 +176,18 @@ impl ThreadView {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .px(px(8.))
-            .pt(px(10.))
-            .pb(px(6.))
+            .py(theme.spacing(DynamicSpacing::Base04))
             .when(levels.len() < 2, |rows| {
                 rows.child(
                     div()
-                        .px(px(8.))
-                        .py(px(6.))
-                        .text_size(theme::TEXT_DEFAULT)
+                        .px(theme.spacing(DynamicSpacing::Base08))
+                        .py(theme.spacing(DynamicSpacing::Base06))
+                        .text_size(LabelSize::Default.rems())
                         .text_color(theme.text_muted)
-                        .child(if thread.model_identity().is_none() {
-                            "Loading model…"
-                        } else {
-                            "No effort levels"
+                        .child(match levels.as_slice() {
+                            [level] if *level != ThinkingLevel::Off => effort_label(*level),
+                            _ if thread.model_identity().is_none() => "Loading model…",
+                            _ => "No effort levels",
                         }),
                 )
             })
@@ -218,15 +210,13 @@ impl ThreadView {
             .flex()
             .flex_col()
             .min_h_0()
-            .bg(theme
-                .menu_surface()
-                .blend(theme.muted_surface().opacity(0.4)))
-            .border_color(theme.hairline())
+            .bg(theme.panel_background)
+            .border_color(theme.border_variant)
             .map(|column| {
                 if stacked {
                     column.w_full().flex_1().border_t_1()
                 } else {
-                    column.w(px(EFFORT_WIDTH)).flex_none().border_l_1()
+                    column.w(PICKER_EFFORT_WIDTH).flex_none().border_l_1()
                 }
             })
             .on_key_down(cx.listener(Self::effort_key))
@@ -243,29 +233,32 @@ impl ThreadView {
     ) -> gpui::Div {
         let viewport = window.viewport_size();
         let stacked = viewport.width < px(640.);
-        let available = (viewport.height - theme::TITLEBAR_HEIGHT - px(48.)).max(px(0.));
-        let height = if stacked { px(480.) } else { px(346.) };
+        let spacing = |size| theme.spacing(size);
+        let margin = spacing(DynamicSpacing::Base08).to_pixels(window.rem_size());
+        let available = (viewport.height - title_bar_height(window) - margin * 2.).max(px(0.));
+        let height = PICKER_MAX_HEIGHT
+            .to_pixels(window.rem_size())
+            .min(available);
         let body = div()
             .flex()
+            .flex_1()
             .min_h_0()
-            .h(height.min(available))
             .when(stacked, |body| body.flex_col())
             .child(picker.clone())
             .child(self.effort_column(stacked, theme, window, cx));
-        let card = composer_menus::popover(theme::RADIUS_LG, theme)
+        let card = picker::surface(theme, window)
             .id("model-menu")
             .debug_selector(|| "model-menu".into())
             .role(gpui::Role::Dialog)
             .aria_label("Model picker")
             .occlude()
             .overflow_hidden()
-            .w(px(if !stacked { 360. + EFFORT_WIDTH } else { 360. })
-                .min((viewport.width - px(16.)).max(px(0.))))
+            .h(height)
             .on_mouse_down_out(
                 cx.listener(|this, _: &MouseDownEvent, window, cx| this.dismiss_menu(window, cx)),
             )
             .child(body);
-        composer_popup(card, Anchor::BottomRight, px(TOOLBAR_PADDING))
+        composer_popup(card, Anchor::BottomRight, margin)
     }
 }
 
@@ -274,6 +267,7 @@ mod tests {
     use super::*;
     use crate::engine::SessionInfo;
     use crate::store::ThreadState;
+    use micro_models::Catalog;
 
     #[test]
     fn ultra_can_be_selected_only_when_the_active_model_advertises_it() {
@@ -301,6 +295,7 @@ mod tests {
                         model_id: "gpt-6.2-sol".into(),
                         model_name: "GPT-6.2 Sol".into(),
                         context_window: 128_000,
+                        auto_compact_at: None,
                         thinking: ThinkingLevel::High,
                         thinking_levels: vec![
                             ThinkingLevel::High,
@@ -338,5 +333,35 @@ mod tests {
             thread.read_with(cx, |thread, _| thread.thinking_level()),
             ThinkingLevel::Max
         );
+
+        cx.update(|_, cx| {
+            thread.update(cx, |thread, cx| {
+                let catalog = Catalog::bundled();
+                let model = catalog.get("openrouter", "x-ai/grok-4.7").unwrap();
+                let info = thread.info.as_mut().unwrap();
+                info.provider.clone_from(&model.provider);
+                info.model_id.clone_from(&model.id);
+                info.model_name.clone_from(&model.name);
+                info.thinking_levels = model.thinking_levels();
+                cx.emit(ThreadEvent::Updated);
+            });
+        });
+        cx.run_until_parked();
+        for id in [
+            "effort-level-low",
+            "effort-level-medium",
+            "effort-level-high",
+            "effort-level-xhigh",
+        ] {
+            assert!(cx.debug_bounds(id).is_some());
+        }
+        for id in [
+            "effort-level-off",
+            "effort-level-minimal",
+            "effort-level-max",
+            "effort-level-ultra",
+        ] {
+            assert!(cx.debug_bounds(id).is_none());
+        }
     }
 }

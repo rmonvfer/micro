@@ -345,6 +345,14 @@ impl Agent {
         format!("{}/{}", self.model.provider, self.model.id)
     }
 
+    /// Estimated context size above which the current model attempts automatic compaction.
+    pub fn auto_compact_at(&self) -> Option<usize> {
+        self.compaction.map(|config| {
+            self.compaction_for_model(config)
+                .trigger_tokens(self.context_window)
+        })
+    }
+
     /// The compaction policy in force for the current model.
     fn compaction_for_model(&self, config: CompactionConfig) -> CompactionConfig {
         config.with_budget(self.compaction_budgets.for_model(&self.qualified_model()))

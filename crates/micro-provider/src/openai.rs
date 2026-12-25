@@ -836,6 +836,24 @@ mod tests {
         served_by("openrouter", "openai/gpt-5.6-terra")
     }
 
+    #[test]
+    fn grok_effort_uses_the_wire_shape_of_the_selected_provider() {
+        let catalog = micro_models::Catalog::bundled();
+        let native = catalog.get("xai", "grok-4.7").unwrap();
+        let routed = catalog.get("openrouter", "x-ai/grok-4.7").unwrap();
+        for effort in [
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::XHigh,
+        ] {
+            let request = build_payload(&native.to_runtime(effort), &Context::default()).unwrap();
+            assert_eq!(request["reasoning_effort"], effort.as_str());
+            let request = build_payload(&routed.to_runtime(effort), &Context::default()).unwrap();
+            assert_eq!(request["reasoning"]["effort"], effort.as_str());
+        }
+    }
+
     /// Drive the accumulator with the chunks a service would send, and collect what a consumer
     /// would see.
     fn drain(chunks: &[Value]) -> Vec<StreamEvent> {

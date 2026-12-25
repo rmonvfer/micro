@@ -21,7 +21,7 @@ impl SettingsPage {
                     .into_any_element(),
             );
         }
-        let controls = default_controls()
+        let controls = default_controls(theme)
             .when(
                 settings.new_thread_mode != NewThreadMode::default(),
                 |controls| {
@@ -78,11 +78,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.json");
         let catalog = Catalog::bundled();
-        let target = catalog
-            .models()
-            .iter()
-            .find(|m| m.id.contains('/') && m.thinking_levels().contains(&ThinkingLevel::High))
-            .unwrap();
+        let target = catalog.get("openrouter", "x-ai/grok-4.7").unwrap();
+        assert_eq!(
+            target.thinking_levels(),
+            [
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::XHigh,
+            ]
+        );
         let mut app = TestAppContext::single();
         app.update(|cx| {
             SettingsStore::init_at(dir.path().join("settings.json"), cx);
@@ -122,10 +127,7 @@ mod tests {
                 .clone();
             assert!(picker.focus_handle(cx).contains_focused(window, cx));
             picker.update(cx, |_, cx| {
-                cx.emit(ModelPickerEvent::Picked {
-                    provider: target.provider.clone(),
-                    id: target.id.clone(),
-                })
+                cx.emit(ModelPickerEvent::Picked(ModelChoice::from(target)))
             });
         });
         cx.run_until_parked();
@@ -135,27 +137,15 @@ mod tests {
         );
         cx.update(|window, cx| {
             assert!(page.read(cx).model_control.trigger_focus.is_focused(window));
-            page.update(cx, |page, cx| {
-                page.model_control.resolve = None;
-                page.model_control.model = Some(engine::DraftModel {
-                    provider: target.provider.clone(),
-                    id: target.id.clone(),
-                    name: target.name.clone(),
-                    levels: target.thinking_levels(),
-                });
-                page.models_task = None;
-                page.models = Load::Ready(engine::AvailableModels {
-                    models: vec![ModelChoice::from(target)],
-                    error: None,
-                });
-                cx.notify();
-            });
+            let model = page.read(cx).model_control.model.as_ref().unwrap();
+            assert_eq!(model.levels, target.thinking_levels());
         });
         click(cx, "default-thread-effort");
-        click(cx, "default-thread-effort-1");
+        assert!(cx.debug_bounds("default-thread-effort-4").is_none());
+        click(cx, "default-thread-effort-3");
         assert_eq!(
             micro_settings::load_from(&config_path).unwrap().thinking,
-            target.thinking_levels()[1]
+            ThinkingLevel::XHigh
         );
         click(cx, "reset-default-model");
         let reset = micro_settings::load_from(&config_path).unwrap();

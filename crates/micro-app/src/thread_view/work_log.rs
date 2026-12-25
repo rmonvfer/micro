@@ -1,4 +1,8 @@
+use super::render::ASSISTANT_CONTENT_INSET;
 use super::*;
+use crate::components::{ProviderInstanceIcon, TruncateText};
+use crate::engine::known_model_name;
+use crate::theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize};
 use gpui::{Div, Role, Stateful};
 use micro_types::{CompactionActivity, CompactionReason, CompactionStatus};
 use micro_types::{ProviderRetryActivity, ProviderRetryReason, ProviderRetryStatus};
@@ -7,6 +11,28 @@ use pulldown_cmark::{Event, Parser, TagEnd};
 pub(super) struct WorkLogRow;
 
 impl WorkLogRow {
+    pub(super) fn label_inset(theme: &Theme) -> gpui::Rems {
+        theme.spacing(ASSISTANT_CONTENT_INSET)
+            + IconSize::Small.rems()
+            + theme.spacing(DynamicSpacing::Base06)
+    }
+
+    pub(super) fn detail(theme: &Theme) -> Div {
+        let half_marker = IconSize::Small.rems() * 0.5;
+        div()
+            .min_w_0()
+            .ml(theme.spacing(ASSISTANT_CONTENT_INSET) + half_marker)
+            .pl(half_marker + theme.spacing(DynamicSpacing::Base06))
+            .pr(theme.spacing(ASSISTANT_CONTENT_INSET))
+            .py(theme.spacing(DynamicSpacing::Base04))
+            .mb(theme.spacing(DynamicSpacing::Base04))
+            .border_l_1()
+            .border_color(theme.border_variant)
+            .text_size(LabelSize::ToolCall.rems())
+            .line_height(relative(1.5))
+            .text_color(theme.text_muted)
+    }
+
     pub(super) fn render(
         id: String,
         marker: impl IntoElement,
@@ -20,19 +46,21 @@ impl WorkLogRow {
         let label_id = SharedString::from(format!("{id}-label"));
         let chevron_id = SharedString::from(format!("{id}-chevron"));
         let ring = theme.text_accent;
+        let hover = theme.ghost_hover;
         div()
             .id(header_id.clone())
             .debug_selector(move || header_id.to_string())
             .w_full()
             .min_w_0()
-            .min_h(px(STEP_HEIGHT))
-            .px(px(2.))
+            .py(theme.spacing(DynamicSpacing::Base02))
+            .min_h(ButtonSize::Default.rems())
+            .px(theme.spacing(ASSISTANT_CONTENT_INSET))
             .flex()
             .items_start()
-            .gap(px(6.))
-            .rounded(theme::RADIUS_MD)
-            .text_size(px(14.))
-            .line_height(px(23.))
+            .gap(theme.spacing(DynamicSpacing::Base06))
+            .rounded(theme::sizes::RADIUS_MD)
+            .text_size(LabelSize::ToolCall.rems())
+            .line_height(ButtonSize::Default.rems())
             .text_color(theme.text_muted)
             .aria_label(accessible_name)
             .child(
@@ -40,7 +68,8 @@ impl WorkLogRow {
                     .id(slot_id.clone())
                     .debug_selector(move || slot_id.to_string())
                     .flex_shrink_0()
-                    .size(px(24.))
+                    .w(IconSize::Small.rems())
+                    .h(theme::sizes::LIST_ROW_HEIGHT)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -52,7 +81,7 @@ impl WorkLogRow {
                     .debug_selector(move || label_id.to_string())
                     .min_w_0()
                     .flex_1()
-                    .min_h(px(24.))
+                    .min_h(theme::sizes::LIST_ROW_HEIGHT)
                     .flex()
                     .flex_col()
                     .justify_center()
@@ -63,6 +92,7 @@ impl WorkLogRow {
                     .tab_index(0)
                     .aria_expanded(open)
                     .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
                     .focus_visible(move |style| {
                         style.shadow(crate::components::focus_ring(ring.opacity(0.7), 2.))
                     })
@@ -70,8 +100,8 @@ impl WorkLogRow {
                         div()
                             .id(chevron_id.clone())
                             .debug_selector(move || chevron_id.to_string())
-                            .w(px(16.))
-                            .h(px(24.))
+                            .w(IconSize::XSmall.rems())
+                            .h(theme::sizes::LIST_ROW_HEIGHT)
                             .flex_none()
                             .flex()
                             .items_center()
@@ -82,7 +112,7 @@ impl WorkLogRow {
                                 } else {
                                     "chevron-right"
                                 },
-                                px(12.),
+                                IconSize::XSmall.rems(),
                                 theme.text_muted.opacity(0.7),
                             )),
                     )
@@ -97,12 +127,12 @@ impl TurnFold {
     pub(super) fn frame(theme: &Theme) -> Div {
         div()
             .min_w_0()
-            .w_full()
+            .mx(theme.spacing(ASSISTANT_CONTENT_INSET))
             .flex()
             .items_center()
-            .pt(px(4.))
-            .pb(px(8.))
-            .pr(px(2.))
+            .pt(theme.spacing(DynamicSpacing::Base04))
+            .pb(theme.spacing(DynamicSpacing::Base08))
+            .gap(theme.spacing(DynamicSpacing::Base06))
             .border_b_1()
             .border_color(theme.hairline())
     }
@@ -120,17 +150,16 @@ impl TurnFold {
             .id(selector.clone())
             .debug_selector(move || selector.to_string())
             .min_w_0()
-            .min_h(px(24.))
-            .px(px(4.))
+            .min_h(theme::sizes::LIST_ROW_HEIGHT)
             .flex()
             .items_center()
-            .gap(px(4.))
-            .rounded(theme::RADIUS_MD)
-            .text_size(px(14.))
-            .line_height(px(23.))
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .rounded(theme::sizes::RADIUS_MD)
+            .text_size(LabelSize::ToolCall.rems())
+            .line_height(ButtonSize::Default.rems())
             .text_color(theme.text_muted)
             .aria_label(label.clone())
-            .child(label)
+            .child(div().min_w_0().truncate_text().child(label))
             .when_some(expanded, |row, open| {
                 row.role(Role::Button)
                     .tab_index(0)
@@ -146,7 +175,7 @@ impl TurnFold {
                         } else {
                             "chevron-right"
                         },
-                        px(14.),
+                        IconSize::Small.rems(),
                         theme.text_muted,
                     ))
             })
@@ -180,41 +209,124 @@ pub(super) fn thought_preview(text: &str) -> String {
         .collect()
 }
 
-pub(super) fn model_change_label(
-    previous_provider: &str,
-    previous_model: &str,
-    provider: &str,
-    model: &str,
-) -> String {
-    if previous_provider == provider {
-        format!("{previous_model} → {model}")
-    } else {
-        format!("{previous_provider}/{previous_model} → {provider}/{model}")
+struct ModelChip<'a> {
+    provider: &'a str,
+    name: String,
+    effort: Option<String>,
+}
+
+impl<'a> ModelChip<'a> {
+    fn new(provider: &'a str, id: &str) -> Self {
+        Self {
+            provider,
+            name: known_model_name(provider, id).unwrap_or_else(|| id.to_owned()),
+            effort: None,
+        }
+    }
+
+    fn label(&self) -> String {
+        match &self.effort {
+            Some(level) => format!("{} · {level}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    fn render(self, id: String, theme: &Theme) -> Stateful<Div> {
+        let label = self.label();
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
+            .aria_label(label.clone())
+            .tooltip(tooltip(label))
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .px(theme.spacing(DynamicSpacing::Base06))
+            .py(theme.spacing(DynamicSpacing::Base02))
+            .rounded(theme::sizes::RADIUS_MD)
+            .bg(theme.element_background)
+            .line_height(crate::components::UI_LABEL_LINE_HEIGHT)
+            .child(
+                ProviderInstanceIcon::provider(self.provider, self.provider)
+                    .render(IconSize::Small.px(theme), theme),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .text_color(theme.text)
+                    .truncate_text()
+                    .child(self.name),
+            )
+            .when_some(self.effort, |chip, level| {
+                chip.child(div().flex_none().child(level))
+            })
     }
 }
 
-pub(super) fn selection_change_label(
-    from: &crate::engine::ModelSelection,
-    to: &crate::engine::ModelSelection,
-) -> String {
-    let model_changed = from.provider != to.provider || from.model != to.model;
-    let thinking_changed = from.thinking != to.thinking;
-    let thinking = || {
-        format!(
-            "Reasoning {} → {}",
-            from.thinking.as_str(),
-            to.thinking.as_str()
+pub(super) fn selection_divider(
+    ix: usize,
+    from: Option<Selection<'_>>,
+    to: Selection<'_>,
+    theme: &Theme,
+) -> AnyElement {
+    let mut after = ModelChip::new(to.provider, to.model);
+    let mut before = from.map(|value| ModelChip::new(value.provider, value.model));
+    if from.and_then(|value| value.effort) != to.effort {
+        after.effort = to.effort.map(|level| effort_label(level).to_owned());
+        if let Some(chip) = &mut before {
+            chip.effort = from
+                .and_then(|value| value.effort)
+                .map(|level| effort_label(level).to_owned());
+        }
+    }
+    if let Some(origin) = from
+        && origin.provider == to.provider
+        && origin.model == to.model
+    {
+        if let (Some(start), Some(end)) = (origin.effort, to.effort) {
+            after.effort = Some(format!("{} → {}", effort_label(start), effort_label(end)));
+        }
+        let label = after.label();
+        let chip = after.render(format!("model-to-{ix}"), theme);
+        return divider(
+            format!("model-change-{ix}"),
+            label,
+            div().flex().min_w_0().child(chip),
+            theme,
         )
+        .into_any_element();
+    }
+    model_divider(ix, before, after, theme)
+}
+
+fn model_divider(
+    ix: usize,
+    before: Option<ModelChip<'_>>,
+    after: ModelChip<'_>,
+    theme: &Theme,
+) -> AnyElement {
+    let label = match &before {
+        Some(previous) => format!("{} → {}", previous.label(), after.label()),
+        None => format!("Switched to {}", after.label()),
     };
-    if !model_changed {
-        return thinking();
-    }
-    let model = model_change_label(&from.provider, &from.model, &to.provider, &to.model);
-    if thinking_changed {
-        format!("{model} · {}", thinking())
-    } else {
-        model
-    }
+    let content = div()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .items_center()
+        .gap(theme.spacing(DynamicSpacing::Base06))
+        .when_some(before, |row, previous| {
+            row.child(previous.render(format!("model-from-{ix}"), theme))
+                .child(icon(
+                    "arrow-right",
+                    IconSize::Small.px(theme),
+                    theme.text_muted,
+                ))
+        })
+        .child(after.render(format!("model-to-{ix}"), theme));
+    divider(format!("model-change-{ix}"), label, content, theme).into_any_element()
 }
 
 pub(super) fn system_divider(
@@ -223,7 +335,24 @@ pub(super) fn system_divider(
     label: String,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let edge = || div().min_w(px(12.)).flex_1().h(px(1.)).bg(theme.hairline());
+    let content = div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(theme.spacing(DynamicSpacing::Base06))
+        .children(icon_name.map(|name| icon(name, IconSize::XSmall.px(theme), theme.text_muted)))
+        .child(div().truncate_text().child(label.clone()));
+    divider(id, label, content, theme)
+}
+
+fn divider(id: String, label: String, content: Div, theme: &Theme) -> Stateful<Div> {
+    let edge = || {
+        div()
+            .min_w(theme.spacing(DynamicSpacing::Base12))
+            .flex_1()
+            .h(px(1.))
+            .bg(theme.hairline())
+    };
     let selector = SharedString::from(id);
     div()
         .id(selector.clone())
@@ -233,21 +362,12 @@ pub(super) fn system_divider(
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .py(px(8.))
-        .text_size(px(12.))
+        .gap(theme.spacing(DynamicSpacing::Base08))
+        .py(theme.spacing(DynamicSpacing::Base08))
+        .text_size(LabelSize::Small.rems())
         .text_color(theme.text_muted)
         .child(edge())
-        .child(
-            div()
-                .min_w_0()
-                .max_w(relative(0.88))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .children(icon_name.map(|name| icon(name, px(12.), theme.text_muted)))
-                .child(div().min_w_0().truncate().child(label)),
-        )
+        .child(content.max_w(relative(0.88)))
         .child(edge())
 }
 
@@ -258,7 +378,7 @@ pub(super) fn notice_row(index: usize, text: &str, kind: NoticeKind, theme: &The
     };
     WorkLogRow::render(
         format!("timeline-notice-{index}"),
-        icon(marker, px(16.), color),
+        icon(marker, IconSize::Small.px(theme), color),
         div().min_w_0().text_color(color).child(text.to_owned()),
         text.to_owned(),
         None,
@@ -338,7 +458,7 @@ impl ThreadView {
         let open = self.open_retries.contains(&key);
         let header = WorkLogRow::render(
             format!("provider-retry-{index}"),
-            icon(marker, px(16.), theme.text_muted),
+            icon(marker, IconSize::Small.px(theme), theme.text_muted),
             label.clone(),
             label,
             Some(open),
@@ -357,15 +477,11 @@ impl ThreadView {
             .child(header)
             .when(open, |row| {
                 row.child(
-                    div()
+                    WorkLogRow::detail(theme)
                         .id(("provider-retry-detail", index))
                         .debug_selector(move || format!("provider-retry-detail-{index}"))
-                        .ml(px(30.))
-                        .py(px(4.))
                         .flex()
                         .flex_col()
-                        .text_sm()
-                        .text_color(theme.text_muted)
                         .children(details.map(|detail| div().child(detail))),
                 )
             })
@@ -417,7 +533,7 @@ impl ThreadView {
         let open = self.open_compactions.contains(&key);
         let header = WorkLogRow::render(
             id,
-            icon(marker, px(16.), theme.text_muted),
+            icon(marker, IconSize::Small.px(theme), theme.text_muted),
             label.clone(),
             label,
             Some(open),
@@ -436,15 +552,11 @@ impl ThreadView {
             .child(header)
             .when(open, |row| {
                 row.child(
-                    div()
+                    WorkLogRow::detail(theme)
                         .id(("compaction-detail", index))
                         .debug_selector(move || format!("compaction-detail-{index}"))
-                        .ml(px(30.))
-                        .py(px(4.))
                         .max_h(px(384.))
                         .overflow_y_scroll()
-                        .text_sm()
-                        .text_color(theme.text_muted)
                         .child(detail.to_owned()),
                 )
             })
@@ -459,7 +571,7 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.thread_find.forces_work(index)
-            || SettingsStore::get(cx).expand_tools != self.toggled_work.contains(&index);
+            || self.thread.read(cx).expand_tool_activity(cx) != self.toggled_work.contains(&index);
         let trigger = TurnFold::label(format!("turn-work-{index}"), label, Some(open), theme)
             .on_click(cx.listener(move |view, _, _, cx| {
                 if !view.toggled_work.remove(&index) {
@@ -480,13 +592,13 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.thread_find.forces_thought(key)
-            || SettingsStore::get(cx).expand_thinking != self.open_thinking.contains(&key);
+            || self.thread.read(cx).expand_reasoning(cx) != self.open_thinking.contains(&key);
         let id = key.0 * 1000 + key.1;
         let fallback = if live { "Thinking" } else { "Thought" };
         let preview = if open {
             String::new()
         } else {
-            work_log::thought_preview(text)
+            thought_preview(text.trim_start().lines().next().unwrap_or_default())
         };
         let label = if preview.is_empty() {
             fallback.to_owned()
@@ -495,15 +607,16 @@ impl ThreadView {
         };
         let trigger = WorkLogRow::render(
             format!("thinking-{id}"),
-            icon("brain", px(16.), theme.text_muted),
-            div().min_w_0().truncate().child(label.clone()),
+            icon("brain", IconSize::Small.px(theme), theme.text_muted),
+            self.composer_glass.label(label.clone()).truncate_text(),
             label,
             Some(open),
             theme,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.open_thinking.remove(&key) {
-                this.open_thinking.insert(key);
+            let toggled = &mut this.open_thinking;
+            if !toggled.remove(&key) {
+                toggled.insert(key);
             }
             this.relayout(cx);
         }));
@@ -512,7 +625,6 @@ impl ThreadView {
             .min_w_0()
             .flex()
             .flex_col()
-            .py(px(2.))
             .child(trigger)
             .children(markdown.map(|markdown| {
                 let scroll = self
@@ -520,23 +632,28 @@ impl ThreadView {
                     .entry(format!("reasoning-{id}"))
                     .or_default()
                     .clone();
-                div()
+                WorkLogRow::detail(theme)
                     .id(("reasoning-detail", id))
-                    .ml(px(30.))
-                    .pr(px(2.))
-                    .py(px(4.))
+                    .debug_selector(move || format!("reasoning-detail-{id}"))
                     .max_h(px(384.))
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
-                    .child(self.render_found_markdown(
-                        key,
-                        Some(&scroll),
-                        &markdown,
-                        ("thinking-text", id),
-                        theme,
-                        &markdown_style(cx),
-                        cx,
-                    ))
+                    .child(
+                        self.render_found_markdown(
+                            key,
+                            Some(&scroll),
+                            &markdown,
+                            ("thinking-text", id),
+                            theme,
+                            &MarkdownStyle {
+                                text_size: LabelSize::ToolCall
+                                    .rems()
+                                    .to_pixels(SettingsStore::ui_rem_size(cx)),
+                                ..markdown_style(cx)
+                            },
+                            cx,
+                        ),
+                    )
             }))
             .into_any_element()
     }
@@ -560,24 +677,22 @@ impl ThreadView {
         // The run the agent is still adding to stays open and steady; it
         // folds once, when the agent moves past it.
         let live = self.thread.read(cx).is_running()
-            && self.rows.last() == Some(&Row::Tools(range.clone()));
+            && self.rows.iter().rev().find(|row| **row != Row::FollowUps)
+                == Some(&Row::Tools(range.clone()));
         let running = live;
         let group_key = range.start;
-        let unfolded = SettingsStore::get(cx).expand_tools != self.open_groups.contains(&group_key);
+        let unfolded =
+            self.thread.read(cx).expand_tool_activity(cx) != self.open_groups.contains(&group_key);
         let folded = !live && calls.len() >= FOLD_AT && !unfolded;
         if folded {
             return self.render_group_summary(group_key, &calls, false, theme, cx);
         }
 
-        let hidden = match running && !self.unclipped_groups.contains(&group_key) {
+        let hidden = match running && !unfolded && !self.unclipped_groups.contains(&group_key) {
             true => calls.len().saturating_sub(RUNNING_STEPS_SHOWN),
             false => 0,
         };
-        let mut column = div()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .when(calls.len() == 1, |column| column.py(px(2.)));
+        let mut column = div().min_w_0().flex().flex_col();
         if !running && calls.len() >= FOLD_AT {
             column = column.child(self.render_group_summary(group_key, &calls, true, theme, cx));
         }
@@ -586,7 +701,7 @@ impl ThreadView {
             column = column.child(
                 WorkLogRow::render(
                     format!("earlier-steps-{group_key}"),
-                    icon("layers", px(16.), theme.text_muted),
+                    icon("layers", IconSize::Small.px(theme), theme.text_muted),
                     label.clone(),
                     label,
                     Some(false),
@@ -638,8 +753,11 @@ impl ThreadView {
         let icon_name = tool_label::group_icon(calls);
         WorkLogRow::render(
             format!("tool-group-{group_key}"),
-            icon(icon_name, px(16.), theme.text_muted),
-            div().min_w_0().truncate().child(summary.clone()),
+            icon(icon_name, IconSize::Small.px(theme), theme.text_muted),
+            self.composer_glass
+                .label(summary.clone())
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .truncate_text(),
             summary,
             Some(open),
             theme,
@@ -659,6 +777,7 @@ impl ThreadView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let full = self.full_transcript(cx);
         if let Some(child) = &call.child {
             return self.subagent_link(call, child, theme, cx);
         }
@@ -672,50 +791,60 @@ impl ThreadView {
             return self.render_task_update(call, update, theme, cx);
         }
         let running = call.status == ToolStatus::Running;
-        let failed = call.status == ToolStatus::Failed;
-        let status_label = match call.status {
-            ToolStatus::Stopped => Some(("circle-stop", "Stopped")),
-            ToolStatus::Declined => Some(("circle-x", "Declined")),
+        let status = match call.status {
+            ToolStatus::Failed => Some(("circle-alert", "Failed", theme.error_foreground())),
+            ToolStatus::Stopped => Some(("circle-stop", "Stopped", theme.text_muted)),
+            ToolStatus::Declined => Some(("circle-x", "Declined", theme.warning())),
             _ => None,
         };
-        let open = self.open_steps.contains(&call.id);
+        let has_details = tool_details::can_expand(call)
+            || full && !call.arguments.is_object() && !call.arguments.is_null();
+        let open = has_details && self.tool_details_open(&call.id, cx);
         let label = tool_label::describe(call, running);
         let id = call.id.clone();
         let marker = icon(
-            status_label.map_or(label.icon, |(marker, _)| marker),
-            px(16.),
-            if failed {
-                theme.error().opacity(0.4)
-            } else {
-                theme.text_muted
-            },
+            status.map_or(label.icon, |(marker, _, _)| marker),
+            IconSize::Small.px(theme),
+            status.map_or(theme.text_muted, |(_, _, color)| color),
         );
-        let has_details = tool_details::can_expand(call);
-        let mut text = match &label.target {
-            Some(target) => format!("{} {target}", label.verb),
-            None => label.verb.clone(),
-        };
-        if let Some((_, status)) = status_label {
-            text = match &label.target {
-                Some(target) => format!("{} {target} · {status}", call.name),
-                None => format!("{} · {status}", call.name),
-            };
-        }
-        let accessible = if failed {
-            format!("{text}, tool call failed")
+        let verb = if matches!(call.status, ToolStatus::Stopped | ToolStatus::Declined) {
+            call.name.as_str()
         } else {
-            text.clone()
+            label.verb.as_str()
         };
+        let text = match &label.target {
+            Some(target) => format!("{verb} {target}"),
+            None => verb.to_owned(),
+        };
+        let accessible =
+            status.map_or_else(|| text.clone(), |(_, state, _)| format!("{text} · {state}"));
+        let target_id = format!("step-{}-summary", call.id);
+        let status_id = format!("step-{}-status", call.id);
         let label_view = div()
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .child(div().min_w_0().truncate().child(shimmer(
-                SharedString::from(format!("tool-activity-{}", call.id)),
-                text,
-                running,
-            )))
+            .gap(theme.spacing(DynamicSpacing::Base06))
+            .child(
+                div()
+                    .id(SharedString::from(target_id.clone()))
+                    .debug_selector(move || target_id)
+                    .min_w_0()
+                    .truncate_text()
+                    .tooltip(tooltip(accessible.clone()))
+                    .child(shimmer(
+                        SharedString::from(format!("tool-activity-{}", call.id)),
+                        self.composer_glass.label(text),
+                        running,
+                    )),
+            )
+            .children(status.map(|(_, state, color)| {
+                div()
+                    .debug_selector(move || status_id)
+                    .flex_none()
+                    .text_color(color)
+                    .child(state)
+            }))
             .when(label.added > 0, |row| {
                 row.child(
                     div()
@@ -742,10 +871,7 @@ impl ThreadView {
         )
         .when(has_details, |row| {
             row.on_click(cx.listener(move |this, _, _, cx| {
-                if !this.open_steps.remove(&id) {
-                    this.open_steps.insert(id.clone());
-                }
-                this.relayout(cx);
+                this.toggle_tool_details(&id, cx);
             }))
         });
         let details = open.then(|| self.render_step_details(call, theme, cx));
@@ -765,6 +891,89 @@ mod tests {
     use crate::store::ThreadState;
     use gpui::size;
     use serde_json::json;
+
+    #[test]
+    fn model_markers_resolve_historical_provider_names_and_efforts() {
+        let mut previous = ModelChip::new("openai-codex", "gpt-6.2-sol");
+        assert_eq!(previous.label(), "GPT-6.2 Sol");
+        previous.effort = Some(effort_label(ThinkingLevel::High).to_owned());
+        assert_eq!(previous.label(), "GPT-6.2 Sol · High");
+        assert_eq!(
+            ModelChip::new("google", "gemini-4-hydrogen").label(),
+            "Gemini 4 Hydrogen"
+        );
+    }
+
+    #[test]
+    fn model_markers_fit_the_transcript() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::install_test_theme(cx);
+            crate::engine::init(micro_session::SessionStore::in_memory(), cx);
+            crate::bind_keys(cx);
+        });
+        let (view, cx) = app.add_window_view(|window, cx| {
+            let state = ThreadState::new("Model switch", None);
+            let thread = cx.new(|_| Thread::new(directory.path().to_owned(), state));
+            let view = ThreadView::new(thread.clone(), window, cx);
+            thread.update(cx, |thread, cx| {
+                thread.shut_down();
+                thread.status = ThreadStatus::Idle;
+
+                let selection = |thinking| crate::engine::ModelSelection {
+                    provider: "google".into(),
+                    model: "gemini-4-hydrogen".into(),
+                    thinking,
+                };
+                thread.transcript.entries = vec![
+                    Entry::ModelChanged {
+                        provider: "google".into(),
+                        model: "gemini-4-hydrogen".into(),
+                        previous: Some(("openai-codex".into(), "gpt-6.2-sol".into())),
+                    },
+                    Entry::SelectionChanged {
+                        from: selection(ThinkingLevel::Medium),
+                        to: selection(ThinkingLevel::High),
+                    },
+                    Entry::User {
+                        timestamp: 0,
+                        text: "First prompt".into(),
+                        images: vec![],
+                        files: vec![],
+                    },
+                    Entry::SelectionChanged {
+                        from: selection(ThinkingLevel::High),
+                        to: selection(ThinkingLevel::Low),
+                    },
+                ];
+                cx.emit(ThreadEvent::Updated);
+            });
+            view
+        });
+        for width in [850., 320.] {
+            cx.simulate_resize(size(px(width), px(860.)));
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| view.set_canvas_width(px(width), false, cx))
+            });
+            cx.run_until_parked();
+            let lane = cx.debug_bounds("transcript-first-entry").unwrap();
+            assert!(cx.debug_bounds("model-change-0").is_none());
+            let from = cx.debug_bounds("model-from-1").unwrap();
+            let to = cx.debug_bounds("model-to-1").unwrap();
+            assert!(cx.debug_bounds("model-from-3").is_none());
+            let effort = cx.debug_bounds("model-to-3").unwrap();
+            for chip in [from, to, effort] {
+                assert!(chip.left() >= lane.left() && chip.right() <= lane.right());
+                assert!(chip.size.width > px(78.));
+            }
+            assert!(from.right() < to.left() || from.bottom() < to.top());
+            if width > 400. {
+                assert_eq!(from.top(), to.top());
+            }
+        }
+    }
 
     #[test]
     fn completed_compaction_discloses_its_summary_with_the_keyboard() {
@@ -818,6 +1027,9 @@ mod tests {
         let mut app = gpui::TestAppContext::single();
         app.update(|cx| {
             SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            SettingsStore::update(cx, |settings| {
+                settings.tool_call_visibility = ToolCallVisibility::HideSuccessful;
+            });
             theme::install_test_theme(cx);
             crate::engine::init(micro_session::SessionStore::in_memory(), cx);
             crate::bind_keys(cx);
@@ -877,6 +1089,9 @@ mod tests {
         let mut app = gpui::TestAppContext::single();
         app.update(|cx| {
             SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            SettingsStore::update(cx, |settings| {
+                settings.tool_call_visibility = ToolCallVisibility::ShowAll;
+            });
             theme::install_test_theme(cx);
             crate::engine::init(micro_session::SessionStore::in_memory(), cx);
             crate::bind_keys(cx);
@@ -925,7 +1140,11 @@ mod tests {
                         ToolStatus::Failed,
                     ),
                     Entry::Assistant {
-                        blocks: vec![Block::Text("The build failed.".into())],
+                        blocks: vec![
+                            Block::Thinking("Check the exit status".into()),
+                            Block::Thinking("Summarize the result".into()),
+                            Block::Text("The build failed.".into()),
+                        ],
                         streaming: Default::default(),
                     },
                     Entry::Worked { seconds: 12 },
@@ -936,10 +1155,12 @@ mod tests {
         });
 
         cx.run_until_parked();
-        let fold = cx
-            .debug_bounds("turn-work-4")
-            .expect("completed turn heading");
-        cx.simulate_click(fold.center(), gpui::Modifiers::default());
+        let group = cx
+            .debug_bounds("tool-group-2")
+            .expect("collapsed group for consecutive commands");
+        assert!(cx.debug_bounds("step-read-marker").is_none());
+        cx.simulate_click(group.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
         for width in [1060., 368.] {
             cx.simulate_resize(size(px(width), px(860.)));
             cx.update(|_, cx| {
@@ -949,6 +1170,28 @@ mod tests {
             let thought = cx.debug_bounds("thinking-1000-marker").unwrap();
             let label = cx.debug_bounds("thinking-1000-label").unwrap();
             let chevron = cx.debug_bounds("thinking-1000-chevron").unwrap();
+            let summary = cx.debug_bounds("step-command-summary").unwrap();
+            let status = cx.debug_bounds("step-command-status").unwrap();
+            let tool_disclosure = cx.debug_bounds("step-command-chevron").unwrap();
+            let reply = cx.debug_bounds("assistant-message-text-4-2").unwrap();
+            let final_thought = cx.debug_bounds("thinking-4001").unwrap();
+            assert_eq!(thought.left(), reply.left());
+            assert_eq!(chevron.right(), reply.right());
+            assert_eq!(reply.top() - final_thought.bottom(), px(8.));
+            let marker_centers = [
+                thought.center().y,
+                cx.debug_bounds("tool-group-2-marker").unwrap().center().y,
+                cx.debug_bounds("step-read-marker").unwrap().center().y,
+                cx.debug_bounds("step-command-marker").unwrap().center().y,
+                cx.debug_bounds("thinking-4000-marker").unwrap().center().y,
+                cx.debug_bounds("thinking-4001-marker").unwrap().center().y,
+            ];
+            for adjacent in marker_centers.windows(2) {
+                assert_eq!(adjacent[1] - adjacent[0], px(28.));
+            }
+            assert!(summary.right() < status.left());
+            assert!(status.right() <= tool_disclosure.left());
+            assert!(status.size.width > px(24.));
             for (marker, label_id, chevron_id) in [
                 ("step-read-marker", "step-read-label", "step-read-chevron"),
                 (
@@ -961,7 +1204,7 @@ mod tests {
                 let content = cx.debug_bounds(label_id).unwrap();
                 let disclosure = cx.debug_bounds(chevron_id).unwrap();
                 assert_eq!(marker.origin.x, thought.origin.x);
-                assert_eq!(marker.size.width, px(24.));
+                assert_eq!(marker.size.width, px(14.));
                 assert_eq!(content.origin.x, label.origin.x);
                 assert_eq!(content.origin.x - marker.right(), px(6.));
                 assert_eq!(disclosure.origin.x, chevron.origin.x);
@@ -972,6 +1215,12 @@ mod tests {
         let thought = cx.debug_bounds("thinking-1000").unwrap();
         cx.simulate_click(thought.center(), gpui::Modifiers::default());
         assert!(view.read_with(cx, |view, _| view.open_thinking.contains(&(1, 0))));
+        let reasoning = cx.debug_bounds("reasoning-detail-1000").unwrap();
+        assert_eq!(
+            reasoning.left(),
+            cx.debug_bounds("thinking-1000-marker").unwrap().center().x
+        );
+        assert!(reasoning.top() >= thought.bottom());
         cx.simulate_keystrokes("enter");
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),

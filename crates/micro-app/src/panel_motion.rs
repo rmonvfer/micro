@@ -153,6 +153,16 @@ mod tests {
 }
 
 #[cfg(test)]
+pub(crate) fn settle_panels(cx: &mut gpui::VisualTestContext) {
+    let duration =
+        cx.update(|_, app| crate::settings::SettingsStore::get(app).panel_animation_duration_ms);
+    cx.executor()
+        .advance_clock(Duration::from_millis(duration.into()));
+    cx.update(|window, app| window.simulate_next_frame(app));
+    cx.run_until_parked();
+}
+
+#[cfg(test)]
 mod workspace_tests {
     use super::*;
     use crate::{
@@ -261,7 +271,7 @@ mod workspace_tests {
         let open_details = cx.debug_bounds("toggle-thread-details").unwrap();
         cx.simulate_click(panel_toggle.center(), gpui::Modifiers::default());
         let settled_details = cx.debug_bounds("toggle-thread-details").unwrap();
-        assert_eq!(settled_details.origin.x, open_details.origin.x);
+        assert!((settled_details.origin.x - open_details.origin.x).abs() <= px(0.5));
         assert!((settled_details.origin.y - open_details.origin.y).abs() <= px(0.5));
         assert_eq!(settled_details.size, open_details.size);
         advance(cx, 100);
@@ -276,10 +286,72 @@ mod workspace_tests {
     }
 
     #[test]
+    fn dock_resize_targets_straddle_the_edges_and_double_click_resets_width() {
+        let (_directory, mut app) = test_app();
+        let (_, cx) = app.add_window_view(Workspace::new);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.simulate_resize(gpui::size(px(1440.), px(820.)));
+        cx.simulate_keystrokes("cmd-alt-b");
+        assert_eq!(cx.debug_bounds("chat-header").unwrap().size.height, px(34.));
+        let rem = cx.update(|window, _| window.rem_size());
+        assert_eq!(
+            cx.debug_bounds("sidebar-header").unwrap().size.height,
+            rem * (34. / 16.)
+        );
+        assert_eq!(
+            cx.debug_bounds("sidebar-footer").unwrap().size.height,
+            rem * (36. / 16.)
+        );
+
+        for (handle, panel, left_dock) in [
+            ("resize-sidebar", "sidebar-drawer", true),
+            ("resize-diff", "surface-drawer", false),
+        ] {
+            let drawer = cx.debug_bounds(panel).unwrap();
+            let grip = cx.debug_bounds(handle).unwrap();
+            assert_eq!(grip.size.width, px(6.));
+            assert_eq!(
+                grip.center().x,
+                if left_dock {
+                    drawer.right()
+                } else {
+                    drawer.left()
+                }
+            );
+
+            let start = grip.center() + gpui::point(px(if left_dock { 2. } else { -2. }), px(0.));
+            let end = start + gpui::point(px(if left_dock { 50. } else { 60. }), px(0.));
+            let modifiers = gpui::Modifiers::default();
+            let button = gpui::MouseButton::Left;
+            cx.simulate_mouse_down(start, button, modifiers);
+            cx.simulate_mouse_move(end, button, modifiers);
+            cx.simulate_mouse_up(end, button, modifiers);
+            assert_ne!(
+                cx.debug_bounds(panel).unwrap().size.width,
+                drawer.size.width
+            );
+
+            let position = cx.debug_bounds(handle).unwrap().center();
+            cx.simulate_event(gpui::MouseDownEvent {
+                position,
+                modifiers,
+                button,
+                click_count: 2,
+                first_mouse: false,
+            });
+            cx.simulate_mouse_up(position, button, modifiers);
+            assert_eq!(
+                cx.debug_bounds(panel).unwrap().size.width,
+                drawer.size.width
+            );
+        }
+    }
+
+    #[test]
     fn narrow_panel_owns_its_header_and_dismisses_back_to_the_same_chat() {
         let (_directory, mut app) = test_app();
         let (_, cx) = app.add_window_view(Workspace::new);
-        for (window_width, sheet_width) in [(980., 411.6), (760., 384.), (400., 352.)] {
+        for (window_width, sheet_width) in [(980., 411.6), (760., 384.), (640., 384.)] {
             cx.simulate_resize(gpui::size(px(window_width), px(730.)));
             let panel = cx.debug_bounds("toggle-panel").unwrap();
             let header = cx.debug_bounds("chat-header").unwrap();
@@ -294,10 +366,13 @@ mod workspace_tests {
             let sheet = cx.debug_bounds("surface-drawer").unwrap();
             assert!((sheet.size.width - px(sheet_width)).abs() < px(1.));
             assert_eq!(sheet.right(), px(window_width));
-            assert_eq!(cx.debug_bounds("chat-header").unwrap(), header);
+            let chat = cx.debug_bounds("chat-header").unwrap();
+            assert_eq!(chat.right(), sheet.left());
+            assert_eq!(chat.top(), header.top());
+            assert_eq!(sheet.top(), chat.top());
             let details = cx.debug_bounds("toggle-thread-details").unwrap();
-            assert!(details.top() >= theme::TITLEBAR_HEIGHT);
-            assert!(details.left() >= sheet.left());
+            assert_eq!(details.top(), panel.top());
+            assert_eq!(details.right(), sheet.left() - px(12.));
             if window_width == 760. {
                 cx.simulate_click(details.center(), gpui::Modifiers::default());
                 assert!(cx.debug_bounds("thread-details-popover").is_some());
@@ -338,7 +413,7 @@ mod workspace_tests {
         cx.simulate_resize(gpui::size(px(980.), px(750.)));
         assert!(cx.debug_bounds("right-panel-backdrop").is_some());
         let maximize = cx.debug_bounds("maximize-surface").unwrap();
-        assert!(maximize.top() >= theme::TITLEBAR_HEIGHT);
+        assert_eq!(maximize.top(), dock_button.top());
         cx.simulate_click(maximize.center(), gpui::Modifiers::default());
         assert!(cx.debug_bounds("right-panel-backdrop").is_none());
         assert!(cx.debug_bounds("chat-header").is_none());
@@ -350,7 +425,7 @@ mod workspace_tests {
         assert!(cx.debug_bounds("sidebar-drawer").is_none());
         let chrome = cx.debug_bounds("sidebar-titlebar").unwrap();
         assert_eq!(chrome.left(), px(0.));
-        assert!(chrome.right() >= theme::TRAFFIC_LIGHT_PADDING + px(28.));
+        assert!(chrome.right() >= theme::TRAFFIC_LIGHT_PADDING + px(22.));
         let restore = cx.debug_bounds("maximize-surface").unwrap();
         cx.simulate_click(restore.center(), gpui::Modifiers::default());
         assert!(cx.debug_bounds("right-panel-backdrop").is_some());

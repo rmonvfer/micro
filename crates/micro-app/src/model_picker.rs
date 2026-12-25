@@ -12,7 +12,7 @@ use std::{collections::HashSet, fs, io, ops::Range, path::PathBuf};
 
 use anyhow::Result;
 use gpui::{
-    prelude::*, px, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    prelude::*, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
     Focusable, SharedString, Subscription, WeakEntity, Window,
 };
 use serde::{Deserialize, Serialize};
@@ -23,19 +23,14 @@ use crate::{
     fuzzy::{match_strings, StringMatchCandidate},
     picker::{Picker, PickerDelegate},
     settings::SettingsStore,
-    theme::ActiveThemeExt,
+    theme::{sizes::PICKER_MAX_HEIGHT, ActiveThemeExt, DynamicSpacing, LabelSize},
 };
 
-const WIDTH: f32 = 360.;
-pub(crate) const MENU_RADIUS: f32 = 10.;
-const MODEL_ROW_HEIGHT: f32 = 32.;
-/// Tallest the list of models grows before it scrolls.
-const LIST_MAX_HEIGHT: f32 = 346.;
 const MAX_MATCHES: usize = 1000;
 const FAVORITES_FILE: &str = "favorite_models.json";
 
 pub enum ModelPickerEvent {
-    Picked { provider: String, id: String },
+    Picked(ModelChoice),
     FocusEffort,
     OpenProviders,
     Dismissed,
@@ -72,7 +67,7 @@ impl ProviderModelPicker {
         cx: &mut Context<Self>,
     ) -> Self {
         let delegate = ModelPickerDelegate::new(current, cx.weak_entity(), cx.focus_handle());
-        let picker = cx.new(|cx| Picker::new(delegate, window, cx).max_height(px(LIST_MAX_HEIGHT)));
+        let picker = cx.new(|cx| Picker::new(delegate, window, cx).max_height(PICKER_MAX_HEIGHT));
         let subscriptions = vec![cx.subscribe(&picker, |_, _, _: &DismissEvent, cx| {
             cx.emit(ModelPickerEvent::Dismissed)
         })];
@@ -482,14 +477,12 @@ impl PickerDelegate for ModelPickerDelegate {
     }
 
     fn confirm(&mut self, _: &mut Window, cx: &mut Context<Picker<Self>>) {
-        let Some(model) = self.selected_model() else {
+        let Some(model) = self.selected_model().cloned() else {
             return;
         };
-        let provider = model.provider.clone();
-        let id = model.id.clone();
-        self.current = Some((provider.clone(), id.clone()));
+        self.current = Some((model.provider.clone(), model.id.clone()));
         cx.notify();
-        let event = ModelPickerEvent::Picked { provider, id };
+        let event = ModelPickerEvent::Picked(model);
         let _ = self.owner.update(cx, |_, cx| cx.emit(event));
     }
 
@@ -501,10 +494,12 @@ impl PickerDelegate for ModelPickerDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let entry = self.rows.get(ix)?;
-        let model = self.models.as_ref()?.get(entry.index)?;
+        let models = self.models.as_ref()?;
+        let model = models.get(entry.index)?;
         Some(
             ModelListRow {
                 model,
+                qualifier: model.display_qualifier(models),
                 ix,
                 entry,
                 highlighted: selected,
@@ -535,13 +530,13 @@ impl PickerDelegate for ModelPickerDelegate {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(px(8.))
+                    .gap(cx.theme().spacing(DynamicSpacing::Base08))
                     .when(!self.rows.is_empty(), |row| {
                         row.child(
                             gpui::div()
                                 .min_w_0()
                                 .flex_1()
-                                .text_size(px(12.))
+                                .text_size(LabelSize::Small.rems())
                                 .text_color(cx.theme().text_muted)
                                 .child(error.clone()),
                         )
@@ -673,6 +668,33 @@ mod tests {
     }
 
     #[test]
+    fn shared_display_names_keep_each_model_searchable_by_its_id() {
+        let mut primary = model("openai", "Shared model");
+        primary.id = "research/primary".into();
+        let mut alternate = primary.clone();
+        alternate.id = "research/alternate".into();
+        let mut other_provider = primary.clone();
+        other_provider.provider = "anthropic".into();
+        other_provider.provider_name = "Anthropic".into();
+        let models = [primary, alternate, other_provider];
+
+        let rows = build_rows(&models, &[], &ModelTab::Favorites, "shared model");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            models[0].display_qualifier(&models).as_deref(),
+            Some("research/primary")
+        );
+        assert_eq!(
+            models[2].display_qualifier(&models).as_deref(),
+            Some("Anthropic")
+        );
+        let rows = build_rows(&models, &[], &ModelTab::Favorites, "research/alternate");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(models[rows[0].index].id, "research/alternate");
+        assert!(rows[0].highlights.is_empty());
+    }
+
+    #[test]
     fn highlights_are_relative_to_the_model_name() {
         let models = catalog();
         let rows = build_rows(
@@ -753,8 +775,9 @@ mod tests {
         cx.update(|_, cx| {
             let chosen = chosen.clone();
             cx.subscribe(&owner, move |_, event, _| {
-                if let ModelPickerEvent::Picked { provider, id } = event {
-                    *chosen.borrow_mut() = Some((provider.clone(), id.clone()));
+                if let ModelPickerEvent::Picked(model) = event {
+                    *chosen.borrow_mut() =
+                        Some((model.provider.clone(), model.id.clone(), model.name.clone()));
                 }
             })
             .detach();
@@ -765,7 +788,11 @@ mod tests {
         cx.simulate_click(row.center(), Modifiers::default());
         assert_eq!(
             *chosen.borrow(),
-            Some(("anthropic".to_owned(), "writer".to_owned()))
+            Some((
+                "anthropic".to_owned(),
+                "writer".to_owned(),
+                "Writer".to_owned()
+            ))
         );
     }
 
@@ -803,7 +830,7 @@ mod tests {
                 picked.borrow_mut().push(match event {
                     ModelPickerEvent::FocusEffort => "effort".to_owned(),
                     ModelPickerEvent::OpenProviders => "providers".to_owned(),
-                    ModelPickerEvent::Picked { id, .. } => id.clone(),
+                    ModelPickerEvent::Picked(model) => model.id.clone(),
                     ModelPickerEvent::Dismissed => "dismissed".to_owned(),
                 });
             })

@@ -3,14 +3,19 @@
 //! [`Picker`] owns the query field, the scrolling list and the selection keys.
 
 use gpui::{
-    actions, div, list, prelude::*, px, AnyElement, App, ClickEvent, Context, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable, KeyBinding, ListAlignment, ListSizingBehavior, ListState,
-    Pixels, SharedString, Subscription, Window,
+    actions, div, list, prelude::*, px, AnyElement, App, ClickEvent, Context, DismissEvent, Div,
+    Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, ListAlignment, ListSizingBehavior,
+    ListState, Rems, SharedString, Subscription, Window,
 };
 
 use crate::{
+    components::{icon, Button, ButtonStyle, KeyBinding as Shortcut, Label, LabelColor, Tooltip},
     text_input::{TextInput, TextInputEvent},
-    theme::{self, ActiveThemeExt},
+    theme::{
+        elevated,
+        sizes::{PICKER_MAX_HEIGHT, PICKER_QUERY_HEIGHT, PICKER_WIDTH},
+        ActiveThemeExt, ButtonSize, DynamicSpacing, Elevation, IconSize, LabelSize, Theme,
+    },
 };
 
 actions!(
@@ -114,7 +119,7 @@ pub struct Picker<D: PickerDelegate> {
     pub delegate: D,
     query: Entity<TextInput>,
     list_state: ListState,
-    max_height: Option<Pixels>,
+    max_height: Option<Rems>,
     _subscription: Subscription,
 }
 
@@ -151,7 +156,7 @@ impl<D: PickerDelegate> Picker<D> {
     }
 
     /// Cap the height of the list; it shrinks below this to fit few items.
-    pub fn max_height(mut self, height: Pixels) -> Self {
+    pub fn max_height(mut self, height: Rems) -> Self {
         self.max_height = Some(height);
         self
     }
@@ -363,6 +368,7 @@ impl<D: PickerDelegate> Render for Picker<D> {
         let sidebar = self.delegate.render_sidebar(window, cx);
         let search_icon = self.delegate.search_icon();
         let search_focused = self.query.focus_handle(cx).is_focused(window);
+        let spacing = |token| theme.spacing(token);
         let column = div()
             .key_context(KEY_CONTEXT)
             .min_w_0()
@@ -380,41 +386,19 @@ impl<D: PickerDelegate> Render for Picker<D> {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .px(px(8.))
-                    .py(px(6.))
+                    .h(PICKER_QUERY_HEIGHT)
+                    .px(spacing(DynamicSpacing::Base08) + spacing(DynamicSpacing::Base02))
+                    .gap(spacing(DynamicSpacing::Base06))
                     .border_b_1()
-                    .border_color(theme.hairline())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .h(px(32.))
-                            .px(px(8.))
-                            .gap(px(6.))
-                            .rounded(theme::RADIUS_MD)
-                            .border_1()
-                            .border_color(if search_focused {
-                                theme.text_accent
-                            } else {
-                                theme.control_border()
-                            })
-                            .bg(theme.control_fill())
-                            .overflow_hidden()
-                            .when(search_icon, |row| {
-                                row.child(crate::components::icon(
-                                    "search",
-                                    px(16.),
-                                    if search_focused {
-                                        theme.text
-                                    } else {
-                                        theme.text_muted
-                                    },
-                                ))
-                            })
-                            .child(div().flex_1().min_w_0().child(self.query.clone())),
-                    ),
+                    .border_color(if search_focused {
+                        theme.border_focused
+                    } else {
+                        theme.border_variant
+                    })
+                    .when(search_icon, |row| {
+                        row.child(icon("search", IconSize::Medium.rems(), theme.text_muted))
+                    })
+                    .child(div().flex_1().min_w_0().child(self.query.clone())),
             )
             .children(header)
             .when(match_count > 0, |picker| {
@@ -429,7 +413,7 @@ impl<D: PickerDelegate> Render for Picker<D> {
                         .flex_col()
                         .flex_grow(1.)
                         .min_h_0()
-                        .pt(px(4.))
+                        .pt(spacing(DynamicSpacing::Base04))
                         .when_some(self.max_height, |items, height| items.max_h(height))
                         .overflow_hidden()
                         .child(
@@ -441,7 +425,7 @@ impl<D: PickerDelegate> Render for Picker<D> {
                             )
                             .with_sizing_behavior(ListSizingBehavior::Infer)
                             .flex_grow(1.)
-                            .mb(px(6.)),
+                            .mb(spacing(DynamicSpacing::Base06)),
                         ),
                 )
             })
@@ -450,26 +434,28 @@ impl<D: PickerDelegate> Render for Picker<D> {
                     div()
                         .flex()
                         .items_center()
-                        .h(px(36.))
-                        .mx(px(6.))
-                        .mb(px(6.))
-                        .px(px(10.))
-                        .text_size(theme::TEXT_SMALL)
+                        .h(PICKER_QUERY_HEIGHT)
+                        .mx(spacing(DynamicSpacing::Base06))
+                        .mb(spacing(DynamicSpacing::Base06))
+                        .px(spacing(DynamicSpacing::Base08))
+                        .text_size(LabelSize::Small.rems())
                         .text_color(theme.text_muted)
                         .when(search_icon, |row| row.justify_center().text_center())
                         .child(text)
                 }))
             })
-            .when_some(footer, |picker, footer| {
-                picker.child(
-                    div()
-                        .px(px(8.))
-                        .py(px(6.))
-                        .border_t_1()
-                        .border_color(theme.hairline())
-                        .child(footer),
-                )
-            });
+            .child(
+                div()
+                    .flex_none()
+                    .px(spacing(DynamicSpacing::Base06))
+                    .py(spacing(DynamicSpacing::Base06))
+                    .border_t_1()
+                    .border_color(theme.border_variant)
+                    .child(
+                        footer
+                            .unwrap_or_else(|| self.shortcut_footer(&theme, cx).into_any_element()),
+                    ),
+            );
         match sidebar {
             Some(rail) => div()
                 .flex()
@@ -481,6 +467,67 @@ impl<D: PickerDelegate> Render for Picker<D> {
                 .into_any_element(),
             None => column.into_any_element(),
         }
+    }
+}
+
+pub(crate) fn surface(theme: &Theme, window: &Window) -> Div {
+    let viewport = window.viewport_size();
+    let margin = theme
+        .spacing(DynamicSpacing::Base08)
+        .to_pixels(window.rem_size());
+    elevated(Elevation::ModalSurface, theme)
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .w(PICKER_WIDTH)
+        .max_w((viewport.width - margin * 2.).max(px(0.)))
+        .max_h(PICKER_MAX_HEIGHT)
+}
+
+impl<D: PickerDelegate> Picker<D> {
+    fn shortcut_footer(&self, theme: &Theme, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(theme.spacing(DynamicSpacing::Base08))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.spacing(DynamicSpacing::Base04))
+                    .child(Shortcut::new("up down").render(theme))
+                    .child(
+                        Label::new("Navigate")
+                            .size(LabelSize::Small)
+                            .color(LabelColor::Muted)
+                            .render(theme),
+                    ),
+            )
+            .child(
+                Button::new("select-match", "Select")
+                    .style(ButtonStyle::Transparent)
+                    .size(ButtonSize::Compact)
+                    .label_size(LabelSize::Small)
+                    .keybinding(Shortcut::new("enter"))
+                    .disabled(self.delegate.selected_index() >= self.delegate.match_count())
+                    .on_click(cx.listener(|picker, _, window, cx| picker.confirm(window, cx)))
+                    .render(theme)
+                    .tooltip(
+                        Tooltip::new("Select match")
+                            .keybinding(Shortcut::new("enter"))
+                            .build(),
+                    ),
+            )
+            .child(
+                Button::new("dismiss-picker", "Dismiss")
+                    .style(ButtonStyle::Transparent)
+                    .size(ButtonSize::Compact)
+                    .label_size(LabelSize::Small)
+                    .keybinding(Shortcut::new("escape"))
+                    .on_click(cx.listener(|picker, _, window, cx| picker.cancel(window, cx)))
+                    .render(theme),
+            )
     }
 }
 
