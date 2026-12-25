@@ -298,24 +298,20 @@ impl Workspace {
     }
 
     fn open_surfaces(&self, cx: &gpui::App) -> Vec<SurfaceTab> {
-        self.available_surfaces(self.compare.is_none(), cx)
-    }
-
-    fn available_surfaces(&self, show_project: bool, cx: &gpui::App) -> Vec<SurfaceTab> {
-        let project = show_project && self.active_project(cx).is_some();
+        let project = self.active_project(cx).is_some();
         let open = |tab: &SurfaceTab| match tab {
             SurfaceTab::Terminal => self.panel_terminal_open,
             SurfaceTab::Diff => project && self.diff_open,
             SurfaceTab::Files => project && self.surface_tools.files_open,
-            SurfaceTab::Browser(id) => show_project && self.surface_tools.browsers.contains_key(id),
-            SurfaceTab::Device(id) => show_project && self.surface_tools.devices.contains_key(id),
+            SurfaceTab::Browser(id) => self.surface_tools.browsers.contains_key(id),
+            SurfaceTab::Device(id) => self.surface_tools.devices.contains_key(id),
             SurfaceTab::File(id) => self
                 .surface_tools
                 .previews
                 .get(id)
-                .is_some_and(|view| project || (show_project && view.read(cx).is_attachment())),
+                .is_some_and(|view| project || view.read(cx).is_attachment()),
             SurfaceTab::NewSideChat => false,
-            SurfaceTab::SideChat(id) => show_project && self.threads.contains_key(id),
+            SurfaceTab::SideChat(id) => self.threads.contains_key(id),
             SurfaceTab::Plugin(id) => self.surface_tools.plugins.contains_key(id),
         };
         let mut tabs: Vec<_> = self
@@ -919,7 +915,7 @@ impl Workspace {
     }
 
     pub(super) fn snapshot_thread_panel(&self, cx: &gpui::App) -> ThreadPanelState {
-        let tabs = self.available_surfaces(true, cx);
+        let tabs = self.open_surfaces(cx);
         ThreadPanelState {
             display: self.panel_display,
             selected: RightPanelTabs::new(tabs.clone(), self.surface_tab)

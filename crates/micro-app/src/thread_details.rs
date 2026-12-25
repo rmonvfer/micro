@@ -134,7 +134,6 @@ enum Action {
     SaveScript,
     OpenServer(u16),
     Run(Automation),
-    Related(Entity<Thread>),
     SideChat(Entity<Thread>, bool),
     Child(String, bool),
     Parent(String),
@@ -155,7 +154,6 @@ enum WorkspaceAction {
     Usage,
     Script(String),
     Run(Automation),
-    Related(Entity<Thread>),
     SideChat(Entity<Thread>, bool),
     Child(String, bool),
     Parent(String),
@@ -263,7 +261,6 @@ pub(super) struct ThreadDetails {
     popover_open: bool,
     context_at: Option<Point<Pixels>>,
     viewport: Size<Pixels>,
-    related: Vec<Entity<Thread>>,
     side_chats: Vec<SideChatRow>,
     plugin_blocks: std::collections::HashMap<String, Entity<crate::plugin::PluginView>>,
     plugin_block_props: std::collections::HashMap<String, serde_json::Value>,
@@ -283,13 +280,6 @@ impl Workspace {
         let Some(thread) = self.active.clone() else {
             return div().into_any_element();
         };
-        let related = thread
-            .read(cx)
-            .state
-            .attempt
-            .as_ref()
-            .map(|a| self.run_threads(&a.run, cx))
-            .unwrap_or_default();
         let parent_title = thread
             .read(cx)
             .state
@@ -347,9 +337,6 @@ impl Workspace {
                         WorkspaceAction::PullRequest => workspace.open_pull_request(window, cx),
                         WorkspaceAction::Usage => workspace.open_usage(window, cx),
                         WorkspaceAction::Run(a) => workspace.run_automation(a, window, cx),
-                        WorkspaceAction::Related(thread) => {
-                            workspace.activate(thread.clone(), window, cx)
-                        }
                         WorkspaceAction::SideChat(thread, alternate) => {
                             workspace.open_side_thread(thread.clone(), *alternate, window, cx)
                         }
@@ -376,8 +363,7 @@ impl Workspace {
         }
         let view = self.thread_details.as_ref().unwrap().0.clone();
         let current = view.read(cx);
-        if current.related != related
-            || current.side_chats != side_chats
+        if current.side_chats != side_chats
             || current.parent_title != parent_title
             || current.available_height != available_height
             || current.popover_open != popover_open
@@ -388,7 +374,6 @@ impl Workspace {
                 }
                 details.popover_open = popover_open;
                 details.available_height = available_height;
-                details.related = related;
                 details.side_chats = side_chats;
                 details.parent_title = parent_title;
                 cx.notify();
@@ -443,7 +428,6 @@ impl ThreadDetails {
             popover_open: false,
             context_at: None,
             viewport: window.viewport_size(),
-            related: Vec::new(),
             side_chats: Vec::new(),
             plugin_blocks: std::collections::HashMap::new(),
             plugin_block_props: std::collections::HashMap::new(),
@@ -665,7 +649,6 @@ impl ThreadDetails {
                     }
                     Action::Run(a) => WorkspaceAction::Run(a),
                     Action::Script(s) => WorkspaceAction::Script(s),
-                    Action::Related(t) => WorkspaceAction::Related(t),
                     Action::SideChat(t, alternate) => WorkspaceAction::SideChat(t, alternate),
                     Action::Child(id, alternate) => WorkspaceAction::Child(id, alternate),
                     Action::Parent(id) => WorkspaceAction::Parent(id),

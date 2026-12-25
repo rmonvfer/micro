@@ -497,9 +497,6 @@ impl ChatHeader<'_> {
             compact: self.compact,
         }
         .frame(theme);
-        if self.workspace.compare.is_some() {
-            return ParentBreadcrumbFit::wrap(None, breadcrumb.child("Compare attempts"));
-        }
         let Some(active) = self.workspace.active.as_ref() else {
             return ParentBreadcrumbFit::wrap(None, breadcrumb);
         };

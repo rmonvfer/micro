@@ -345,13 +345,11 @@ impl Render for Workspace {
         let view = active_id
             .and_then(|id| self.views.get(&id))
             .map(|(view, _)| view.clone());
-        let compare = self.compare.as_ref().map(|(compare, _)| compare.clone());
         let plugin_page = self.plugin_page.as_ref().map(|(_, view, _)| view.clone());
-        let content: AnyElement = match (plugin_page, compare, view.clone()) {
-            (Some(plugin_view), _, _) => plugin_view.into_any_element(),
-            (None, Some(compare), _) => compare.into_any_element(),
-            (None, None, Some(view)) => view.into_any_element(),
-            (None, None, None) => div()
+        let content: AnyElement = match (plugin_page, view.clone()) {
+            (Some(plugin_view), _) => plugin_view.into_any_element(),
+            (None, Some(view)) => view.into_any_element(),
+            (None, None) => div()
                 .size_full()
                 .flex()
                 .flex_col()
@@ -488,9 +486,9 @@ impl Render for Workspace {
             ))
         } else {
             self.render_surface_panel(
-                self.diff.clone().filter(|_| {
-                    self.diff_open && self.compare.is_none() && self.active_project(cx).is_some()
-                }),
+                self.diff
+                    .clone()
+                    .filter(|_| self.diff_open && self.active_project(cx).is_some()),
                 active_id
                     .and_then(|id| self.terminal_surface(id, TerminalDock::Right))
                     .filter(|_| self.panel_terminal_open),
@@ -563,14 +561,12 @@ impl Render for Workspace {
         self.details_presentation =
             DetailsPresentation::for_canvas(details_width, chat_height, details_card_width);
         let details_inline = self.details_presentation == DetailsPresentation::Inline;
-        if details_inline || panel_maximized || maximized || settings_open || self.compare.is_some()
-        {
+        if details_inline || panel_maximized || maximized || settings_open {
             self.details_popover_open = false;
         }
         let details_open = !settings_open
             && !maximized
             && !panel_maximized
-            && self.compare.is_none()
             && self.active.as_ref().is_some_and(|thread| {
                 if details_inline {
                     !thread.read(cx).state.details_hidden
@@ -583,8 +579,7 @@ impl Render for Workspace {
             && !settings_open
             && !details_inline
             && !panel_maximized
-            && !maximized
-            && self.compare.is_none();
+            && !maximized;
         let popover_progress = self.details_motion.frame(
             details_open && !details_inline,
             if animate_details { 150 } else { 0 },

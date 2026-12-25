@@ -216,7 +216,7 @@ pub fn popover(_radius: Pixels, theme: &Theme) -> Div {
 }
 
 /// A muted line naming what follows.
-pub fn caption(text: impl Into<SharedString>, theme: &Theme) -> Div {
+fn caption(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div()
         .flex()
         .items_center()

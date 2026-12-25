@@ -16,18 +16,16 @@ pub(super) struct SideChats {
 
 impl Workspace {
     pub(super) fn can_start_side_chat(&self, cx: &gpui::App) -> bool {
-        self.compare.is_none()
-            && self.active.as_ref().is_some_and(|thread| {
-                let state = &thread.read(cx).state;
-                state.delegated_by.is_none()
-                    && state.side_chat.is_none()
-                    && !self.surface_tools.side_chats.forking.contains(&state.key)
-            })
+        self.active.as_ref().is_some_and(|thread| {
+            let state = &thread.read(cx).state;
+            state.delegated_by.is_none()
+                && state.side_chat.is_none()
+                && !self.surface_tools.side_chats.forking.contains(&state.key)
+        })
     }
 
     pub(crate) fn side_chat_visible(&self, id: TabId, cx: &gpui::App) -> bool {
-        self.compare.is_none()
-            && self.threads.contains_key(&id)
+        self.threads.contains_key(&id)
             && self.active.as_ref().is_some_and(|parent| {
                 tab_id(parent) != id
                     && self.surface_tools.side_chats.parents.get(&id)
@@ -36,7 +34,7 @@ impl Workspace {
     }
 
     pub(crate) fn can_open_side_chat(&self, thread: &Entity<Thread>) -> bool {
-        self.compare.is_none() && self.active.as_ref().is_some_and(|parent| parent != thread)
+        self.active.as_ref().is_some_and(|parent| parent != thread)
     }
 
     pub(crate) fn open_side_chat(

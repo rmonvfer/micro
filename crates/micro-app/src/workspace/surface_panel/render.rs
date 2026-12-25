@@ -9,7 +9,7 @@ impl Workspace {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let has_project = self.compare.is_none() && self.active_project(cx).is_some();
+        let has_project = self.active_project(cx).is_some();
         let side_chat = self.can_start_side_chat(cx);
         div()
             .id("surface-launcher")
@@ -142,7 +142,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (menu, position) = self.surface_tools.menu?;
-        let has_project = self.active_project(cx).is_some() && self.compare.is_none();
+        let has_project = self.active_project(cx).is_some();
         let side_chat = self.can_start_side_chat(cx);
         let body = crate::components::menu_surface(theme)
             .id("surface-menu")

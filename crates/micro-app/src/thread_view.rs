@@ -57,7 +57,6 @@ use gpui::{
 use micro_types::{clamp_thinking_level, ThinkingLevel};
 
 use crate::{
-    compare_view::{attempt_letter, MAX_ATTEMPTS},
     components::{icon, icon_button, spinner, tooltip, ChatLane, RowIcon},
     composer::{Composer, ComposerEvent, PromptHistory},
     composer_menus::{
@@ -93,12 +92,8 @@ const COMPOSER_MIN_TEXT_HEIGHT: f32 = 46.;
 const COMPOSER_RADIUS: f32 = 10.;
 const TOOLBAR_PADDING: f32 = 8.;
 const SEND_SIZE: f32 = 30.;
-/// How far popovers sit in from the card's sides, to line up with the
-/// chips that open them.
-const POPOVER_INSET: f32 = TOOLBAR_PADDING + 1. + SEND_SIZE + 4.;
 const EFFORT_WIDTH: f32 = 192.;
 const ACCESS_WIDTH: f32 = 288.;
-const ATTEMPTS_WIDTH: f32 = 264.;
 /// Side of an image attached in the composer.
 const ATTACHMENT_SIZE: f32 = 48.;
 
@@ -123,12 +118,6 @@ pub enum ThreadViewEvent {
         text: String,
         images: Vec<usize>,
         files: Vec<PathBuf>,
-    },
-    /// Run a prompt as parallel attempts, each in a worktree of its own,
-    /// one per model; `None` is micro's default model.
-    RunAttempts {
-        prompt: Prompt,
-        models: Vec<Option<(String, String)>>,
     },
 }
 
@@ -200,14 +189,10 @@ pub struct ThreadView {
     loading_attachment_paths: bool,
     mention: Option<MentionMatches>,
     history: PromptHistory,
-    /// The thread works in a git repository, so prompts can run as
-    /// parallel attempts in worktrees.
+    /// The thread works in a git repository, so its branch is shown.
     in_repository: bool,
     embedded: bool,
     local_branch: Option<String>,
-    /// The model of each attempt the next prompt runs as; `None` keeps
-    /// the thread's model. One entry sends the prompt here as usual.
-    attempt_models: Vec<Option<(String, String)>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -432,7 +417,6 @@ impl ThreadView {
             in_repository,
             embedded: false,
             local_branch,
-            attempt_models: vec![None],
             _subscriptions: subscriptions,
         };
         view.restore_draft(cx);
@@ -704,16 +688,6 @@ impl ThreadView {
                 images,
                 files,
             };
-            if self.in_repository && !self.embedded && self.attempt_models.len() > 1 {
-                let current = self.thread.read(cx).state.model.clone();
-                let models = std::mem::replace(&mut self.attempt_models, vec![None])
-                    .into_iter()
-                    .map(|model| model.or_else(|| current.clone()))
-                    .collect();
-                cx.emit(ThreadViewEvent::RunAttempts { prompt, models });
-                cx.notify();
-                return;
-            }
             let queue_by_default = SettingsStore::get(cx).queue_followups;
             self.thread.update(cx, |thread, cx| {
                 thread.submit_composer_prompt(prompt, queue_by_default, alternate, cx)
@@ -1025,11 +999,7 @@ impl ThreadView {
         }
         let commands = thread.composer_commands();
         if matches!(self.menu, Some(Menu::Add)) {
-            return Some(add_palette(
-                commands,
-                thread.context_used(),
-                (self.in_repository && !self.embedded).then_some(self.attempt_models.len()),
-            ));
+            return Some(add_palette(commands, thread.context_used()));
         }
         if self.palette_dismissed.as_deref() == Some(text) {
             return None;
@@ -1166,10 +1136,6 @@ impl ThreadView {
                 self.close_menu(window, cx);
                 self.pick_attachments(matches!(action, PaletteAction::AttachFolder), window, cx);
             }
-            PaletteAction::Attempts => {
-                self.menu = Some(Menu::Attempts);
-                cx.notify();
-            }
             PaletteAction::Prefix(prefix) => {
                 self.menu = None;
                 self.composer.update(cx, |composer, cx| {
@@ -1240,7 +1206,6 @@ impl ThreadView {
                 self.access_preview = None;
                 window.focus(&self.access_focus, cx);
             }
-            MenuAnchor::Attempts => self.menu = Some(Menu::Attempts),
             MenuAnchor::Model => self.open_models(window, cx),
         }
         self.refresh_palette(false, cx);
@@ -1250,7 +1215,7 @@ impl ThreadView {
         let Some(menu) = self.menu.take() else {
             return;
         };
-        if matches!(menu, Menu::Access | Menu::Models(_) | Menu::AttemptModel(_)) {
+        if matches!(menu, Menu::Access | Menu::Models(_)) {
             window.focus(&self.composer.focus_handle(cx), cx);
         }
         self.model_picker_subscription = None;
@@ -1309,62 +1274,6 @@ impl ThreadView {
         ));
         self.menu = Some(Menu::Models(picker));
         cx.notify();
-    }
-
-    /// Set how many attempts the next prompt runs as, keeping the models
-    /// already chosen for the attempts that remain.
-    fn set_attempt_count(&mut self, count: usize, cx: &mut Context<Self>) {
-        self.attempt_models
-            .resize(count.clamp(1, MAX_ATTEMPTS), None);
-        cx.notify();
-    }
-
-    /// Open the model list for one attempt; picking returns to the attempts.
-    fn open_attempt_model(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self
-            .attempt_models
-            .get(index)
-            .cloned()
-            .flatten()
-            .or_else(|| self.thread.read(cx).state.model.clone());
-        let picker = cx.new(|cx| ModelPicker::new(current, window, cx));
-        window.focus(&picker.focus_handle(cx), cx);
-        self.model_picker_subscription = Some(cx.subscribe_in(
-            &picker,
-            window,
-            move |this, _, event: &ModelPickerEvent, window, cx| {
-                if matches!(event, ModelPickerEvent::OpenProviders) {
-                    this.close_menu(window, cx);
-                    window.dispatch_action(Box::new(crate::workspace::OpenProviders), cx);
-                    return;
-                }
-                if matches!(event, ModelPickerEvent::FocusEffort) {
-                    return;
-                }
-                if let ModelPickerEvent::Picked { provider, id } = event
-                    && let Some(model) = this.attempt_models.get_mut(index)
-                {
-                    *model = Some((provider.clone(), id.clone()));
-                }
-                this.model_picker_subscription = None;
-                this.menu = Some(Menu::Attempts);
-                window.focus(&this.composer.focus_handle(cx), cx);
-                cx.notify();
-            },
-        ));
-        self.menu = Some(Menu::AttemptModel(picker));
-        cx.notify();
-    }
-
-    /// What an attempt's model is called: the thread's own model by its
-    /// name, any other by its id.
-    fn attempt_model_name(&self, model: Option<&(String, String)>, cx: &App) -> String {
-        let thread = self.thread.read(cx);
-        let own = thread.state.model.as_ref();
-        match model {
-            Some((_, id)) if model != own => id.clone(),
-            _ => thread.model_label().to_owned(),
-        }
     }
 
     fn markdown_for(&mut self, key: (usize, usize), text: &str) -> Rc<Markdown> {

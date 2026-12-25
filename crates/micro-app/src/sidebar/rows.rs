@@ -309,8 +309,6 @@ impl Workspace {
         let label = SharedString::from(group.name.clone());
         let count = group.tabs().len();
         let drop_zone = self.drop_zone(DropTarget::Group(id), cx);
-        let comparable = self.comparable_run(id, cx);
-        let text = theme.text;
 
         div()
             .id(("group", id.element_id()))
@@ -415,24 +413,6 @@ impl Workspace {
                     .child(label)
                     .into_any_element(),
             })
-            // Once every attempt of a run is done, the run offers to be
-            // compared.
-            .children(comparable.map(|run| {
-                div()
-                    .id(("group-compare", id.element_id()))
-                    .flex_none()
-                    .px(px(6.))
-                    .rounded(theme::RADIUS_MD)
-                    .cursor_pointer()
-                    .text_size(theme::TEXT_SMALL)
-                    .text_color(theme.text_muted)
-                    .hover(move |style| style.text_color(text))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.open_compare(run.clone(), window, cx);
-                    }))
-                    .child("Compare")
-            }))
             // The thread count shows at rest, the menu button on hover.
             .child(
                 div()
@@ -969,20 +949,5 @@ impl Workspace {
                     .child(contents),
             )
             .into_any_element()
-    }
-
-    /// The run a group holds, once all of its attempts are done and while
-    /// it is not already being compared.
-    pub(super) fn comparable_run(&self, group: GroupId, cx: &gpui::App) -> Option<String> {
-        let run = self.group_run(group, cx)?;
-        let threads = self.run_threads(&run, cx);
-        let settled = threads.len() > 1
-            && threads.iter().all(|thread| {
-                let thread = thread.read(cx);
-                !thread.is_running()
-                    && thread.status != ThreadStatus::Starting
-                    && !thread.needs_answer()
-            });
-        (settled && self.compared_run(cx).as_deref() != Some(run.as_str())).then_some(run)
     }
 }

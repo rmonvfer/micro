@@ -136,7 +136,7 @@ impl Workspace {
             div()
                 .flex()
                 .flex_col()
-                .when(self.compare.is_none() && self.active.is_some(), |menu| {
+                .when(self.active.is_some(), |menu| {
                     menu.child(
                         menu_item(
                             "open-child-in-panel",

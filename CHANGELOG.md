@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Removed
+
+- Remove parallel attempts and the compare page from the desktop app. Threads created as attempts stay as worktree threads.
+
 ## [0.2.12] - 2026-10-11
 
 ### Added

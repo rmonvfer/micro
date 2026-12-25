@@ -33,13 +33,8 @@ use gpui::{
 use anyhow::Context as _;
 
 use crate::{
-    compare_view::{
-        self, attempt_letter, attempt_title, run_members, run_title, worktree_label, CompareEvent,
-        CompareView,
-    },
     components::{icon, icon_button, toolbar_button, ChatLane},
     diff_view::{DiffView, DiffViewEvent},
-    engine::Prompt,
     git::{self, Worktree, WorktreeOptions},
     notifications,
     process_info::shorten_home,
@@ -48,7 +43,7 @@ use crate::{
     settings_page::{SettingsPage, SettingsPageEvent},
     sidebar::SidebarDrop,
     store::{
-        self, AppState, Attempt, EntryState, GroupState, PanelDisplay, SavedThread, TerminalDock,
+        self, AppState, EntryState, GroupState, PanelDisplay, SavedThread, TerminalDock,
         ThreadPanelState, ThreadState,
     },
     tabs::{Entry, GroupId, Row, TabDestination, TabId, TabLayout, TabStyle},
@@ -174,8 +169,6 @@ pub struct Workspace {
     /// Active plugin page, while open in place of the thread.
     pub(crate) plugin_page: Option<(String, Entity<crate::plugin::PluginView>, Subscription)>,
     device_setup: Option<DeviceSetupOverlay>,
-    /// The attempts of a run side by side, while open in place of the thread.
-    compare: Option<(Entity<CompareView>, Subscription)>,
     /// The list of micro's saved sessions, while it is open.
     session_picker: Option<(Entity<SessionPicker>, Subscription)>,
     /// Threads that finished or asked something while out of view.
@@ -364,7 +357,6 @@ impl Workspace {
             settings_page: None,
             plugin_page: None,
             device_setup: None,
-            compare: None,
             session_picker: None,
             unread: HashSet::new(),
             sidebar_open: true,
@@ -733,9 +725,6 @@ impl Workspace {
                         ThreadViewEvent::ChooseProject(position) => {
                             this.open_context_menu(MenuKind::NewThread, *position, cx);
                         }
-                        ThreadViewEvent::RunAttempts { prompt, models } => {
-                            this.run_attempts(&thread, prompt.clone(), models.clone(), window, cx)
-                        }
                     }
                 });
                 self.views.insert(id, (view.clone(), subscription));
@@ -758,7 +747,6 @@ impl Workspace {
         }
         self.settings_page = None;
         self.plugin_page = None;
-        self.compare = None;
         let switching = self.active.as_ref() != Some(&thread);
         if switching {
             self.device_setup = None;
@@ -987,7 +975,7 @@ impl Workspace {
                 }
                 SettingsPageEvent::OpenChanges => {
                     this.close_settings(window, cx);
-                    if this.active_project(cx).is_some() && this.compare.is_none() {
+                    if this.active_project(cx).is_some() {
                         this.select_surface(SurfaceTab::Diff, window, cx);
                     }
                 }
@@ -1381,12 +1369,6 @@ impl Workspace {
         self.terminals.retain(|(owner, _), _| *owner != id);
         self.thread_subscriptions.remove(&id);
         self.unread.remove(&id);
-        if let Some((compare, _)) = &self.compare {
-            compare.update(cx, |compare, cx| compare.remove(id, cx));
-            if compare.read(cx).is_empty() {
-                self.compare = None;
-            }
-        }
         self.close_thread_browsers(thread, cx);
         self.drop_thread_surfaces(thread, cx);
         self.threads.remove(&tab_id(thread));
@@ -1537,7 +1519,7 @@ impl Workspace {
     }
 
     fn toggle_diff(&mut self, _: &ToggleDiff, window: &mut Window, cx: &mut Context<Self>) {
-        if self.compare.is_some() || self.active_project(cx).is_none() {
+        if self.active_project(cx).is_none() {
             return;
         }
         if self.diff_open

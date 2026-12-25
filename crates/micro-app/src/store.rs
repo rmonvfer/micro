@@ -355,9 +355,6 @@ pub struct ThreadState {
     /// How freely the agent may act; micro's settings decide when unset.
     #[serde(default)]
     pub access: Option<Access>,
-    /// The run of parallel attempts this thread is one of.
-    #[serde(default)]
-    pub attempt: Option<Attempt>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -368,16 +365,6 @@ pub struct SideChatOrigin {
     /// The checkout shared with the parent without owning its worktree.
     pub cwd: PathBuf,
     pub started: bool,
-}
-
-/// One of several threads sent the same prompt side by side, each in its
-/// own worktree, so their results can be compared and one picked.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attempt {
-    /// Shared by every attempt of the run.
-    pub run: String,
-    /// The attempt's place in the run: 'A', 'B', …
-    pub letter: char,
 }
 
 impl ThreadState {
@@ -400,7 +387,6 @@ impl ThreadState {
             chat: false,
             details_hidden: false,
             model: None,
-            attempt: None,
             created_at: now,
             updated_at: now,
         }
@@ -517,10 +503,6 @@ mod tests {
             repository: "/tmp/repo".into(),
         });
         worktree.state.model = Some(("anthropic".into(), "claude".into()));
-        worktree.state.attempt = Some(Attempt {
-            run: "r1".into(),
-            letter: 'B',
-        });
         let state = AppState {
             recent_projects: vec!["/tmp/repo".into(), "/tmp/other".into()],
             entries: vec![
@@ -580,12 +562,18 @@ mod tests {
     }
 
     #[test]
-    fn threads_saved_without_an_attempt_load_as_single_threads() {
-        let state: ThreadState = serde_json::from_str(
-            r#"{"key": "t1", "title": "Fix", "created_at": 1, "updated_at": 2}"#,
-        )
-        .unwrap();
-        assert_eq!(state.attempt, None);
+    fn a_thread_saved_as_an_attempt_loads_as_a_worktree_thread() {
+        let mut thread = saved("/tmp/repo", "Refactor", TabStyle::default()).state;
+        thread.worktree = Some(Worktree {
+            path: "/tmp/repo-worktrees/refactor".into(),
+            branch: "harness/refactor".into(),
+            base: "main".into(),
+            repository: "/tmp/repo".into(),
+        });
+        let mut json = serde_json::to_value(&thread).unwrap();
+        json["attempt"] = serde_json::json!({ "run": "r1", "index": 1 });
+        let thread: ThreadState = serde_json::from_value(json).unwrap();
+        assert!(thread.worktree.is_some());
     }
 
     #[test]

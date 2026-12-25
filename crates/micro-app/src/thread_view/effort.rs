@@ -238,7 +238,6 @@ impl ThreadView {
     pub(super) fn render_model_menu(
         &self,
         picker: &Entity<ModelPicker>,
-        main: bool,
         window: &Window,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -248,7 +247,7 @@ impl ThreadView {
         let available = (viewport.height - theme::TITLEBAR_HEIGHT - px(16.)).max(px(0.));
         let height = if stacked { px(480.) } else { px(346.) };
         let access = self.thread.read(cx).access();
-        let footer_height = if main { px(41.) } else { px(0.) };
+        let footer_height = px(41.);
         let body = div()
             .flex()
             .min_h_0()
@@ -262,9 +261,7 @@ impl ThreadView {
                 }))
             })
             .child(picker.clone())
-            .when(main, |body| {
-                body.child(self.effort_column(stacked, theme, window, cx))
-            });
+            .child(self.effort_column(stacked, theme, window, cx));
         let card = composer_menus::popover(theme::RADIUS_LG, theme)
             .id("model-menu")
             .debug_selector(|| "model-menu".into())
@@ -273,85 +270,76 @@ impl ThreadView {
             .aria_label("Model picker")
             .occlude()
             .overflow_hidden()
-            .w(px(if main && !stacked {
-                360. + EFFORT_WIDTH
-            } else {
-                360.
-            })
-            .min((viewport.width - px(16.)).max(px(0.))))
+            .w(px(if !stacked { 360. + EFFORT_WIDTH } else { 360. })
+                .min((viewport.width - px(16.)).max(px(0.))))
             .on_mouse_down_out(
                 cx.listener(|this, _: &MouseDownEvent, window, cx| this.dismiss_menu(window, cx)),
             )
             .child(body)
-            .when(main, |card| {
-                card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .flex_none()
-                        .h(footer_height)
-                        .px(px(12.))
-                        .border_t_1()
-                        .border_color(theme.hairline())
-                        .bg(theme
-                            .menu_surface()
-                            .blend(theme.muted_surface().opacity(0.4)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .flex_none()
+                    .h(footer_height)
+                    .px(px(12.))
+                    .border_t_1()
+                    .border_color(theme.hairline())
+                    .bg(theme
+                        .menu_surface()
+                        .blend(theme.muted_surface().opacity(0.4)))
+                    .child(
+                        super::composer_controls::composer_control(
+                            "picker-permissions",
+                            "Permissions",
+                            self.picker_permissions_open,
+                            true,
+                            theme,
+                        )
+                        .track_focus(&self.picker_permissions_trigger)
+                        .debug_selector(|| "picker-permissions".into())
+                        .aria_label(format!(
+                            "Permissions: {}",
+                            access.map_or("Permissions", Access::label)
+                        ))
+                        .h(px(28.))
+                        .px(px(8.))
+                        .gap(px(6.))
+                        .text_color(if self.picker_permissions_open {
+                            theme.text
+                        } else {
+                            theme.text_muted
+                        })
+                        .rounded(theme::RADIUS_MD)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.toggle_picker_permissions(window, cx)
+                        }))
+                        .on_key_down(cx.listener(|this, key: &gpui::KeyDownEvent, window, cx| {
+                            match key.keystroke.key.as_str() {
+                                "escape" => this.close_menu(window, cx),
+                                "up" | "enter" | "space" => {
+                                    this.toggle_picker_permissions(window, cx)
+                                }
+                                _ => return,
+                            }
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }))
+                        .child(icon(
+                            access.map_or("shield", access_icon),
+                            px(14.),
+                            theme.text_muted,
+                        ))
+                        .child(access.map_or("Permissions", Access::label))
                         .child(
-                            super::composer_controls::composer_control(
-                                "picker-permissions",
-                                "Permissions",
-                                self.picker_permissions_open,
-                                true,
-                                theme,
-                            )
-                            .track_focus(&self.picker_permissions_trigger)
-                            .debug_selector(|| "picker-permissions".into())
-                            .aria_label(format!(
-                                "Permissions: {}",
-                                access.map_or("Permissions", Access::label)
-                            ))
-                            .h(px(28.))
-                            .px(px(8.))
-                            .gap(px(6.))
-                            .text_color(if self.picker_permissions_open {
-                                theme.text
-                            } else {
-                                theme.text_muted
-                            })
-                            .rounded(theme::RADIUS_MD)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.toggle_picker_permissions(window, cx)
-                            }))
-                            .on_key_down(cx.listener(
-                                |this, key: &gpui::KeyDownEvent, window, cx| {
-                                    match key.keystroke.key.as_str() {
-                                        "escape" => this.close_menu(window, cx),
-                                        "up" | "enter" | "space" => {
-                                            this.toggle_picker_permissions(window, cx)
-                                        }
-                                        _ => return,
-                                    }
-                                    window.prevent_default();
-                                    cx.stop_propagation();
-                                },
-                            ))
-                            .child(icon(
-                                access.map_or("shield", access_icon),
-                                px(14.),
-                                theme.text_muted,
-                            ))
-                            .child(access.map_or("Permissions", Access::label))
-                            .child(
-                                icon("chevron-down", px(12.), theme.text_muted)
-                                    .with_transformation(gpui::Transformation::rotate(
-                                        gpui::percentage(0.5),
-                                    )),
+                            icon("chevron-down", px(12.), theme.text_muted).with_transformation(
+                                gpui::Transformation::rotate(gpui::percentage(0.5)),
                             ),
                         ),
-                )
-            })
-            .when(main && self.picker_permissions_open, |card| {
+                    ),
+            )
+            .when(self.picker_permissions_open, |card| {
                 card.child(
                     div()
                         .absolute()
@@ -361,12 +349,7 @@ impl ThreadView {
                         .child(self.render_access(theme, cx)),
                 )
             });
-        let anchor = if main {
-            Anchor::BottomRight
-        } else {
-            Anchor::BottomLeft
-        };
-        composer_popup(card, anchor, px(TOOLBAR_PADDING))
+        composer_popup(card, Anchor::BottomRight, px(TOOLBAR_PADDING))
     }
 }
 

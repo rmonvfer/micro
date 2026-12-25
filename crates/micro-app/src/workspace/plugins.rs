@@ -47,7 +47,6 @@ impl Workspace {
         };
         let sub = cx.observe(&view, |_, _, cx| cx.notify());
         self.settings_page = None;
-        self.compare = None;
         self.plugin_page = Some((page.view.key(), view, sub));
         self.context_menu = None;
         self.push_plugin_context(cx);

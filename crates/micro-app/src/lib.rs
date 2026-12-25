@@ -4,7 +4,6 @@ mod agents;
 mod assets;
 mod automations;
 mod browser_panel;
-mod compare_view;
 mod components;
 mod composer;
 mod composer_menus;

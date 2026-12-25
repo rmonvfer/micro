@@ -30,7 +30,6 @@ use crate::{
     store::{now_ms, project_name},
     tabs::{Entry, GroupId, Row, TabColor, TabDestination, TabIcon, TabId, TabLayout},
     theme::{self, Theme},
-    thread::ThreadStatus,
     workspace::{
         is_present, place_name, AddProject, MenuKind, OpenEarlierSession, Target, Workspace,
     },

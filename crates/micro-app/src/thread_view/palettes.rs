@@ -4,9 +4,6 @@ pub(super) enum Menu {
     Add,
     Access,
     Models(Entity<ModelPicker>),
-    Attempts,
-    /// The model list for one of the attempts.
-    AttemptModel(Entity<ModelPicker>),
 }
 
 /// The toolbar control a menu opens from.
@@ -15,7 +12,6 @@ pub(super) enum MenuAnchor {
     Add,
     Access,
     Model,
-    Attempts,
 }
 
 impl Menu {
@@ -24,7 +20,6 @@ impl Menu {
             Menu::Add => MenuAnchor::Add,
             Menu::Access => MenuAnchor::Access,
             Menu::Models(_) => MenuAnchor::Model,
-            Menu::Attempts | Menu::AttemptModel(_) => MenuAnchor::Attempts,
         }
     }
 }
@@ -43,8 +38,6 @@ pub(super) enum PaletteKind {
 pub(super) enum PaletteAction {
     AttachFiles,
     AttachFolder,
-    /// Choose how many parallel attempts the next prompt runs as.
-    Attempts,
     /// Start the composer with this command, keeping what was typed.
     Prefix(String),
     Command(SlashCommand),
@@ -163,14 +156,8 @@ pub(super) fn read_image(path: &Path, mime_type: &str) -> Result<Vec<u8>, String
 
 /// The add menu: files and folders, then the session's skills and
 /// extension commands.
-/// `attempts` is how many attempts the next prompt runs as, when the thread
-/// works in a repository and can run several.
-pub(super) fn add_palette(
-    commands: &[SlashCommand],
-    context_used: Option<f32>,
-    attempts: Option<usize>,
-) -> Palette {
-    let mut rows = vec![
+pub(super) fn add_palette(commands: &[SlashCommand], context_used: Option<f32>) -> Palette {
+    let rows = vec![
         MenuRow {
             icon: Some("file".into()),
             title: "Files…".into(),
@@ -183,18 +170,6 @@ pub(super) fn add_palette(
         },
     ];
     let mut actions = vec![PaletteAction::AttachFiles, PaletteAction::AttachFolder];
-    if let Some(count) = attempts {
-        rows.push(MenuRow {
-            icon: Some("git-branch".into()),
-            title: "Parallel attempts".into(),
-            detail: Some(match count {
-                1 => "Run the next prompt in several worktrees at once".into(),
-                count => format!("Next prompt runs as {count} attempts").into(),
-            }),
-            ..Default::default()
-        });
-        actions.push(PaletteAction::Attempts);
-    }
     let mut sections = vec![MenuSection {
         caption: Some("Add".into()),
         rows,

@@ -27,28 +27,6 @@ impl ThreadDetails {
                 .render(theme, cx),
             );
         }
-        rows.extend(
-            self.related
-                .iter()
-                .filter(|other| *other != &self.thread)
-                .map(|other| {
-                    let state = &other.read(cx).state;
-                    DetailRow::new(
-                        format!("thread-relative-{}", state.key),
-                        "git-fork",
-                        state.title.clone(),
-                        Action::Related(other.clone()),
-                    )
-                    .trailing(
-                        state
-                            .attempt
-                            .as_ref()
-                            .map(|a| format!("Attempt {}", a.letter))
-                            .unwrap_or_default(),
-                    )
-                    .render(theme, cx)
-                }),
-        );
         let (active, previous): (Vec<_>, Vec<_>) = thread
             .transcript
             .delegated_agents()

@@ -21,17 +21,7 @@ impl ThreadView {
         let reveal = std::mem::take(&mut self.reveal_selection);
         let popover = match &self.menu {
             Some(Menu::Access) => None,
-            Some(Menu::Models(picker)) => {
-                Some(self.render_model_menu(picker, true, window, theme, cx))
-            }
-            Some(Menu::Attempts) => Some(composer_popup(
-                self.render_attempts(theme, cx),
-                Anchor::BottomLeft,
-                px(POPOVER_INSET),
-            )),
-            Some(Menu::AttemptModel(picker)) => {
-                Some(self.render_model_menu(picker, false, window, theme, cx))
-            }
+            Some(Menu::Models(picker)) => Some(self.render_model_menu(picker, window, theme, cx)),
             Some(Menu::Add) | None => None,
         };
         let attachments = self.render_attachments(theme, cx);

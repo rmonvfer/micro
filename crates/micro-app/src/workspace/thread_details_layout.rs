@@ -64,7 +64,7 @@ impl DetailsPresentation {
 
 impl Workspace {
     pub(super) fn toggle_thread_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.compare.is_some() || self.settings_open() {
+        if self.settings_open() {
             return;
         }
         let Some(thread) = self.active.as_ref() else {

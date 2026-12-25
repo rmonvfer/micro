@@ -573,21 +573,11 @@ impl Workspace {
             .tabs()
             .iter()
             .all(|tab| self.layout.style(*tab).pinned);
-        let run = self
-            .group_run(id, cx)
-            .filter(|run| self.run_threads(run, cx).len() > 1);
 
         Some(
             div()
                 .flex()
                 .flex_col()
-                .children(run.map(|run| {
-                    menu_item("menu-compare", "git-fork", "Compare attempts", theme).on_click(
-                        cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.open_compare(run.clone(), window, cx);
-                        }),
-                    )
-                }))
                 .child(
                     menu_item("menu-rename-group", "pencil", "Rename", theme).on_click(
                         cx.listener(move |this, _: &ClickEvent, window, cx| {
