@@ -64,7 +64,7 @@ When a sandbox denial blocks the agent, it may request either network access or 
 
 When command confinement is unavailable, micro reports that commands are running unconfined. File tools still apply path checks.
 
-Built-in file tools reject absolute paths and lexical `..` traversal outside the workspace. They canonicalize existing path components before opening a file, so a workspace symlink cannot redirect a read or write outside the workspace. The selected policy still decides whether an in-workspace write is allowed.
+Built-in file tools accept any path and canonicalize its existing components before opening a file, so the selected policy judges the file a symlink points at. The policy decides whether a write is allowed; reads are allowed under every policy.
 
 ## What is covered
 

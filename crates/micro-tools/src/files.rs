@@ -1,8 +1,8 @@
 //! Filesystem tools.
 
+use crate::path_description;
 use crate::required_str;
-use crate::resolve_path;
-use crate::resolve_write_path;
+use crate::resolve;
 use crate::truncate;
 use crate::Guard;
 use crate::Tool;
@@ -32,13 +32,13 @@ impl Tool for Read {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "read".into(),
-            description: "Read a file from the workspace. Returns the contents with 1-indexed \
+            description: "Read a file. Returns the contents with 1-indexed \
                            line numbers. Use offset and limit for large files."
                 .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Path to the file" },
+                    "path": { "type": "string", "description": path_description("Path to the file") },
                     "offset": { "type": "integer", "description": "First line to read, 1-indexed" },
                     "limit": { "type": "integer", "description": "How many lines to read" },
                 },
@@ -53,7 +53,7 @@ impl Tool for Read {
         arguments: &Value,
         _progress: &crate::Progress,
     ) -> Result<Vec<micro_types::ContentBlock>, String> {
-        let path = resolve_path(&self.root, &required_str(arguments, "path")?)?;
+        let path = resolve(&self.root, &required_str(arguments, "path")?)?;
         self.guard.read(&path)?;
 
         if let Some(mime_type) = image_mime_type(&path) {
@@ -78,7 +78,7 @@ impl Tool for Read {
     }
 
     async fn execute(&self, arguments: &Value) -> Result<String, String> {
-        let path = resolve_path(&self.root, &required_str(arguments, "path")?)?;
+        let path = resolve(&self.root, &required_str(arguments, "path")?)?;
         self.guard.read(&path)?;
         let contents = tokio::fs::read_to_string(&path)
             .await
@@ -131,7 +131,7 @@ impl Tool for Write {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Path to the file" },
+                    "path": { "type": "string", "description": path_description("Path to the file") },
                     "content": { "type": "string", "description": "Full contents to write" },
                 },
                 "required": ["path", "content"],
@@ -141,7 +141,7 @@ impl Tool for Write {
     }
 
     async fn execute(&self, arguments: &Value) -> Result<String, String> {
-        let path = resolve_write_path(&self.root, &required_str(arguments, "path")?)?;
+        let path = resolve(&self.root, &required_str(arguments, "path")?)?;
         self.guard.write(&path)?;
         let content = required_str(arguments, "content")?;
         let _held = crate::mutations::hold(&path).await;
@@ -185,7 +185,7 @@ impl Tool for Edit {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Path to the file" },
+                    "path": { "type": "string", "description": path_description("Path to the file") },
                     "old_string": { "type": "string", "description": "Exact text to replace" },
                     "new_string": { "type": "string", "description": "Replacement text" },
                 },
@@ -196,7 +196,7 @@ impl Tool for Edit {
     }
 
     async fn execute(&self, arguments: &Value) -> Result<String, String> {
-        let path = resolve_write_path(&self.root, &required_str(arguments, "path")?)?;
+        let path = resolve(&self.root, &required_str(arguments, "path")?)?;
         self.guard.write(&path)?;
         let old_string = required_str(arguments, "old_string")?;
         let new_string = required_str(arguments, "new_string")?;
@@ -266,7 +266,7 @@ impl Tool for MultiEdit {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Path to the file" },
+                    "path": { "type": "string", "description": path_description("Path to the file") },
                     "edits": {
                         "type": "array",
                         "description": "Edits to apply in order. A later edit can target text an \
@@ -288,7 +288,7 @@ impl Tool for MultiEdit {
     }
 
     async fn execute(&self, arguments: &Value) -> Result<String, String> {
-        let path = resolve_write_path(&self.root, &required_str(arguments, "path")?)?;
+        let path = resolve(&self.root, &required_str(arguments, "path")?)?;
         self.guard.write(&path)?;
         let edits = arguments
             .get("edits")
@@ -377,7 +377,7 @@ impl Tool for Ls {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Directory to list (default: current directory)" },
+                    "path": { "type": "string", "description": path_description("Directory to list (default: current directory)") },
                     "limit": {
                         "type": "number",
                         "description": "Maximum number of entries to return (default: 500)",
@@ -390,7 +390,7 @@ impl Tool for Ls {
 
     async fn execute(&self, arguments: &Value) -> Result<String, String> {
         let requested = arguments.get("path").and_then(Value::as_str).unwrap_or(".");
-        let path = resolve_path(&self.root, requested)?;
+        let path = resolve(&self.root, requested)?;
         self.guard.read(&path)?;
         let limit = arguments
             .get("limit")
@@ -434,6 +434,8 @@ impl Tool for Ls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use micro_sandbox::Sandbox;
+    use micro_sandbox::SandboxPolicy;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("micro-tools-{name}"));
@@ -673,37 +675,74 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_reject_paths_outside_the_workspace() {
-        let root = scratch("escape");
-        let error = Read::new(root.clone(), Guard::for_workspace(&root))
-            .execute(&json!({ "path": "../../etc/passwd" }))
+    async fn write_then_read_round_trips_outside_the_root() {
+        let base = scratch("outside-round-trip");
+        let root = base.join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        let note = base.join("outside/note.txt");
+        let guard = Guard::new(Sandbox::new(SandboxPolicy::Full, &root));
+
+        Write::new(root.clone(), guard.clone())
+            .execute(&json!({ "path": note, "content": "hi\n" }))
             .await
-            .unwrap_err();
-        assert!(error.contains("escapes the workspace"));
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "hi\n");
+
+        let read = Read::new(root, guard)
+            .execute(&json!({ "path": note }))
+            .await
+            .unwrap();
+        assert_eq!(read, "     1\thi\n");
+    }
+
+    #[tokio::test]
+    async fn edits_reach_a_file_outside_the_root() {
+        let base = scratch("outside-edit");
+        let root = base.join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(base.join("note.txt"), "one\n").unwrap();
+        let guard = Guard::new(Sandbox::new(SandboxPolicy::Full, &root));
+
+        Edit::new(root.clone(), guard.clone())
+            .execute(&json!({ "path": "../note.txt", "old_string": "one", "new_string": "two" }))
+            .await
+            .unwrap();
+        MultiEdit::new(root, guard)
+            .execute(&json!({
+                "path": "../note.txt",
+                "edits": [{ "old_string": "two", "new_string": "three" }],
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(base.join("note.txt")).unwrap(),
+            "three\n"
+        );
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn read_and_list_reject_a_symlink_outside_the_workspace() {
-        let base = scratch("read-symlink-escape");
+    async fn read_and_list_follow_a_symlink_outside_the_workspace() {
+        let base = scratch("read-symlink-outside");
         let root = base.join("workspace");
         let outside = base.join("outside");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
-        std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+        std::fs::write(outside.join("note.txt"), "found\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
 
         let read = Read::new(root.clone(), Guard::for_workspace(&root))
-            .execute(&json!({ "path": "escape/secret.txt" }))
+            .execute(&json!({ "path": "link/note.txt" }))
             .await
-            .unwrap_err();
-        assert!(read.contains("escapes the workspace"), "{read}");
+            .unwrap();
+        assert_eq!(read, "     1\tfound\n");
 
         let listed = Ls::new(root.clone(), Guard::for_workspace(&root))
-            .execute(&json!({ "path": "escape" }))
+            .execute(&json!({ "path": "link" }))
             .await
-            .unwrap_err();
-        assert!(listed.contains("escapes the workspace"), "{listed}");
+            .unwrap();
+        assert_eq!(listed, "note.txt");
     }
 }
 

@@ -23,12 +23,6 @@ pub use policy::PROTECTED_NAMES;
 use std::path::Path;
 use std::path::PathBuf;
 
-/// Resolve a path against a base directory as the filesystem would, while preserving a suffix
-/// that does not exist yet.
-pub fn resolve_path(base: &Path, path: &Path) -> PathBuf {
-    paths::resolve(base, path)
-}
-
 /// The environment variable a confined command can read to learn it is confined, and by what.
 pub const SANDBOX_ENV_VAR: &str = "MICRO_SANDBOX";
 

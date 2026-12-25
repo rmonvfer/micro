@@ -1,7 +1,8 @@
 //! Codebase search: file contents by regex, file names by glob.
 
+use crate::path_description;
 use crate::required_str;
-use crate::resolve_path;
+use crate::resolve;
 use crate::truncate;
 use crate::Guard;
 use crate::Tool;
@@ -56,7 +57,9 @@ impl Tool for Grep {
                     "pattern": { "type": "string", "description": "Regular expression to search for" },
                     "path": {
                         "type": "string",
-                        "description": "File or directory to search, defaults to the workspace root",
+                        "description": path_description(
+                            "File or directory to search, defaults to the workspace root",
+                        ),
                     },
                     "glob": {
                         "type": "string",
@@ -115,10 +118,10 @@ impl Tool for Grep {
             false => pattern.clone(),
         };
 
-        let start = resolve_path(&self.root, requested)?;
+        let start = resolve(&self.root, requested)?;
         self.guard.read(&start)?;
         let search = Search {
-            root: resolve_path(&self.root, ".")?,
+            root: resolve(&self.root, ".")?,
             start,
             regex: RegexBuilder::new(&expression)
                 .case_insensitive(case_insensitive)
@@ -167,7 +170,9 @@ impl Tool for Find {
                     },
                     "path": {
                         "type": "string",
-                        "description": "Directory to search, defaults to the workspace root",
+                        "description": path_description(
+                            "Directory to search, defaults to the workspace root",
+                        ),
                     },
                     "limit": {
                         "type": "integer",
@@ -190,10 +195,10 @@ impl Tool for Find {
             .unwrap_or(DEFAULT_FIND_LIMIT)
             .clamp(1, MAX_FIND_LIMIT);
 
-        let start = resolve_path(&self.root, requested)?;
+        let start = resolve(&self.root, requested)?;
         self.guard.read(&start)?;
         let lookup = Lookup {
-            root: resolve_path(&self.root, ".")?,
+            root: resolve(&self.root, ".")?,
             start,
             pattern,
             limit,
@@ -584,37 +589,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn searching_outside_the_workspace_is_refused() {
-        let root = scratch("grep-escape");
-        let error = Grep::new(root.clone(), Guard::for_workspace(&root))
-            .execute(&json!({ "pattern": "x", "path": "../.." }))
+    async fn searching_outside_the_workspace_reports_full_paths() {
+        let base = scratch("search-outside").canonicalize().unwrap();
+        let root = base.join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        write(&base, "outside/note.txt", "needle\n");
+        let note = base.join("outside/note.txt");
+
+        let grep = Grep::new(root.clone(), Guard::for_workspace(&root))
+            .execute(&json!({ "pattern": "needle", "path": "../outside" }))
             .await
-            .unwrap_err();
-        assert!(error.contains("escapes the workspace"));
+            .unwrap();
+        assert_eq!(grep, format!("{}:1:needle", note.display()));
+
+        let find = Find::new(root.clone(), Guard::for_workspace(&root))
+            .execute(&json!({ "pattern": "**/*.txt", "path": base.join("outside") }))
+            .await
+            .unwrap();
+        assert_eq!(find, note.display().to_string());
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn searching_a_symlink_outside_the_workspace_is_refused() {
-        let base = scratch("search-symlink-escape");
+    async fn searching_follows_a_symlink_outside_the_workspace() {
+        let base = scratch("search-symlink-outside").canonicalize().unwrap();
         let root = base.join("workspace");
         let outside = base.join("outside");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        write(&outside, "secret.txt", "needle\n");
-        std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+        write(&outside, "note.txt", "needle\n");
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        let note = outside.join("note.txt");
 
         let grep = Grep::new(root.clone(), Guard::for_workspace(&root))
-            .execute(&json!({ "pattern": "needle", "path": "escape" }))
+            .execute(&json!({ "pattern": "needle", "path": "link" }))
             .await
-            .unwrap_err();
-        assert!(grep.contains("escapes the workspace"), "{grep}");
+            .unwrap();
+        assert_eq!(grep, format!("{}:1:needle", note.display()));
 
         let find = Find::new(root.clone(), Guard::for_workspace(&root))
-            .execute(&json!({ "pattern": "**/*", "path": "escape" }))
+            .execute(&json!({ "pattern": "**/*", "path": "link" }))
             .await
-            .unwrap_err();
-        assert!(find.contains("escapes the workspace"), "{find}");
+            .unwrap();
+        assert_eq!(find, note.display().to_string());
     }
 
     #[tokio::test]

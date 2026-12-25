@@ -10,6 +10,7 @@ mod fuzzy;
 mod guard;
 pub mod images;
 mod mutations;
+mod paths;
 mod search;
 pub mod summary;
 
@@ -51,6 +52,7 @@ use micro_types::ToolExecutionMode;
 use micro_types::ToolExposure;
 use micro_types::ToolNamespace;
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -162,64 +164,32 @@ pub fn builtin_tools(root: impl Into<PathBuf>, guard: Guard) -> Vec<Arc<dyn Tool
     ]
 }
 
-/// Resolve a model-supplied path against the workspace root, rejecting anything that escapes it.
-pub(crate) fn resolve_path(root: &Path, candidate: &str) -> Result<PathBuf, String> {
-    let root = micro_sandbox::resolve_path(root, Path::new("."));
-    let resolved = resolve_target(&root, candidate)?;
-    if !resolved.starts_with(&root) {
-        return Err(format!("path escapes the workspace: {candidate}"));
-    }
-    Ok(resolved)
+/// Resolve a model-supplied path to the file it names, wherever that is. A relative path joins the
+/// workspace root, `~` and a leading `~/` stand for the home directory, and symlinks are followed.
+pub(crate) fn resolve(root: &Path, path: &str) -> Result<PathBuf, String> {
+    resolve_with_home(root, path, std::env::var_os("HOME").as_deref())
 }
 
-/// Resolve a path used for a write. Lexical escapes are rejected here; a symlink escape is handed
-/// to the guard so its policy decides and records the refusal.
-pub(crate) fn resolve_write_path(root: &Path, candidate: &str) -> Result<PathBuf, String> {
-    if candidate.trim().is_empty() {
+/// `resolve`, with `~` standing for `home`. Without a home directory `~` is an ordinary name.
+fn resolve_with_home(root: &Path, path: &str, home: Option<&OsStr>) -> Result<PathBuf, String> {
+    if path.trim().is_empty() {
         return Err("path must not be empty".to_string());
     }
-
-    let canonical_root = micro_sandbox::resolve_path(root, Path::new("."));
-    let lexical_root = normalize_lexical(root);
-    let requested = Path::new(candidate);
-    let joined = if requested.is_absolute() {
-        requested.to_path_buf()
-    } else {
-        canonical_root.join(requested)
+    let requested = Path::new(path);
+    let home = home.filter(|home| !home.is_empty());
+    let expanded = match (requested.strip_prefix("~"), home) {
+        (Ok(below), Some(home)) => Path::new(home).join(below),
+        _ => requested.to_path_buf(),
     };
-    let normalized = normalize_lexical(&joined)
-        .ok_or_else(|| format!("path escapes the workspace: {candidate}"))?;
-    let within_root = normalized.starts_with(&canonical_root)
-        || lexical_root
-            .as_ref()
-            .is_some_and(|r| r.is_absolute() && normalized.starts_with(r));
-    if !within_root {
-        return Err(format!("path escapes the workspace: {candidate}"));
-    }
-    resolve_target(&canonical_root, candidate)
+    Ok(paths::resolve(root, &expanded))
 }
 
-fn normalize_lexical(path: &Path) -> Option<PathBuf> {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::ParentDir => {
-                if !normalized.pop() {
-                    return None;
-                }
-            }
-            std::path::Component::CurDir => {}
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    Some(normalized)
-}
-
-fn resolve_target(root: &Path, candidate: &str) -> Result<PathBuf, String> {
-    if candidate.trim().is_empty() {
-        return Err("path must not be empty".to_string());
-    }
-    Ok(micro_sandbox::resolve_path(root, Path::new(candidate)))
+/// Describe a path argument to the model, with the rule every file tool resolves it by.
+pub(crate) fn path_description(purpose: &str) -> String {
+    format!(
+        "{purpose}. Relative paths resolve against the workspace root; absolute paths and ~ are \
+         accepted"
+    )
 }
 
 /// Truncate long output around the middle, keeping the head and tail the model needs.
@@ -248,69 +218,91 @@ pub(crate) fn required_str(arguments: &Value, key: &str) -> Result<String, Strin
 mod tests {
     use super::*;
 
-    #[test]
-    fn relative_paths_resolve_under_the_root() {
-        let root = Path::new("/work");
-        assert_eq!(
-            resolve_path(root, "src/main.rs").unwrap(),
-            PathBuf::from("/work/src/main.rs")
-        );
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("micro-tools-resolve-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("workspace")).unwrap();
+        dir.canonicalize().unwrap()
     }
 
     #[test]
-    fn traversal_out_of_the_root_is_rejected() {
-        let root = Path::new("/work");
-        assert!(resolve_path(root, "../etc/passwd").is_err());
-        assert!(resolve_path(root, "src/../../etc/passwd").is_err());
-        assert!(resolve_path(root, "/etc/passwd").is_err());
+    fn a_relative_path_joins_the_root() {
+        let root = scratch("relative").join("workspace");
+        assert_eq!(resolve(&root, "a/b.txt").unwrap(), root.join("a/b.txt"));
     }
 
     #[test]
     fn traversal_that_stays_inside_the_root_is_allowed() {
         let root = Path::new("/work");
         assert_eq!(
-            resolve_path(root, "src/../README.md").unwrap(),
+            resolve(root, "src/../README.md").unwrap(),
             PathBuf::from("/work/README.md")
         );
     }
 
+    #[test]
+    fn a_parent_path_leaves_the_root() {
+        let base = scratch("parent");
+        let root = base.join("workspace");
+        assert_eq!(resolve(&root, "../x").unwrap(), base.join("x"));
+    }
+
+    #[test]
+    fn an_absolute_path_is_used_as_given() {
+        let base = scratch("absolute");
+        let root = base.join("workspace");
+        let file = base.join("other/f");
+        assert_eq!(resolve(&root, file.to_str().unwrap()).unwrap(), file);
+    }
+
+    #[test]
+    fn a_tilde_expands_from_home() {
+        let base = scratch("tilde");
+        let root = base.join("workspace");
+        let home = base.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let expand = |path| resolve_with_home(&root, path, Some(home.as_os_str())).unwrap();
+
+        assert_eq!(expand("~/n.md"), home.join("n.md"));
+        assert_eq!(expand("~"), home);
+        assert_eq!(expand("~//n.md"), home.join("n.md"));
+    }
+
+    #[test]
+    fn a_tilde_is_literal_without_a_home() {
+        let root = scratch("tilde-homeless").join("workspace");
+        for home in [None, Some(OsStr::new(""))] {
+            assert_eq!(
+                resolve_with_home(&root, "~/n.md", home).unwrap(),
+                root.join("~/n.md")
+            );
+        }
+    }
+
+    #[test]
+    fn a_named_tilde_is_literal() {
+        let root = scratch("named-tilde").join("workspace");
+        assert_eq!(resolve(&root, "~bob/x").unwrap(), root.join("~bob/x"));
+    }
+
     #[cfg(unix)]
     #[test]
-    fn a_symlink_out_of_the_root_is_rejected() {
-        let base = std::env::temp_dir().join("micro-tools-resolve-symlink");
-        let _ = std::fs::remove_dir_all(&base);
+    fn a_symlink_out_of_the_root_is_followed() {
+        let base = scratch("symlink");
         let root = base.join("workspace");
         let outside = base.join("outside");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
 
-        let error = resolve_path(&root, "escape/secret.txt").unwrap_err();
-        assert!(error.contains("escapes the workspace"), "{error}");
+        assert_eq!(resolve(&root, "link/f").unwrap(), outside.join("f"));
     }
 
     #[test]
-    fn resolve_write_path_handles_relative_dot_root() {
-        let resolved = resolve_write_path(Path::new("."), "src/lib.rs").unwrap();
-        let expected = micro_sandbox::resolve_path(Path::new("."), Path::new("src/lib.rs"));
-        assert_eq!(resolved, expected);
-        assert!(resolve_write_path(Path::new("."), "../outside.txt").is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolve_write_path_handles_symlinked_root_and_canonical_candidate() {
-        let base = std::env::temp_dir().join("micro-tools-resolve-write-symlink-root");
-        let _ = std::fs::remove_dir_all(&base);
-        let real = base.join("real");
-        let alias = base.join("alias");
-        std::fs::create_dir_all(&real).unwrap();
-        std::os::unix::fs::symlink(&real, &alias).unwrap();
-
-        let canonical_real = real.canonicalize().unwrap();
-        let candidate = canonical_real.join("file.txt");
-        let resolved = resolve_write_path(&alias, candidate.to_str().unwrap()).unwrap();
-        assert_eq!(resolved, candidate);
+    fn an_empty_path_is_refused() {
+        let root = Path::new("/work");
+        for path in ["", "  "] {
+            assert_eq!(resolve(root, path).unwrap_err(), "path must not be empty");
+        }
     }
 
     #[test]

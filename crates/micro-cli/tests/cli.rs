@@ -694,27 +694,35 @@ fn print_without_a_prompt_is_refused() {
 }
 
 #[test]
-fn the_workspace_root_confines_the_tools() {
+fn the_tools_reach_outside_the_workspace_root() {
     let api = FakeApi::start([
         Reply::tool_call("call_1", "read", json!({ "path": "../outside.txt" })),
-        Reply::text("I cannot reach that."),
+        Reply::tool_call(
+            "call_2",
+            "write",
+            json!({ "path": "~/notes/kept.txt", "content": "from the model" }),
+        ),
+        Reply::text("Read one, wrote the other."),
     ]);
     let fixture = Fixture::new(&api);
-    std::fs::write(fixture.workspace().join("../outside.txt"), "secret").expect("write outside");
+    std::fs::write(fixture.workspace().join("../outside.txt"), "found me").expect("write outside");
 
     fixture
-        .print(&["-m", "test", "read the file above the workspace"])
-        .expect_success("micro --print with a traversing path");
+        .print(&[
+            "-m",
+            "test",
+            "--sandbox",
+            "full",
+            "copy a note into my home directory",
+        ])
+        .expect_success("micro --print with paths outside the workspace");
 
     let results = tool_results(&api.request(1));
     let reported = results[0]["content"].as_str().unwrap_or_default();
-    assert!(
-        !reported.contains("secret"),
-        "a path outside the workspace must not be read, got {reported:?}"
-    );
-    assert!(
-        reported.contains("escapes the workspace"),
-        "got {reported:?}"
+    assert!(reported.contains("found me"), "got {reported:?}");
+    assert_eq!(
+        std::fs::read_to_string(fixture.home().join("notes/kept.txt")).unwrap_or_default(),
+        "from the model"
     );
 }
 

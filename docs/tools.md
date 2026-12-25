@@ -17,7 +17,7 @@ micro gives the model a small built-in tool set. MCP servers may add more tools 
 | `bash`                   | Run a shell command.                                  |
 | `codemode`               | Run JavaScript that calls the other tools. Offered unless the tool selection narrows or withholds it; see [Codemode](codemode.md). |
 
-The file tools resolve paths against the workspace selected by `-C` or the current directory. They reject absolute paths, lexical `..` traversal, and paths whose existing components resolve outside the workspace.
+The file tools resolve relative paths against the workspace root, which is the directory given with `-C` or the current directory. They also accept absolute paths and paths that start with `~/`, which stands for your home directory. `..` and symlinks are followed wherever they lead.
 
 Reading a PNG, JPEG, GIF, WebP, or BMP hands the picture to the model rather than the bytes, and draws it in the transcript on the terminals that can show one. That is how the agent puts an image in front of you: it reads it.
 

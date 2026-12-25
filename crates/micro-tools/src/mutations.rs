@@ -1,5 +1,6 @@
 //! One writer at a time, per file.
 
+use crate::paths;
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
@@ -16,10 +17,10 @@ fn locks() -> &'static Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>> {
 
 fn canonical_key(path: &Path) -> PathBuf {
     if path.is_absolute() {
-        micro_sandbox::resolve_path(Path::new("/"), path)
+        paths::resolve(Path::new("/"), path)
     } else {
         let cwd = std::env::current_dir().unwrap_or_default();
-        micro_sandbox::resolve_path(&cwd, path)
+        paths::resolve(&cwd, path)
     }
 }
 

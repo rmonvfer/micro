@@ -35,7 +35,7 @@ The default command policy is `workspace-write`:
 - shell commands may read outside the workspace but may write only inside it;
 - built-in file tools keep `.git`, `.micro`, and micro's own data directories read-only; macOS shell commands inherit the same protection, while Linux shell commands are confined to the workspace boundary;
 - network access is blocked;
-- built-in file tools reject absolute paths, lexical traversal, and symlinks that resolve outside the workspace;
+- built-in file tools accept any path, may read outside the workspace, and may write only inside it;
 
 Configured MCP servers remain outside the command sandbox.
 
