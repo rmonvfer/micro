@@ -1,6 +1,6 @@
 # Project context
 
-micro can add instructions, skills, prompt templates, and system-prompt changes to a session. Resources under `.micro/` and project skill directories require project trust. Ordinary `AGENTS.md` and `CLAUDE.md` discovery is independent and can be disabled with `--no-context-files`.
+micro can add instructions, skills, prompt templates, and system-prompt changes to a session. Resources under `.micro/` require [project trust](#project-trust), which also decides whether a project's `.agents/skills` load. Ordinary `AGENTS.md` and `CLAUDE.md` discovery is independent and can be disabled with `--no-context-files`.
 
 ## Instruction files
 
@@ -28,7 +28,7 @@ Disable instruction discovery for one run with:
 micro --no-context-files
 ```
 
-`/reload` reads instruction files, skills, and prompt templates again and refreshes the terminal and desktop slash menus. Project resources use the saved trust decision. The resulting prompt-prefix change is recorded in the session ledger.
+`/reload` reads instruction files, skills, and prompt templates again and refreshes the terminal and desktop slash menus. Project resources use the trust the run started with. The resulting prompt-prefix change is recorded in the session ledger.
 
 ## System prompts
 
@@ -57,7 +57,7 @@ Skills are discovered in:
 
 ```text
 .micro/skills/            project-specific, requires trust
-.agents/skills/           project-specific, requires trust
+.agents/skills/           project-specific, see Project trust
 <micro config>/skills/    user skills
 ~/.agents/skills/         shared user skills
 ```
@@ -106,7 +106,7 @@ Load another template or directory for one run with `--prompt-template <PATH>`. 
 
 ## Project trust
 
-A project containing `.micro/` resources requires a trust decision before they load. User-level resources do not require project trust.
+A project containing `.micro/` resources requires a trust decision before they load. Its `.agents/skills` are withheld too until the project is trusted. A project without `.micro/` resources needs no decision, and its `.agents/skills` load unless you pass `--no-approve`. User-level resources do not require project trust.
 
 Use `/trust on` or `/trust off` to save a decision. `--approve` and `--no-approve` apply only to the current run.
 

@@ -12,7 +12,7 @@ Pairing requires the Parley phone app and is done once per micro data directory:
 
 This prints a QR code containing a random 32-byte pairing secret. In Parley, open the pairing scanner and scan the code. The QR code is a credential; do not share it or include it in screenshots.
 
-`remote-control.json` is written immediately under micro's data directory with user-only permissions. Running `/remote pair` again replaces the stored pairing, so micro no longer connects with the previous QR code. `/remote pair qr` remains an alias for the same command.
+`remote-control.json` is written immediately under micro's data directory with user-only permissions. Running `/remote pair` again replaces the stored pairing, and sessions published afterwards use the new one. A session that is already published keeps the pairing it started with until micro exits, so quit every published session if a QR code was exposed. `/remote pair qr` remains an alias for the same command.
 
 ## Publish a session
 
@@ -25,7 +25,7 @@ After pairing, run:
 The session appears in the phone app. The phone can:
 
 - read the conversation as it streams;
-- submit prompts and slash commands;
+- submit prompts, slash commands, and `!` shell commands;
 - steer or stop the current turn;
 - queue a follow-up;
 - change the model and reasoning level.
@@ -46,7 +46,7 @@ Use another relay by setting:
 export MICRO_REMOTE_RELAY_URL=https://relay.example.com
 ```
 
-micro accepts only HTTPS relay URLs and opens channels over WSS. `MICRO_REMOTE_RELAY_URL` selects the relay during pairing, and that URL is stored in `remote-control.json`. Re-pair after changing the variable; active and later sessions use the stored URL. Pairings saved with a plaintext relay are ignored. The local session log is not moved.
+micro accepts only HTTPS relay URLs and opens channels over WSS. `MICRO_REMOTE_RELAY_URL` selects the relay during pairing, and that URL is stored in `remote-control.json`. Re-pair after changing the variable. Sessions published afterwards use the stored URL; a session that is already published stays on the relay it started with. Pairings saved with a plaintext relay are ignored. The local session log is not moved.
 
 ## Troubleshooting
 

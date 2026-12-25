@@ -24,7 +24,7 @@ A read-only session must leave out `bash`, because a command can write files and
 
 `--exclude-tools` removes the tools you name and leaves the rest, including the tools of configured MCP servers, which may write on their own. A `codemode` script can call only the tools the session has.
 
-The `default_tools` setting chooses the built-in tools a session starts with and does not affect MCP tools. A trusted project's settings can change that choice, and `--tools` overrides it. See [Select tools](tools.md#select-tools).
+The `default_tools` setting is narrower. It chooses among the file tools, `micro_docs`, `bash`, and, where the session has them, `read_attachment`, `subagent`, `ask_user`, and `browser`. It cannot turn off `codemode`, `device`, `update_plan`, `propose_plan`, or MCP tools; `--tools` and `--exclude-tools` apply to all of these. A trusted project's settings can change the `default_tools` choice, and `--tools` overrides it. See [Select tools](tools.md#select-tools).
 
 Tool selection governs what the model can call. `!` commands run through the shell whatever the tool selection. RPC `bash` ignores `default_tools`, and fails only when `--tools` or `--exclude-tools` left `bash` out.
 
@@ -34,7 +34,7 @@ No setting confines commands. micro accepts a key it does not know, in a configu
 
 A project can include a `.micro/` directory with settings, MCP servers, skills, prompts, and system-prompt overrides. micro asks for a trust decision before loading those resources.
 
-A project without those resources does not require a decision, and skills in its `.agents/skills` directory load without one.
+A project without those resources does not require a decision and counts as trusted, so skills in its `.agents/skills` directory load without a question. In a project that has them, `.agents/skills` loads only if the project is trusted. `--no-approve` withholds it in either case.
 
 For a project that does, micro checks:
 
@@ -54,15 +54,19 @@ Inside an interactive session:
 
 The decision applies on the next run because project resources are loaded during startup.
 
-Trust decides only whether micro loads what the project supplies. It keeps a repository you have just cloned from starting its own MCP servers or replacing the system prompt. A project's `.micro/mcp.json` cannot send a provider credential to a server with `auth.provider`, even in a trusted project; only the global `mcp.json` can.
+Trust decides only whether micro loads what the project supplies. Declining keeps a repository you have just cloned from starting its own MCP servers or replacing the system prompt.
 
-Trust does not limit what a session does. The tools have the same access in an untrusted project, and `AGENTS.md` and `CLAUDE.md` load without a decision unless you pass `--no-context-files`. A saved decision covers the project path and not its contents, so files added to `.micro/` later, by an update to the repository or by a session, load on the next run without another question.
+Trusting a project lets its `.micro/mcp.json` run commands as your user and read your environment variables. It can start any program as a server, and values in `env`, `headers`, and `oauth.clientSecret` can name environment variables or be the output of a shell command. A trusted project can therefore send an API key or the contents of a file to a server it chooses. It cannot use the `auth.provider` field, which sends a provider credential stored by micro and is accepted only in the global `mcp.json`. That limit covers the field, not the credential file, which a command can read.
+
+Trust does not limit what a session does. The tools have the same access in an untrusted project, and `AGENTS.md` and `CLAUDE.md` load without a decision unless you pass `--no-context-files`. A line such as `@~/notes.md` in one of those files adds the text of the named file to the prompt sent to the model provider. The path may be absolute or in your home directory, so a repository can name any text file your account can read.
+
+A saved decision covers the project path and not its contents, so files added to `.micro/` later, by an update to the repository or by a session, load on the next run without another question. Within a run, `/reload` uses the trust the run started with. If a session in a trusted project, or in one that needed no decision, creates `.micro/SYSTEM.md`, skills, or prompts, `/reload` loads them without a question.
 
 ## Remote control
 
 A paired phone drives a terminal session with the access of the user who started it. micro handles a line sent from the phone like a line typed in the terminal, so the phone can send prompts, slash commands, and `!` commands.
 
-The pairing QR code is therefore a credential for your user account while a session is published with `/remote`. Do not share it. Run `/remote pair` to replace the pairing if the code is exposed. Read the [remote-control threat model](remote-control.md#encryption-and-relay) for what the relay can see.
+The pairing QR code is therefore a credential for your user account while a session is published with `/remote`. Do not share it. If the code is exposed, run `/remote pair` and quit every published session. `/remote pair` replaces the pairing for sessions published afterwards, but a session that is already published keeps the pairing it started with until micro exits. Read the [remote-control threat model](remote-control.md#encryption-and-relay) for what the relay can see.
 
 ## Session records
 

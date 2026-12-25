@@ -55,7 +55,7 @@ micro --exclude-tools write,edit,multi_edit,bash
 
 Names are matched exactly. The allowlist is applied first; the denylist then removes names from the result.
 
-The `default_tools` setting chooses the built-in tools a session starts with, in `config.json` or in a trusted project's `.micro/settings.json`. Plain names replace the full built-in set; `+name` adds a tool and `-name` removes one. A project list made only of `+name` and `-name` entries applies on top of the user's list, while a project list with plain names replaces it. An empty list turns every built-in tool off. MCP tools are not affected.
+The `default_tools` setting chooses the built-in tools a session starts with, in `config.json` or in a trusted project's `.micro/settings.json`. Plain names replace the full built-in set; `+name` adds a tool and `-name` removes one. A project list made only of `+name` and `-name` entries applies on top of the user's list, while a project list with plain names replaces it. An empty list turns off every tool the setting governs. `codemode`, `device`, `update_plan`, `propose_plan`, and MCP tools are not affected; use `--tools` or `--exclude-tools` for those.
 
 ```json
 { "default_tools": ["-bash", "-write"] }

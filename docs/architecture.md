@@ -1,6 +1,6 @@
 # Architecture
 
-micro is a 28-crate Rust workspace organized as a 6-layer acyclic DAG. Leaf vocabulary, core configuration and models, protocol subsystems, the agent loop, the shared headless runtime, and the terminal, CLI, and desktop frontends are separated into distinct layers.
+micro is a 27-crate Rust workspace organized as a 6-layer acyclic DAG. Leaf vocabulary, core configuration and models, protocol subsystems, the agent loop, the shared headless runtime, and the terminal, CLI, and desktop frontends are separated into distinct layers.
 
 ## Main request path
 
