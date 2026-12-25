@@ -231,15 +231,6 @@ impl Editor {
         self.move_end();
     }
 
-    /// Replace the whole buffer and place the cursor exactly where asked, clamped to what the new
-    /// text actually has.
-    pub fn set_text_with_cursor(&mut self, text: &str, row: usize, col: usize) {
-        self.set_text(text);
-        self.row = row.min(self.lines.len() - 1);
-        self.col = col.min(self.lines[self.row].len());
-        self.sticky = None;
-    }
-
     /// Empty the buffer and return what it held.
     pub fn take(&mut self) -> String {
         let text = self.expanded_text();
@@ -867,22 +858,6 @@ mod tests {
         }
         assert_eq!(editor.text(), "hello");
         assert_eq!(editor.cursor(), (0, 5));
-    }
-
-    /// Unlike plain `set_text`.
-    #[test]
-    fn set_text_with_cursor_places_it_where_asked() {
-        let mut editor = Editor::new();
-        editor.set_text_with_cursor("one\ntwo", 1, 1);
-        assert_eq!(editor.text(), "one\ntwo");
-        assert_eq!(editor.cursor(), (1, 1));
-    }
-
-    #[test]
-    fn set_text_with_cursor_clamps_past_the_end() {
-        let mut editor = Editor::new();
-        editor.set_text_with_cursor("hi", 9, 9);
-        assert_eq!(editor.cursor(), (0, 2));
     }
 
     #[test]

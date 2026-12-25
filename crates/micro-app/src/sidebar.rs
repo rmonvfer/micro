@@ -619,7 +619,6 @@ impl Workspace {
             .child(
                 SidebarChromeFooter {
                     settings_open: self.settings_open(),
-                    active_plugin_page: self.plugin_page.as_ref().map(|(key, _, _)| key.clone()),
                 }
                 .render(theme, cx),
             )

@@ -1380,14 +1380,6 @@ async fn watching_and_unwatching_terminal_input_reach_the_interface() {
     unwatching.await.unwrap();
 }
 
-#[tokio::test]
-async fn a_key_with_nothing_to_ask_is_not_consumed() {
-    let (asker, mut asks) = micro_commands::ui::terminal_input_channel();
-    let asking = tokio::spawn(async move { asker.ask("j".to_string()).await });
-    drop(asks.recv().await.expect("a key"));
-    assert!(asking.await.unwrap().get("consume").is_none());
-}
-
 fn scratch(label: &str) -> PathBuf {
     static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let path = std::env::temp_dir().join(format!(

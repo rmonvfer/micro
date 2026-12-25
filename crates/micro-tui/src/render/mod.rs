@@ -94,15 +94,6 @@ pub fn apply_frame_effects(app: &mut App, effects: FrameEffects) {
     }
 }
 
-/// Largest UTF-8 character boundary in `text` at or before `index`.
-fn floor_char_boundary(text: &str, index: usize) -> usize {
-    let mut boundary = index.min(text.len());
-    while boundary > 0 && !text.is_char_boundary(boundary) {
-        boundary -= 1;
-    }
-    boundary
-}
-
 /// Lay the whole interface out on the frame without mutating [`App`] or running external commands.
 pub fn draw(frame: &mut Frame, app: &App) -> FrameEffects {
     let area = margin(frame.area(), app.settings().interface_padding);
@@ -116,13 +107,12 @@ pub fn draw(frame: &mut Frame, app: &App) -> FrameEffects {
     let transcript_rows = area.height.saturating_sub(chrome.rows());
 
     let rows = chrome.stack(Some(area.height as usize)).allocation(0);
-    let [transcript_area, _, activity_area, overlay_area, widgets_above_area, editor_area, widgets_below_area, menu_area, status_area] =
+    let [transcript_area, _, activity_area, overlay_area, queued_area, editor_area, menu_area, status_area] =
         Layout::vertical(rows.iter().map(|rows| Constraint::Length(*rows as u16))).areas(area);
 
     let overlay = chrome.overlay;
     let menu = chrome.menu;
-    let widgets_above = chrome.widgets_above;
-    let widgets_below = chrome.widgets_below;
+    let queued = chrome.queued;
 
     draw_transcript(frame, transcript_area, app, &theme);
     if let Some(found) = app.search() {
@@ -141,55 +131,27 @@ pub fn draw(frame: &mut Frame, app: &App) -> FrameEffects {
         &theme,
         !app.list_is_open(),
     );
-    set_component_overlay_cursor(frame, overlay_area, app);
     draw_activity(frame, inset_by(activity_area, content_padding), app, &theme);
     draw_rows(
         frame,
-        widgets_above_area,
-        inset_by(widgets_above_area, content_padding),
-        &widgets_above,
+        queued_area,
+        inset_by(queued_area, content_padding),
+        &queued,
         &theme,
         false,
     );
 
-    let level = app.thinking_color();
-    match app.editor_component_id() {
-        Some(_) => editor::draw_component(
-            frame,
-            editor_area,
-            inset_by(editor_area, content_padding),
-            app.editor_component_lines(),
-            app.editor_component_cursor().map(|(row, byte)| {
-                let column = app
-                    .editor_component_lines()
-                    .get(row)
-                    .map(|line| text_width(&line[..floor_char_boundary(line, byte)]))
-                    .unwrap_or(0);
-                (row, column)
-            }),
-            &theme,
-            level,
-        ),
-        None => editor::draw(
-            frame,
-            editor_area,
-            inset_by(editor_area, content_padding),
-            &app.editor,
-            &theme,
-            editor::Look {
-                level,
-                focused: !app.overlay_is_open(),
-                hardware_cursor: app.settings().show_hardware_cursor,
-            },
-        ),
-    }
-    draw_rows(
+    editor::draw(
         frame,
-        widgets_below_area,
-        inset_by(widgets_below_area, content_padding),
-        &widgets_below,
+        editor_area,
+        inset_by(editor_area, content_padding),
+        &app.editor,
         &theme,
-        false,
+        editor::Look {
+            level: app.thinking_color(),
+            focused: !app.overlay_is_open(),
+            hardware_cursor: app.settings().show_hardware_cursor,
+        },
     );
     for (offset, line) in menu.iter().take(menu_area.height as usize).enumerate() {
         let content = inset_by(menu_area, content_padding);
@@ -237,12 +199,8 @@ struct Chrome {
     editor: u16,
     /// The rows held for the spinner, which is none until something has been worked on.
     activity: u16,
-    /// The rows the footer needs, which grows when an extension has something to say.
-    status: u16,
-    /// What `setWidget` asked shown just above the input, already laid out.
-    widgets_above: Vec<Line<'static>>,
-    /// What `setWidget` asked shown just below the input, already laid out.
-    widgets_below: Vec<Line<'static>>,
+    /// The prompts waiting to be sent, drawn just above the input.
+    queued: Vec<Line<'static>>,
 }
 
 impl Chrome {
@@ -263,11 +221,10 @@ impl Chrome {
             .with(Child::content(Spacer(1)))
             .with(Child::content(Spacer(self.activity as usize)))
             .with(Child::content(Lines(self.overlay.clone())))
-            .with(Child::content(Lines(self.widgets_above.clone())))
+            .with(Child::content(Lines(self.queued.clone())))
             .with(Child::content(Spacer(self.editor as usize)))
-            .with(Child::content(Lines(self.widgets_below.clone())))
             .with(Child::content(Lines(self.menu.clone())))
-            .with(Child::content(Spacer(self.status as usize)))
+            .with(Child::content(Spacer(status::HEIGHT as usize)))
     }
 }
 
@@ -289,31 +246,19 @@ pub fn interface_rows(app: &App, theme: &Theme, width: u16, height: u16) -> u16 
 fn chrome(app: &App, theme: &Theme, width: u16, height: u16) -> Chrome {
     let overlay = overlay_lines(app, theme, width as usize);
     let activity = activity_rows(app);
-    let mut widgets_above = queue_lines(app, theme, width as usize);
-    widgets_above.extend(widget_lines(app.widgets_above(), theme));
-    let widgets_below = widget_lines(app.widgets_below(), theme);
+    let queued = queue_lines(app, theme, width as usize);
 
     let editor = match overlay.is_empty() {
         true => {
-            let content_rows = match app.editor_component_id() {
-                Some(_) => app.editor_component_lines().len().max(1),
-                None => app
-                    .editor
-                    .height(content_width(width, app.settings().content_padding) as usize),
-            };
+            let content_rows = app
+                .editor
+                .height(content_width(width, app.settings().content_padding) as usize);
             content_rows.clamp(1, max_editor_rows(height)) as u16 + editor::RULES
         }
         false => 0,
     };
-    let status = footer_height(app);
 
-    let held = 1
-        + overlay.len() as u16
-        + activity
-        + widgets_above.len() as u16
-        + editor
-        + widgets_below.len() as u16
-        + status;
+    let held = 1 + overlay.len() as u16 + activity + queued.len() as u16 + editor + status::HEIGHT;
     let free = height.saturating_sub(held) as usize;
 
     Chrome {
@@ -324,9 +269,7 @@ fn chrome(app: &App, theme: &Theme, width: u16, height: u16) -> Chrome {
             .unwrap_or_default(),
         editor,
         activity,
-        status,
-        widgets_above,
-        widgets_below,
+        queued,
     }
 }
 
@@ -357,16 +300,8 @@ fn queue_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn widget_lines(widgets: Vec<Vec<String>>, theme: &Theme) -> Vec<Line<'static>> {
-    widgets
-        .into_iter()
-        .flatten()
-        .map(|line| Line::styled(line, theme.body()))
-        .collect()
-}
-
 fn overlay_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
-    let held = ROWS_BEHIND_OVERLAY + activity_rows(app) + footer_height(app) + 1;
+    let held = ROWS_BEHIND_OVERLAY + activity_rows(app) + status::HEIGHT + 1;
     let budget = app.rows().saturating_sub(held).max(4) as usize;
 
     if let Some(prompt) = app.key_prompt() {
@@ -385,16 +320,6 @@ fn overlay_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
             budget,
         });
     }
-    if let Some(lines) = app.component_overlay_lines() {
-        return lines
-            .iter()
-            .take(budget)
-            .map(|line| Line::styled(line.clone(), theme.body()))
-            .collect();
-    }
-    if let (Some(title), Some(editor)) = (app.extension_editor_title(), app.extension_editor()) {
-        return overlay::extension_editor_lines(title, editor, theme, width, budget);
-    }
     if let Some(selector) = app.fork_selector() {
         return overlay::fork_selector_lines(selector, theme, width, budget);
     }
@@ -410,26 +335,6 @@ fn overlay_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
     match app.picker() {
         Some(picker) => overlay::picker_lines(picker, theme, width, budget),
         None => Vec::new(),
-    }
-}
-
-/// Place the terminal cursor where an open custom component requested it.
-fn set_component_overlay_cursor(frame: &mut Frame, area: Rect, app: &App) {
-    let (Some(lines), Some((row, byte))) = (
-        app.component_overlay_lines(),
-        app.component_overlay_cursor(),
-    ) else {
-        return;
-    };
-    let column = lines
-        .get(row)
-        .map(|line| text_width(&line[..floor_char_boundary(line, byte)]))
-        .unwrap_or(0);
-    if row < area.height as usize {
-        frame.set_cursor_position((
-            area.x + (column as u16).min(area.width.saturating_sub(1)),
-            area.y + row as u16,
-        ));
     }
 }
 
@@ -654,10 +559,6 @@ pub(crate) fn header_lines(
             expanded,
             resources,
         } => intro(theme, width, *expanded, resources.as_ref()),
-        Header::Custom(lines) => lines
-            .iter()
-            .map(|line| Line::styled(line.clone(), theme.body()))
-            .collect(),
     }
 }
 
@@ -791,17 +692,18 @@ fn resource_lines(
 }
 
 fn draw_activity(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    if area.width == 0 || area.height == 0 || !app.is_running() || !app.working_visible() {
+    if area.width == 0 || area.height == 0 || !app.is_running() {
         return;
     }
+    let spinner = status::spinner_frame(app.tick);
     let line = match app.is_compacting() {
-        true => status::compaction_line(theme, app.indicator_frame()),
+        true => status::compaction_line(theme, spinner),
         false => status::activity_line(
             theme,
-            app.indicator_frame(),
+            spinner,
             app.elapsed(),
             app.is_interrupting(),
-            &app.activity(),
+            app.activity(),
         ),
     };
     let line = match app.queued() {
@@ -833,37 +735,12 @@ fn footer_for(app: &App) -> status::Footer<'_> {
         thinking: app
             .supports_thinking()
             .then(|| crate::app::thinking_name(app.thinking)),
-        routed: app.routed_model(),
         attachments: app.attachments(),
         cost: app.session_cost(),
         subscription: app.subscription,
         auto_compact: app.auto_compact,
         provider: app.footer_provider(),
         experimental: false,
-        extension_status: app
-            .extension_status
-            .iter()
-            .map(|(key, text)| (key.clone(), text.clone()))
-            .collect(),
-    }
-}
-
-/// How many rows the footer takes: an extension's own count, from `setFooter`, or micro's.
-fn footer_height(app: &App) -> u16 {
-    match app.footer_override() {
-        Some(lines) => lines.len() as u16,
-        None => footer_for(app).height(),
-    }
-}
-
-/// The footer's rows: an extension's own, from `setFooter`, or micro's.
-fn footer_rows(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
-    match app.footer_override() {
-        Some(lines) => lines
-            .iter()
-            .map(|line| Line::styled(line.clone(), theme.body()))
-            .collect(),
-        None => footer_for(app).rows(theme, width),
     }
 }
 
@@ -871,7 +748,8 @@ fn draw_status(frame: &mut Frame, content: Rect, app: &App, theme: &Theme) {
     if content.width == 0 || content.height == 0 {
         return;
     }
-    for (offset, line) in footer_rows(app, theme, content.width as usize)
+    for (offset, line) in footer_for(app)
+        .rows(theme, content.width as usize)
         .iter()
         .take(content.height as usize)
         .enumerate()
@@ -983,69 +861,6 @@ mod tests {
                 apply_frame_effects(&mut app, effects);
             }
         }
-    }
-
-    #[test]
-    fn extension_widgets_are_drawn_where_they_were_placed() {
-        let mut app = App::new(&[], TuiOptions::default());
-        let (above, _rx1) = crate::ui::UiRequest::for_test(
-            "set_widget",
-            "above",
-            Some("aboveEditor".to_string()),
-            vec!["widget above the input".to_string()],
-        );
-        app.ask_question(above);
-        let (below, _rx2) = crate::ui::UiRequest::for_test(
-            "set_widget",
-            "below",
-            Some("belowEditor".to_string()),
-            vec!["widget below the input".to_string()],
-        );
-        app.ask_question(below);
-
-        let mut terminal = Terminal::new(TestBackend::new(60, 20)).expect("backend");
-        render_frame(&mut terminal, &mut app);
-        let rows = screen(&terminal);
-
-        let above_row = rows
-            .iter()
-            .position(|row| row.contains("widget above the input"))
-            .expect("the above-editor widget is drawn");
-        let below_row = rows
-            .iter()
-            .position(|row| row.contains("widget below the input"))
-            .expect("the below-editor widget is drawn");
-        assert!(above_row < below_row, "{rows:?}");
-    }
-
-    /// Once `setEditorComponent` has replaced the built-in editor, its lines are what is drawn in
-    /// the input's place.
-    #[test]
-    fn an_editor_component_is_drawn_in_the_inputs_place() {
-        let mut app = App::new(&[], TuiOptions::default());
-        app.editor.insert_str("this should not be on screen");
-        let (request, _answered) = crate::ui::UiRequest::for_test(
-            "set_editor_component",
-            "component-1",
-            None,
-            vec!["a custom editor".to_string()],
-        );
-        app.ask_question(request);
-
-        let mut terminal = Terminal::new(TestBackend::new(60, 20)).expect("backend");
-        render_frame(&mut terminal, &mut app);
-        let rows = screen(&terminal);
-
-        assert!(
-            rows.iter().any(|row| row.contains("a custom editor")),
-            "{rows:?}"
-        );
-        assert!(
-            !rows
-                .iter()
-                .any(|row| row.contains("this should not be on screen")),
-            "{rows:?}"
-        );
     }
 
     /// A menu opens under the input and can be long.
@@ -1233,9 +1048,9 @@ mod tests {
             ],
         );
         resources.add(
-            "Extensions",
-            vec!["sandbox".into()],
-            vec!["~/.micro/extensions/sandbox/index.ts".into()],
+            "Prompts",
+            vec!["/release".into()],
+            vec!["~/.micro/prompts/release.md".into()],
         );
         resources
     }
@@ -1282,8 +1097,8 @@ mod tests {
                 "[Skills]",
                 "  humanizer, release-notes, shadcn, systematic-debugging",
                 "",
-                "[Extensions]",
-                "  sandbox",
+                "[Prompts]",
+                "  /release",
             ]
         );
     }
@@ -1333,8 +1148,8 @@ mod tests {
                 "  ~/.micro/skills/shadcn/SKILL.md".into(),
                 "  .micro/skills/systematic-debugging/SKILL.md".into(),
                 "".into(),
-                "[Extensions]".into(),
-                "  ~/.micro/extensions/sandbox/index.ts".into(),
+                "[Prompts]".into(),
+                "  ~/.micro/prompts/release.md".into(),
             ]
         );
     }
@@ -1366,8 +1181,8 @@ mod tests {
                 "  humanizer, release-notes, shadcn,",
                 "  systematic-debugging",
                 "",
-                "[Extensions]",
-                "  sandbox",
+                "[Prompts]",
+                "  /release",
             ]
         );
         assert!(rows.iter().all(|row| text_width(row) <= 40), "{rows:#?}");
@@ -1495,7 +1310,7 @@ mod tests {
             .any(|row| row.contains("~/.micro/skills/humanizer/SKILL.md")));
         let header_end = opened
             .iter()
-            .position(|row| row.contains("index.ts"))
+            .position(|row| row.contains("~/.micro/prompts/release.md"))
             .expect("the opened listing says where each came from");
         let prompt = opened
             .iter()

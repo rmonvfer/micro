@@ -29,14 +29,8 @@ impl App {
         if self.session_selector.is_some() {
             return self.handle_session_selector(action);
         }
-        if self.component_overlay.is_some() {
-            return self.handle_component_overlay(action);
-        }
         if self.inspection.is_some() {
             return self.handle_inspection(action);
-        }
-        if self.extension_editor.is_some() {
-            return self.handle_extension_editor(action);
         }
         let action = match self.search.is_some() {
             true => match self.handle_search(action) {
@@ -282,10 +276,6 @@ impl App {
 
     /// Enter.
     fn submit(&mut self) -> Outcome {
-        if self.queue_extension_completion() {
-            return Outcome::Handled;
-        }
-
         if self.completion_would_change_the_line() && self.commit_completion() {
             return Outcome::Handled;
         }
@@ -327,9 +317,6 @@ impl App {
 
     /// Tab takes the highlighted completion; with nothing offering one it indents.
     fn complete_or_indent(&mut self) -> Outcome {
-        if self.queue_extension_completion() {
-            return Outcome::Handled;
-        }
         if self.commit_completion() {
             return Outcome::Handled;
         }
@@ -440,85 +427,10 @@ impl App {
             }
         }
 
-        if wants_file_menu(&line, column) {
-            self.menu = Menu::files_for(&line, column, self.workspace_files());
-            return;
-        }
-
-        self.menu = Menu::extension_for(&line, column, &self.autocomplete_triggers);
-        if let Some(menu) = &self.menu {
-            self.pending_suggestion_request = Some(SuggestionRequest {
-                lines: self.editor.lines().to_vec(),
-                cursor_line: row,
-                cursor_col: char_offset(&line, column),
-                prefix: menu.prefix().to_string(),
-            });
-        }
-    }
-
-    /// The `getSuggestions` question `sync_menu` raised, if any, and only once.
-    pub fn take_pending_suggestion_request(&mut self) -> Option<SuggestionRequest> {
-        self.pending_suggestion_request.take()
-    }
-
-    /// Fill the open extension menu with what `getSuggestions` answered, when it still belongs to
-    /// the prefix it was asked about.
-    pub fn apply_extension_suggestions(&mut self, prefix: &str, items: Vec<serde_json::Value>) {
-        let Some(menu) = self.menu.as_mut() else {
-            return;
+        self.menu = match wants_file_menu(&line, column) {
+            true => Menu::files_for(&line, column, self.workspace_files()),
+            false => None,
         };
-        let items = items
-            .into_iter()
-            .filter_map(crate::menu::MenuItem::from_extension_item)
-            .collect();
-        menu.set_extension_items(prefix, items);
-    }
-
-    /// Queue the `applyCompletion` question committing an open extension menu's highlighted item
-    /// raises.
-    fn queue_extension_completion(&mut self) -> bool {
-        let Some(menu) = self.menu.as_ref() else {
-            return false;
-        };
-        if menu.offering() != crate::menu::Offering::Extension {
-            return false;
-        }
-        let Some(item) = menu.selected_item().and_then(|item| item.raw.clone()) else {
-            return false;
-        };
-        let (row, column) = self.editor.cursor();
-        let line = self.editor.lines().get(row).cloned().unwrap_or_default();
-        self.pending_completion_request = Some(CompletionRequest {
-            lines: self.editor.lines().to_vec(),
-            cursor_line: row,
-            cursor_col: char_offset(&line, column),
-            item,
-            prefix: menu.prefix().to_string(),
-        });
-        true
-    }
-
-    /// The `applyCompletion` question committing an extension's menu item raised, if any, and only
-    /// once.
-    pub fn take_pending_completion_request(&mut self) -> Option<CompletionRequest> {
-        self.pending_completion_request.take()
-    }
-
-    pub fn apply_extension_completion(
-        &mut self,
-        lines: Vec<String>,
-        cursor_line: usize,
-        cursor_col: usize,
-    ) {
-        self.menu = None;
-        let text = lines.join("\n");
-        let row = cursor_line.min(lines.len().saturating_sub(1));
-        let col = lines
-            .get(row)
-            .map(|line| byte_offset(line, cursor_col))
-            .unwrap_or(0);
-        self.editor.set_text_with_cursor(&text, row, col);
-        self.sync_menu();
     }
 
     pub(super) fn workspace_files(&mut self) -> &[String] {
@@ -662,21 +574,6 @@ fn wants_file_menu(line: &str, cursor: usize) -> bool {
         .map(|index| index + 1)
         .unwrap_or(0);
     typed.get(start..).is_some_and(|word| word.starts_with('@'))
-}
-
-/// A byte offset into `line`, in characters instead.
-fn char_offset(line: &str, byte_col: usize) -> usize {
-    line.get(..byte_col)
-        .map(|typed| typed.chars().count())
-        .unwrap_or_else(|| line.chars().count())
-}
-
-/// The byte offset in `line` that is `char_col` characters in.
-fn byte_offset(line: &str, char_col: usize) -> usize {
-    line.char_indices()
-        .nth(char_col)
-        .map(|(index, _)| index)
-        .unwrap_or(line.len())
 }
 
 /// How many files are worth offering to complete against.

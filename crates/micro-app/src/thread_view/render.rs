@@ -537,7 +537,6 @@ impl ThreadView {
             return Some(self.render_questionnaire(&batch, theme, cx));
         }
         let options = question.options.clone();
-        let free_text = options.is_empty();
         let pending = thread.questions.len();
         Some(
             div()
@@ -576,13 +575,6 @@ impl ThreadView {
                         .text_color(theme.text_muted)
                         .child(detail)
                 }))
-                .when(free_text, |card| {
-                    card.child(
-                        crate::components::input_frame(false, theme)
-                            .h(px(34.))
-                            .child(self.answer.clone()),
-                    )
-                })
                 .child(
                     div()
                         .flex()
@@ -1154,9 +1146,7 @@ impl Render for ThreadView {
         let branch = worktree
             .map(|worktree| worktree.branch.clone())
             .or_else(|| self.local_branch.clone());
-        let drawings = &thread.drawings;
-        let header = drawings.lines("set_header", false);
-        let show_top_fade = error_banner.is_none() && header.is_empty();
+        let show_top_fade = error_banner.is_none();
         let leading_space = if show_top_fade {
             topbar_scroll_fade::FADE_HEIGHT
         } else if window.viewport_size().width < px(640.) {
@@ -1164,12 +1154,6 @@ impl Render for ThreadView {
         } else {
             px(16.)
         };
-        let above = drawings.lines("set_widget", false);
-        let below = drawings.lines("set_widget", true);
-        let footer = drawings.lines("set_footer", false);
-        let status = drawings.lines("set_status", false);
-        let note_color = theme.text;
-        let line = |text: String| div().text_sm().text_color(note_color).child(text);
         let lane = self.lane;
         let chat_width = px(SettingsStore::get(cx).chat_width_px());
         let heading = empty.then(|| self.render_draft_heading(&theme, cx));
@@ -1212,10 +1196,6 @@ impl Render for ThreadView {
             .children(self.render_image_gallery(window, &theme, cx))
             .children(self.render_thread_find_bar(&theme, cx))
             .children(error_banner)
-            .children(header.into_iter().map(|text| {
-                lane.frame(chat_width)
-                    .child(div().w_full().max_w(chat_width).child(line(text)))
-            }))
             .when_some(heading, |view, heading| {
                 view.child(
                     div()
@@ -1272,7 +1252,6 @@ impl Render for ThreadView {
                             .flex_col()
                             .gap(px(8.))
                             .children(question)
-                            .children(above.into_iter().map(line))
                             .when(delegated, |stack| {
                                 stack.child(self.render_child_composer(&theme, cx))
                             })
@@ -1310,10 +1289,7 @@ impl Render for ThreadView {
                                             .child(div().min_w_0().truncate().child(branch))
                                         }),
                                 )
-                            })
-                            .children(below.into_iter().map(line))
-                            .children(status.into_iter().map(line))
-                            .children(footer.into_iter().map(line)),
+                            }),
                     ),
             )
     }

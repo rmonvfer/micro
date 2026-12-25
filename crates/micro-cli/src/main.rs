@@ -1,9 +1,7 @@
 //! Entry point.
 
 use micro_cli::{headless, subcommands, update};
-use micro_runtime::{
-    access, attachments, commands, extensions, mcp, model_registry, remote, runtime, sandbox,
-};
+use micro_runtime::{access, attachments, commands, mcp, remote, runtime, sandbox};
 
 use anyhow::Result;
 use clap::Parser;
@@ -128,14 +126,6 @@ struct Cli {
     #[arg(long = "no-skills", visible_short_alias = 's')]
     no_skills: bool,
 
-    /// Load an extension from this path as well.
-    #[arg(long = "extension", short = 'e', value_name = "PATH")]
-    extensions: Vec<String>,
-
-    /// Do not load any extension.
-    #[arg(long = "no-extensions")]
-    no_extensions: bool,
-
     /// Load prompt templates from this path as well.
     #[arg(long = "prompt-template", value_name = "PATH")]
     prompt_templates: Vec<PathBuf>,
@@ -205,24 +195,6 @@ enum Command {
         #[arg(long = "type", value_name = "TYPE", default_value = "chat")]
         kind: String,
     },
-    /// Install an extension package.
-    Install {
-        /// npm:name, a repository URL, or a path.
-        source: String,
-
-        #[arg(short, long)]
-        local: bool,
-    },
-    /// Remove an installed extension package.
-    #[command(alias = "uninstall")]
-    Remove {
-        source: String,
-
-        #[arg(short, long)]
-        local: bool,
-    },
-    /// List the extension packages that are installed.
-    List,
     /// Inspect saved sessions.
     Sessions {
         #[command(subcommand)]
@@ -477,8 +449,8 @@ fn ask_about_trust(root: &std::path::Path) -> bool {
     println!("{}", root.display());
     println!();
     println!(
-        "This allows micro to load {} settings and resources, and run this project's \
-         extensions.",
+        "This allows micro to load {} settings and resources, and start this project's \
+         MCP servers.",
         micro_config::PROJECT_DIR
     );
     print!("Trust it? [y/N] ");
@@ -515,50 +487,6 @@ fn parse_thinking(value: &str) -> Result<ThinkingLevel, String> {
             "unknown thinking level: {other}; expected off, minimal, low, medium, high, xhigh, max, or ultra"
         )),
     }
-}
-
-/// Every long flag micro itself declares for these arguments: those that stand alone, and those
-/// that take a value. A subcommand's flags count only when the arguments name the subcommand, so
-/// an extension may declare a flag a subcommand also has.
-fn own_flags(arguments: &[String]) -> (Vec<String>, Vec<String>) {
-    use clap::CommandFactory;
-
-    let mut switches = Vec::new();
-    let mut valued = Vec::new();
-
-    fn walk(
-        command: &clap::Command,
-        arguments: &[String],
-        switches: &mut Vec<String>,
-        valued: &mut Vec<String>,
-    ) {
-        for argument in command.get_arguments() {
-            let names = argument
-                .get_long()
-                .into_iter()
-                .chain(argument.get_all_aliases().unwrap_or_default())
-                .chain(argument.get_visible_aliases().unwrap_or_default());
-            let into = match argument.get_action().takes_values() {
-                true => &mut *valued,
-                false => &mut *switches,
-            };
-            into.extend(names.map(str::to_string));
-        }
-        for inner in command.get_subcommands() {
-            let invoked = std::iter::once(inner.get_name())
-                .chain(inner.get_all_aliases())
-                .any(|name| arguments.iter().any(|argument| argument == name));
-            if invoked {
-                walk(inner, arguments, switches, valued);
-            }
-        }
-    }
-
-    walk(&Cli::command(), arguments, &mut switches, &mut valued);
-
-    switches.push("help".to_string());
-    switches.push("version".to_string());
-    (switches, valued)
 }
 
 #[derive(Debug)]
@@ -647,13 +575,7 @@ fn entry() -> Result<()> {
         }
         arguments
     };
-    let (switches, valued) = own_flags(&arguments);
-    let (mine, given) = micro_extensions::split_unknown(
-        arguments,
-        &switches.iter().map(String::as_str).collect::<Vec<_>>(),
-        &valued.iter().map(String::as_str).collect::<Vec<_>>(),
-    );
-    let mut cli = Cli::parse_from(mine);
+    let mut cli = Cli::parse_from(arguments);
     if cli.no_session
         && (cli.resume.is_some()
             || cli.continue_latest
@@ -689,7 +611,7 @@ fn entry() -> Result<()> {
         anyhow::bail!("The desktop app is available on macOS");
     }
 
-    run(cli, given)
+    run(cli)
 }
 
 #[cfg(target_os = "macos")]
@@ -716,7 +638,7 @@ fn launch_desktop_app(cli: &Cli) -> Result<()> {
 }
 
 #[tokio::main]
-async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
+async fn run(mut cli: Cli) -> Result<()> {
     match &cli.command {
         Some(Command::App) => unreachable!("the desktop app runs on the main thread"),
         Some(Command::Auth { action }) => {
@@ -758,18 +680,6 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
         }
         Some(Command::Models { query, live, kind }) => {
             return subcommands::models(query.as_deref(), *live, kind).await;
-        }
-        Some(Command::Install { source, local }) => {
-            let root = runtime::workspace(&cli.cwd)?;
-            return subcommands::install(source, *local, &root).await;
-        }
-        Some(Command::Remove { source, local }) => {
-            let root = runtime::workspace(&cli.cwd)?;
-            return subcommands::remove(source, *local, &root).await;
-        }
-        Some(Command::List) => {
-            let root = runtime::workspace(&cli.cwd)?;
-            return subcommands::list_packages(&root).await;
         }
         Some(Command::Sessions { action }) => {
             let root = runtime::workspace(&cli.cwd)?;
@@ -914,27 +824,10 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
         }
     };
 
-    let (terminal_input_asker, terminal_input_asks) = match !has_ui {
-        true => (None, None),
-        false => {
-            let (asker, asks) = micro_commands::ui::terminal_input_channel();
-            (Some(asker), Some(asks))
-        }
-    };
-
-    let (host_asker, host_asks) = match !has_ui {
-        true => (None, None),
-        false => {
-            let (asker, asks) = micro_commands::ui::host_ask_channel();
-            (Some(asker), Some(asks))
-        }
-    };
-
     let resources = runtime::Resources {
         skills: cli.skills.clone(),
         no_skills: cli.no_skills,
-        extensions: cli.extensions.clone(),
-        no_extensions: cli.no_extensions,
+        no_extensions: true,
         prompt_templates: cli.prompt_templates.clone(),
         no_prompt_templates: cli.no_prompt_templates,
         no_context_files: cli.no_context_files,
@@ -1024,113 +917,9 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
         });
     }
 
-    let extensions = built.extensions.clone();
-    if let Some(host) = extensions.as_ref() {
-        let started = serde_json::json!({
-
-            "reason": if built.resumed { "resume" } else { "startup" },
-        });
-        let _ = host
-            .share_models(model_registry::catalog(Some(&built.models))["models"].take())
-            .await;
-        let _ = host.notify("session_start", started).await;
-    }
-
-    let mut extension_state = None;
-    if let Some(host) = extensions.as_ref() {
-        let declared = host.flags();
-        for flag in &given {
-            match declared.iter().find(|known| known.name == flag.name) {
-                Some(known) => {
-                    let value = match (known.r#type.as_str(), &flag.value) {
-                        ("string", Some(value)) => serde_json::json!(value),
-                        ("string", None) => serde_json::json!(""),
-                        (_, Some(value)) => serde_json::json!(!matches!(
-                            value.as_str(),
-                            "false" | "no" | "0" | "off"
-                        )),
-                        (_, None) => serde_json::json!(true),
-                    };
-                    let _ = host.set_flag(&flag.name, value).await;
-                }
-                None => eprintln!("note: nothing declared a `--{}` flag", flag.name),
-            }
-        }
-
-        let (tool_snippets, prompt_guidelines) =
-            extensions::tool_prompt_options(&host.tools(), &built.tool_names);
-
-        let state = std::sync::Arc::new(tokio::sync::RwLock::new(extensions::State {
-            thinking: built
-                .model
-                .to_runtime(thinking)
-                .thinking
-                .as_str()
-                .to_string(),
-            model: built.model.id.clone(),
-            model_name: built.model.name.clone(),
-            provider: built.model.provider.clone(),
-            context_window: built.model.context_window,
-            max_output_tokens: built.model.max_output_tokens,
-            reasoning: built.model.reasoning,
-            tools: built.tool_names.clone(),
-            offered_tools: std::sync::Arc::clone(&built.offered_tools),
-
-            all_tools: extensions::all_tools(
-                &host.loaded().extensions,
-                &built.tool_definitions,
-                &built.tool_names,
-            ),
-            all_commands: extensions::all_commands(&host.loaded().extensions),
-            commands: micro_commands::commands()
-                .iter()
-                .map(|command| command.name.to_string())
-                .collect(),
-            system_prompt: built.system_prompt.clone(),
-            scoped_models: settings.scoped_models.clone(),
-            custom_prompt: built.custom_prompt.clone(),
-            appended_prompt: built.appended_prompt.clone(),
-            context_files: built.context_files.clone(),
-            skills: built.skills.clone(),
-            tool_snippets,
-            prompt_guidelines,
-            models: Some(built.models.clone()),
-            mcp: Some(built.mcp.clone()),
-        }));
-        extension_state = Some(std::sync::Arc::clone(&state));
-        tokio::spawn(extensions::serve(
-            std::sync::Arc::clone(host),
-            root.clone(),
-            confined.clone(),
-            built.broker.take().unwrap_or_else(extensions::Broker::open),
-            asker.clone(),
-            state,
-            std::sync::Arc::clone(&built.session),
-        ));
-
-        if let Some(asks) = terminal_input_asks {
-            tokio::spawn(extensions::serve_terminal_input(
-                std::sync::Arc::clone(host),
-                asks,
-            ));
-        }
-        if let Some(asks) = host_asks {
-            tokio::spawn(extensions::serve_host_asks(
-                std::sync::Arc::clone(host),
-                asks,
-            ));
-        }
-    }
-    let (onward, selections) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(remote::follow_selection(
         built.selections,
         std::sync::Arc::clone(&built.snapshot),
-        onward,
-    ));
-    tokio::spawn(extensions::follow_selection(
-        selections,
-        extensions.clone(),
-        extension_state,
     ));
 
     let session = std::sync::Arc::clone(&built.session);
@@ -1155,7 +944,6 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
         drop(rpc);
         finish_forwarder(forwarder).await;
         writer.finish().await;
-        shut_down_extensions(extensions).await;
         return outcome;
     }
 
@@ -1167,7 +955,6 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
             drop(built.agent);
             finish_forwarder(forwarder).await;
             writer.finish().await;
-            shut_down_extensions(extensions).await;
             anyhow::bail!(
                 "{} needs a prompt",
                 if cli.json { "--json" } else { "--print" }
@@ -1178,20 +965,8 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
             drop(built.agent);
             finish_forwarder(forwarder).await;
             writer.finish().await;
-            shut_down_extensions(extensions).await;
             anyhow::bail!("{notice}");
         }
-
-        let prompt = match built.commands.submitted(prompt).await {
-            Some(prompt) => prompt,
-            None => {
-                drop(built.agent);
-                finish_forwarder(forwarder).await;
-                writer.finish().await;
-                shut_down_extensions(extensions).await;
-                return Ok(());
-            }
-        };
 
         let action = run_command_headlessly(&mut built.commands, &prompt).await;
         match action {
@@ -1224,7 +999,6 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
             }
         }
     } else {
-        micro_tui::Theme::load_package_themes(&built.theme_paths);
         let initial_observability =
             micro_commands::host::Commands::session_observability(&mut built.commands).await;
         let command_menu = built.commands.command_menu();
@@ -1241,10 +1015,6 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
             thinking,
             settings: micro_tui::Preferences::from(&settings),
             questions,
-            terminal_input: terminal_input_asker,
-            host_asker,
-            self_framed_tools: built.self_framed_tools.clone(),
-
             command_menu,
 
             remote: Some(built.remote),
@@ -1291,7 +1061,6 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
             say_how_to_resume(held.id());
         }
     }
-    shut_down_extensions(extensions).await;
     result
 }
 
@@ -1372,14 +1141,6 @@ fn say_how_to_resume(session_id: &str) {
     println!("To resume this session: micro --resume {session_id}");
 }
 
-async fn shut_down_extensions(extensions: Option<std::sync::Arc<micro_extensions::Host>>) {
-    let Some(host) = extensions else {
-        return;
-    };
-
-    host.shutdown("quit").await;
-}
-
 /// Let lifecycle notifications already sent by the agent reach observers without allowing a
 /// stopped observer to hold process shutdown open indefinitely.
 async fn finish_forwarder(mut forwarder: tokio::task::JoinHandle<()>) {
@@ -1445,97 +1206,4 @@ async fn run_command_headlessly(
         text,
         failed: false,
     })
-}
-
-#[cfg(test)]
-mod flag_tests {
-    use super::*;
-
-    #[test]
-    fn every_flag_micro_declares_is_known_to_be_its_own() {
-        let invoked: Vec<String> = ["micro", "install", "models", "sessions", "show", "bill"]
-            .iter()
-            .map(|argument| argument.to_string())
-            .collect();
-        let (switches, valued) = own_flags(&invoked);
-        let known = |name: &str| {
-            switches.iter().any(|flag| flag == name) || valued.iter().any(|flag| flag == name)
-        };
-
-        for flag in [
-            "print",
-            "rpc",
-            "model",
-            "provider",
-            "thinking",
-            "cwd",
-            "resume",
-            "continue",
-            "quiet",
-            "tools",
-            "exclude-tools",
-            "tui-mode",
-            "approve",
-            "no-approve",
-            "skill",
-            "no-skills",
-            "extension",
-            "no-extensions",
-            "prompt-template",
-            "no-prompt-templates",
-            "no-context-files",
-            "theme",
-            "sandbox",
-            "budget",
-        ] {
-            assert!(known(flag), "`--{flag}` is not recognised as micro's own");
-        }
-
-        for flag in [
-            "model",
-            "cwd",
-            "skill",
-            "extension",
-            "theme",
-            "tui-mode",
-            "budget",
-        ] {
-            assert!(
-                valued.iter().any(|known| known == flag),
-                "`--{flag}` takes a value"
-            );
-        }
-        for flag in ["print", "rpc", "no-skills", "no-extensions"] {
-            assert!(
-                switches.iter().any(|known| known == flag),
-                "`--{flag}` takes none"
-            );
-        }
-
-        for flag in ["local", "live", "raw"] {
-            assert!(known(flag), "`--{flag}` is declared on a subcommand");
-        }
-        for flag in ["turn", "diff"] {
-            assert!(
-                valued.iter().any(|known| known == flag),
-                "`--{flag}` takes a value on a subcommand"
-            );
-        }
-    }
-
-    /// An extension may declare a flag that only a subcommand also declares.
-    #[test]
-    fn a_subcommand_flag_belongs_to_micro_only_when_the_subcommand_runs() {
-        let session = vec!["micro".to_string(), "--env=staging".to_string()];
-        let (switches, valued) = own_flags(&session);
-        assert!(!valued.iter().any(|flag| flag == "env"));
-        assert!(!switches.iter().any(|flag| flag == "env"));
-
-        let adding: Vec<String> = ["micro", "mcp", "add", "x", "--env", "A=b"]
-            .iter()
-            .map(|argument| argument.to_string())
-            .collect();
-        let (_, valued) = own_flags(&adding);
-        assert!(valued.iter().any(|flag| flag == "env"));
-    }
 }

@@ -345,11 +345,9 @@ impl Render for Workspace {
         let view = active_id
             .and_then(|id| self.views.get(&id))
             .map(|(view, _)| view.clone());
-        let plugin_page = self.plugin_page.as_ref().map(|(_, view, _)| view.clone());
-        let content: AnyElement = match (plugin_page, view.clone()) {
-            (Some(plugin_view), _) => plugin_view.into_any_element(),
-            (None, Some(view)) => view.into_any_element(),
-            (None, None) => div()
+        let content: AnyElement = match view.clone() {
+            Some(view) => view.into_any_element(),
+            None => div()
                 .size_full()
                 .flex()
                 .flex_col()

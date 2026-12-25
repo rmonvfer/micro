@@ -21,10 +21,6 @@ use ratatui::style::Color;
 use ratatui::style::Modifier;
 use ratatui::style::Style;
 
-static PACKAGE_THEMES: std::sync::LazyLock<
-    std::sync::RwLock<std::collections::BTreeMap<String, Theme>>,
-> = std::sync::LazyLock::new(Default::default);
-
 fn parsed_color(parsed: &custom::Parsed, token: &str) -> Option<Color> {
     parsed
         .colors
@@ -267,12 +263,9 @@ impl Theme {
         let path = custom::path_for(name).ok_or_else(|| format!("invalid theme name: {name}"))?;
         match std::fs::read_to_string(&path) {
             Ok(contents) => Theme::from_json(&contents),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => PACKAGE_THEMES
-                .read()
-                .unwrap_or_else(|lock| lock.into_inner())
-                .get(name)
-                .copied()
-                .ok_or_else(|| format!("unknown theme: {name}")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(format!("unknown theme: {name}"))
+            }
             Err(error) => Err(format!("cannot read {}: {error}", path.display())),
         }
     }
@@ -309,22 +302,6 @@ impl Theme {
         })
     }
 
-    pub fn load_package_themes(paths: &[std::path::PathBuf]) {
-        let themes = paths
-            .iter()
-            .filter_map(|path| {
-                let text = std::fs::read_to_string(path).ok()?;
-                Some((
-                    Self::user_theme_name(&text).ok()?,
-                    Self::from_json(&text).ok()?,
-                ))
-            })
-            .collect();
-        *PACKAGE_THEMES
-            .write()
-            .unwrap_or_else(|lock| lock.into_inner()) = themes;
-    }
-
     pub fn token_rgb(&self, name: &str) -> Option<(u8, u8, u8)> {
         let color = match name {
             "cardBg" => self.surface,
@@ -337,11 +314,6 @@ impl Theme {
             Color::Indexed(index) => Some(ansi256_to_rgb(index)),
             _ => None,
         }
-    }
-
-    /// The name of the theme a file declares, without loading it as a palette.
-    pub fn user_theme_name(contents: &str) -> Result<String, String> {
-        custom::parse(contents, Theme::TOKEN_NAMES).map(|parsed| parsed.name)
     }
 
     /// The theme as a terminal without 24-bit color can show it: every RGB color moved to the
@@ -816,7 +788,6 @@ mod tests {
         for token in Theme::TOKEN_NAMES {
             assert_eq!(theme.token(token), Some(rgb("#123456")), "{token}");
         }
-        assert_eq!(Theme::user_theme_name(&json).unwrap(), "mine");
 
         assert_eq!(
             theme.surface,

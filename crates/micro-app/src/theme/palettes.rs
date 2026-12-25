@@ -447,7 +447,7 @@ pub fn import(path: &Path, cx: &mut App) -> Result<()> {
     );
     write_theme(filename, contents.as_bytes())?;
     reload_themes(cx);
-    select_package_theme(&theme.name, cx);
+    select_theme(&theme.name, cx);
     Ok(())
 }
 

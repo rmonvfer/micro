@@ -5,7 +5,6 @@ use crate::capabilities;
 use crate::images;
 use crate::render;
 use crate::render::pictures::Placement;
-use crate::runtime::set_terminal_title;
 use anyhow::Result;
 use crossterm::event::DisableBracketedPaste;
 use crossterm::event::DisableFocusChange;
@@ -496,9 +495,6 @@ where
         };
         render::apply_frame_effects(app, effects);
         self.show_pictures(app, &vacated);
-        if let Some(title) = app.take_title_change() {
-            set_terminal_title(&title);
-        }
         Ok(())
     }
 

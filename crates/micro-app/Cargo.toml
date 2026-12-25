@@ -19,11 +19,8 @@ micro-commands = { workspace = true }
 micro-config = { workspace = true }
 micro-context = { workspace = true }
 micro-device = { workspace = true }
-micro-dirs = { workspace = true }
-micro-extensions = { workspace = true }
 micro-mcp = { workspace = true }
 micro-models = { workspace = true }
-micro-plugin = { workspace = true }
 micro-prompts = { workspace = true }
 micro-runtime = { workspace = true }
 micro-sandbox = { workspace = true }

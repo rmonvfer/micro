@@ -32,14 +32,6 @@ impl AssetSource for Assets {
     }
 }
 
-impl Assets {
-    /// Whether a Lucide icon with this name is bundled.
-    pub fn has_icon(name: &str) -> bool {
-        let target = format!("icons/{name}.svg");
-        IMAGES.iter().any(|(path, _)| *path == target)
-    }
-}
-
 /// Register the bundled UI font with the text system.
 pub fn load_fonts(cx: &App) {
     let fonts = FONTS.iter().map(|bytes| Cow::Borrowed(*bytes)).collect();

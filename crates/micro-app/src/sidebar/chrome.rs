@@ -197,8 +197,6 @@ impl SidebarChromeHeader<'_> {
 
 pub(super) struct SidebarChromeFooter {
     pub(super) settings_open: bool,
-    /// The key of the plugin page open in the main area, if any.
-    pub(super) active_plugin_page: Option<String>,
 }
 
 impl SidebarChromeFooter {
@@ -236,69 +234,12 @@ impl SidebarChromeFooter {
                 )
             })
             .when(!self.settings_open, |footer| {
-                let pages: Vec<_> = crate::plugin::PluginHub::get(cx)
-                    .map(|hub| {
-                        hub.read(cx)
-                            .registry()
-                            .pages
-                            .iter()
-                            .filter(|p| p.footer)
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
                 footer
                     .child(SidebarUtilityButton::Settings.render(theme, cx))
-                    .child(SidebarUtilityButton::Plugins.render(theme, cx))
                     .when(
                         crate::settings::SettingsStore::get(cx).sidebar_usage,
                         |footer| footer.child(SidebarUtilityButton::Usage.render(theme, cx)),
                     )
-                    .children(pages.into_iter().enumerate().map(|(idx, page)| {
-                        let key = page.view.key();
-                        let icon_name = if crate::assets::Assets::has_icon(&page.icon) {
-                            page.icon.clone()
-                        } else {
-                            "puzzle".to_string()
-                        };
-                        let active_page = self.active_plugin_page.as_ref() == Some(&key);
-                        let hover = theme.control_hover();
-                        let active = theme.control_active();
-                        div()
-                            .id(("sidebar-plugin-page", idx))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(32.))
-                            .rounded(theme::RADIUS_MD)
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .bg(if active_page {
-                                active
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .cursor_pointer()
-                            .hover(move |button| button.bg(hover))
-                            .active(move |button| button.bg(active))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                gpui::svg()
-                                    .path(format!("icons/{icon_name}.svg"))
-                                    .flex_none()
-                                    .size(px(16.))
-                                    .text_color(if active_page {
-                                        theme.text
-                                    } else {
-                                        theme.text_muted
-                                    }),
-                            )
-                            .tooltip(tooltip(page.title))
-                            .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                                workspace.open_plugin_page(&key, window, cx);
-                            }))
-                    }))
             })
     }
 }
@@ -306,7 +247,6 @@ impl SidebarChromeFooter {
 #[derive(Clone, Copy)]
 enum SidebarUtilityButton {
     Settings,
-    Plugins,
     Usage,
 }
 
@@ -314,7 +254,6 @@ impl SidebarUtilityButton {
     fn render(self, theme: &Theme, cx: &mut Context<Workspace>) -> Stateful<Div> {
         let (id, asset, label) = match self {
             Self::Settings => ("sidebar-settings", "settings", "Settings · ⌘,"),
-            Self::Plugins => ("sidebar-plugins", "puzzle", "Plugins & marketplace"),
             Self::Usage => ("sidebar-usage", "chart-no-axes-column", "Usage and cost"),
         };
         sidebar_button(id, theme)
@@ -323,7 +262,6 @@ impl SidebarUtilityButton {
             .on_click(
                 cx.listener(move |workspace, _: &ClickEvent, window, cx| match self {
                     Self::Settings => workspace.open_settings(&OpenSettings, window, cx),
-                    Self::Plugins => workspace.open_plugins(window, cx),
                     Self::Usage => workspace.open_usage(window, cx),
                 }),
             )

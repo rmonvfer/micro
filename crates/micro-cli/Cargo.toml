@@ -18,10 +18,8 @@ micro-auth = { workspace = true }
 micro-commands = { workspace = true }
 micro-config = { workspace = true }
 micro-dirs = { workspace = true }
-micro-extensions = { workspace = true }
 micro-mcp = { workspace = true }
 micro-models = { workspace = true }
-micro-plugin = { workspace = true }
 micro-provider = { workspace = true }
 micro-rpc = { workspace = true }
 micro-runtime = { workspace = true }

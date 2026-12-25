@@ -123,9 +123,6 @@ pub enum ThreadViewEvent {
 
 #[derive(Default)]
 struct RenderCaches {
-    plugin_tool_views: HashMap<String, Entity<crate::plugin::PluginView>>,
-    plugin_tool_props: HashMap<String, serde_json::Value>,
-    plugin_tool_pending: HashSet<String>,
     proposed_plan: HashMap<String, (String, Markdown)>,
     follow_up_images: std::cell::RefCell<HashMap<(u64, usize, usize), Arc<Image>>>,
     slash_palette: std::cell::RefCell<Option<palettes::CachedSlashPalette>>,
@@ -329,29 +326,15 @@ impl ThreadView {
                         .questions
                         .front()
                         .is_some_and(|question| question.questionnaire.is_some());
-                    if questionnaire {
-                        match event {
-                            TextInputEvent::Confirmed => this.confirm_questionnaire(window, cx),
-                            TextInputEvent::Changed => {
-                                this.set_questionnaire_text(input.read(cx).text().to_owned(), cx)
-                            }
-                            TextInputEvent::Cancelled => this.cancel_questionnaire(window, cx),
-                        }
+                    if !questionnaire {
                         return;
                     }
                     match event {
-                        TextInputEvent::Confirmed => {
-                            let text = input.read(cx).text().to_string();
-                            input.update(cx, |input, cx| input.set_text("", cx));
-                            this.thread.update(cx, |thread, cx| thread.reply(text, cx));
-                            window.focus(&this.composer.focus_handle(cx), cx);
+                        TextInputEvent::Confirmed => this.confirm_questionnaire(window, cx),
+                        TextInputEvent::Changed => {
+                            this.set_questionnaire_text(input.read(cx).text().to_owned(), cx)
                         }
-                        TextInputEvent::Cancelled => {
-                            this.thread
-                                .update(cx, |thread, cx| thread.dismiss_question(cx));
-                            this.sync_questionnaire_answer(cx);
-                        }
-                        TextInputEvent::Changed => {}
+                        TextInputEvent::Cancelled => this.cancel_questionnaire(window, cx),
                     }
                 },
             ),

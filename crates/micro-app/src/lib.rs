@@ -39,7 +39,6 @@ mod pane_group;
 mod pane_tree;
 mod panel_motion;
 mod picker;
-mod plugin;
 mod process_info;
 mod pty;
 mod review;
@@ -101,7 +100,6 @@ pub fn run(sessions: micro_session::SessionStore) {
         theme::init(cx);
         shell_integration::ShellIntegration::init(cx);
         engine::init(sessions, cx);
-        plugin::PluginHub::init(cx);
         thread_details::init_usage_limits(cx);
         keymap::KeymapStore::install(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());

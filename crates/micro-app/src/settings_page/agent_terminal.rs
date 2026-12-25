@@ -98,7 +98,7 @@ impl SettingsPage {
             Section::Projects => vec![SettingsSection::render("Project defaults", vec![
                     self.setting_row(
                         "Project trust",
-                        "Whether micro loads a project's own .micro settings and extensions without asking.",
+                        "Whether micro loads a project's own .micro settings and MCP servers without asking.",
                         theme,
                     )
                     .child(self.segmented(

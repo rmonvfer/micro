@@ -20,7 +20,6 @@ impl From<Command> for MenuItem {
         MenuItem {
             value: command.name.to_string(),
             description,
-            raw: None,
         }
     }
 }
@@ -130,11 +129,6 @@ pub trait Commands: Send {
         None
     }
 
-    /// Tell whatever is listening what the user typed, before anything is done with it.
-    async fn submitted(&mut self, line: String) -> Option<String> {
-        Some(line)
-    }
-
     /// Ask whatever is listening before running what the user typed with `!`, and let it take over
     /// the run entirely.
     async fn before_bash(
@@ -147,26 +141,10 @@ pub trait Commands: Send {
         None
     }
 
-    /// Run whatever is bound to this key, if anything is.
-    async fn shortcut(&mut self, key: &str) -> bool {
-        let _ = key;
-        false
-    }
-
     /// Tell whatever is listening that the reasoning effort changed, and whether it is to be the
     /// default for later sessions too.
     async fn thinking_changed(&mut self, level: micro_types::ThinkingLevel, save: bool) {
         let _ = (level, save);
-    }
-
-    /// Ask whatever is listening whether the conversation may be summarized.
-    async fn compacting(&mut self) -> bool {
-        true
-    }
-
-    /// Tell whatever is listening that the conversation was summarized.
-    async fn compacted(&mut self, summary: &str) {
-        let _ = summary;
     }
 
     /// Start refreshing the model catalogs behind a list that has just opened.

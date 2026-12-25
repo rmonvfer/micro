@@ -24,7 +24,6 @@ use micro_commands::CommandOutcome;
 use micro_commands::MessageKind;
 use micro_types::AgentEvent;
 use micro_types::Message;
-use serde_json::Value;
 use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
@@ -62,8 +61,6 @@ pub(crate) async fn drive(
 ) -> Result<()> {
     let mut questions = options.questions.take();
     let mut commands = options.commands.take();
-    let terminal_input = options.terminal_input.take();
-    let host_asker = options.host_asker.take();
     let mut remote = options.remote.take();
     let mut app = App::new(history, options);
     app.set_thinking_levels(agent.model().thinking_levels());
@@ -74,8 +71,6 @@ pub(crate) async fn drive(
         app: &mut app,
         questions: &mut questions,
         commands: &mut commands,
-        terminal_input: &terminal_input,
-        host_asker: &host_asker,
         remote: &mut remote,
     };
     let outcome = run_loop(&mut interface).await;
@@ -90,8 +85,6 @@ struct Interface<'a> {
     app: &'a mut App,
     questions: &'a mut Option<crate::ui::UiRequests>,
     commands: &'a mut Option<Box<dyn Commands + 'static>>,
-    terminal_input: &'a Option<crate::ui::TerminalInputAsker>,
-    host_asker: &'a Option<crate::ui::HostAsker>,
     remote: &'a mut Option<crate::remote::Remote>,
 }
 
@@ -99,8 +92,6 @@ struct Interface<'a> {
 #[derive(Default)]
 struct PendingWork {
     refreshing: Option<tokio::sync::oneshot::Receiver<Listings>>,
-    suggesting: Option<(String, tokio::sync::oneshot::Receiver<Value>)>,
-    completing: Option<tokio::sync::oneshot::Receiver<Value>>,
 }
 
 async fn run_loop(interface: &mut Interface<'_>) -> Result<()> {
@@ -111,11 +102,6 @@ async fn run_loop(interface: &mut Interface<'_>) -> Result<()> {
         interface.screen.render(interface.app)?;
         if interface.app.should_quit {
             return Ok(());
-        }
-
-        let retired = interface.app.take_retired_tools();
-        if !retired.is_empty() {
-            interface.agent.remove_tools(&retired);
         }
 
         if let Some((provider, key)) = interface.app.take_key_prompt() {
@@ -161,43 +147,25 @@ async fn run_loop(interface: &mut Interface<'_>) -> Result<()> {
                             .refresh_theme(background::refresh_theme(Some(&setting)));
                     }
                 }
-                Next::Event(event) => {
-                    if offer_component_input(interface.host_asker, interface.app, &event).await {
-                        continue;
-                    }
-                    if offer_terminal_input(interface.terminal_input, interface.app, &event).await {
-                        continue;
-                    }
-                    if offer_editor_component_input(interface.host_asker, interface.app, &event)
-                        .await
-                    {
-                        continue;
-                    }
-                    if offer_shortcut(interface.commands, &event).await {
-                        continue;
-                    }
-                    match handle(interface.app, event) {
-                        Outcome::Quit => return Ok(()),
-                        Outcome::ExternalEditor => {
-                            external_editor(interface.screen, interface.app)?
+                Next::Event(event) => match handle(interface.app, event) {
+                    Outcome::Quit => return Ok(()),
+                    Outcome::ExternalEditor => external_editor(interface.screen, interface.app)?,
+                    Outcome::ThinkingChanged(level) => {
+                        interface.agent.set_thinking(level);
+                        if let Some(commands) = interface.commands.as_mut() {
+                            commands.thinking_changed(level, false).await;
                         }
-                        Outcome::ThinkingChanged(level) => {
-                            interface.agent.set_thinking(level);
-                            if let Some(commands) = interface.commands.as_mut() {
-                                commands.thinking_changed(level, false).await;
-                            }
-                        }
+                    }
 
-                        Outcome::CycleModel(forward) => {
-                            interface.app.queue_line(match forward {
-                                true => "/model next",
-                                false => "/model previous",
-                            });
-                        }
-                        Outcome::Suspend => suspend(interface.screen, interface.app)?,
-                        _ => {}
+                    Outcome::CycleModel(forward) => {
+                        interface.app.queue_line(match forward {
+                            true => "/model next",
+                            false => "/model previous",
+                        });
                     }
-                }
+                    Outcome::Suspend => suspend(interface.screen, interface.app)?,
+                    _ => {}
+                },
 
                 Next::Ended => return Ok(()),
             },
@@ -318,24 +286,6 @@ async fn next_event(
         }
     }
 
-    if pending.suggesting.is_none() {
-        if let (Some(request), Some(asker)) = (
-            interface.app.take_pending_suggestion_request(),
-            interface.host_asker,
-        ) {
-            pending.suggesting = Some(ask_for_suggestions(asker.clone(), request));
-        }
-    }
-
-    if pending.completing.is_none() {
-        if let (Some(request), Some(asker)) = (
-            interface.app.take_pending_completion_request(),
-            interface.host_asker,
-        ) {
-            pending.completing = Some(ask_to_apply_completion(asker.clone(), request));
-        }
-    }
-
     tokio::select! {
         biased;
         event = input.next() => arrived(event),
@@ -366,29 +316,6 @@ async fn next_event(
             }
             Next::Redrawn
         }
-        answer = async {
-            let (_, receiver) = pending.suggesting.as_mut().unwrap();
-            receiver.await
-        }, if pending.suggesting.is_some() => {
-
-            let (prefix, _) = pending.suggesting.take().expect("guarded by is_some");
-            if let Ok(answer) = answer {
-                let items = answer
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                interface.app.apply_extension_suggestions(&prefix, items);
-            }
-            Next::Redrawn
-        }
-        answer = async { pending.completing.as_mut().unwrap().await }, if pending.completing.is_some() => {
-            pending.completing = None;
-            if let Ok(answer) = answer {
-                apply_extension_completion_answer(interface.app, &answer);
-            }
-            Next::Redrawn
-        }
         action = async { interface.remote.as_mut().unwrap().incoming.recv().await }, if interface.remote.is_some() => {
             match action {
                 Some(action) => Next::Remote(action),
@@ -399,71 +326,6 @@ async fn next_event(
             }
         }
     }
-}
-
-/// Start the `getSuggestions` question `sync_menu` raised, off the render path.
-fn ask_for_suggestions(
-    asker: crate::ui::HostAsker,
-    request: crate::app::SuggestionRequest,
-) -> (String, tokio::sync::oneshot::Receiver<Value>) {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    let prefix = request.prefix.clone();
-    tokio::spawn(async move {
-        let answer = asker
-            .ask(
-                "get_suggestions",
-                serde_json::json!({
-                    "lines": request.lines,
-                    "cursorLine": request.cursor_line,
-                    "cursorCol": request.cursor_col,
-                }),
-            )
-            .await;
-        let _ = sender.send(answer);
-    });
-    (prefix, receiver)
-}
-
-/// Start the `applyCompletion` question committing an extension's menu item raised, off the render
-/// path.
-fn ask_to_apply_completion(
-    asker: crate::ui::HostAsker,
-    request: crate::app::CompletionRequest,
-) -> tokio::sync::oneshot::Receiver<Value> {
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        let answer = asker
-            .ask(
-                "apply_completion",
-                serde_json::json!({
-                    "lines": request.lines,
-                    "cursorLine": request.cursor_line,
-                    "cursorCol": request.cursor_col,
-                    "item": request.item,
-                    "prefix": request.prefix,
-                }),
-            )
-            .await;
-        let _ = sender.send(answer);
-    });
-    receiver
-}
-
-/// Carry out what `applyCompletion` answered, when it is shaped the way one should be.
-fn apply_extension_completion_answer(app: &mut App, answer: &Value) {
-    let (Some(lines), Some(cursor_line), Some(cursor_col)) = (
-        answer.get("lines").and_then(Value::as_array),
-        answer.get("cursorLine").and_then(Value::as_u64),
-        answer.get("cursorCol").and_then(Value::as_u64),
-    ) else {
-        return;
-    };
-    let lines = lines
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect();
-    app.apply_extension_completion(lines, cursor_line as usize, cursor_col as usize);
 }
 
 /// What the event stream handed back, as the loop reads it.
@@ -482,8 +344,6 @@ struct Turn<'a> {
     input: &'a mut EventStream,
     questions: &'a mut Option<crate::ui::UiRequests>,
     commands: &'a mut Option<Box<dyn Commands + 'static>>,
-    terminal_input: &'a Option<crate::ui::TerminalInputAsker>,
-    host_asker: &'a Option<crate::ui::HostAsker>,
     remote: &'a mut Option<crate::remote::Remote>,
 }
 
@@ -499,17 +359,7 @@ async fn submit(
         input,
         questions: interface.questions,
         commands: interface.commands,
-        terminal_input: interface.terminal_input,
-        host_asker: interface.host_asker,
         remote: interface.remote,
-    };
-
-    let line = match turn.commands.as_mut() {
-        Some(commands) => match commands.submitted(line).await {
-            Some(line) => line,
-            None => return Ok(()),
-        },
-        None => line,
     };
 
     if let Some(rest) = line.strip_prefix('!') {
@@ -770,9 +620,6 @@ async fn apply_outcome(
             app.export(path.as_deref());
         }
 
-        CommandOutcome::Compact { .. } if !commands.compacting().await => {
-            app.notice("An extension stopped the compaction", MessageKind::Error);
-        }
         CommandOutcome::Compact { instructions } => {
             app.begin_compaction();
             let compacted = await_work(
@@ -784,15 +631,12 @@ async fn apply_outcome(
             .await?;
             app.finish_compaction();
             match compacted {
-                Some(Ok(summary)) => {
-                    commands.compacted(&summary_text(&summary)).await;
-                    app.apply_result(Applied::Conversation {
-                        draft: None,
-                        model: None,
-                        messages: agent.messages().to_vec(),
-                        note: None,
-                    });
-                }
+                Some(Ok(_)) => app.apply_result(Applied::Conversation {
+                    draft: None,
+                    model: None,
+                    messages: agent.messages().to_vec(),
+                    note: None,
+                }),
                 Some(Err(refusal)) => app.notice(refusal.to_string(), MessageKind::Error),
                 None => app.notice("Compaction cancelled", MessageKind::Error),
             }
@@ -902,19 +746,6 @@ fn take_model(app: &mut App, agent: &mut Agent, swap: Box<micro_agent::ModelSwap
     app.set_thinking_levels(swap.model.thinking_levels());
     app.set_thinking(swap.model.thinking);
     agent.set_model(*swap);
-}
-
-/// What a summary says, for whoever is told the conversation was compacted.
-fn summary_text(message: &Message) -> String {
-    match message {
-        Message::Assistant(assistant) => assistant.text(),
-        Message::User { content, .. } => content
-            .iter()
-            .map(micro_types::ContentBlock::as_text)
-            .collect::<Vec<_>>()
-            .join(""),
-        Message::ToolResult { .. } => String::new(),
-    }
 }
 
 /// What the activity line says while the host is carrying an outcome out.
@@ -1077,35 +908,14 @@ async fn run_turn(turn: &mut Turn<'_>, prompt: Message) -> Result<()> {
     let mut painted = Instant::now() - FRAME;
     let mut aborted = false;
 
-    let mut suggesting: Option<(String, tokio::sync::oneshot::Receiver<Value>)> = None;
-    let mut completing: Option<tokio::sync::oneshot::Receiver<Value>> = None;
-
     loop {
         if painted.elapsed() >= FRAME {
             turn.screen.render(turn.app)?;
             painted = Instant::now();
         }
-        if suggesting.is_none() {
-            if let (Some(request), Some(asker)) =
-                (turn.app.take_pending_suggestion_request(), turn.host_asker)
-            {
-                suggesting = Some(ask_for_suggestions(asker.clone(), request));
-            }
-        }
-        if completing.is_none() {
-            if let (Some(request), Some(asker)) =
-                (turn.app.take_pending_completion_request(), turn.host_asker)
-            {
-                completing = Some(ask_to_apply_completion(asker.clone(), request));
-            }
-        }
-
         tokio::select! {
             biased;
             event = turn.input.next() => match event {
-                Some(Ok(event)) if offer_component_input(turn.host_asker, turn.app, &event).await => {}
-                Some(Ok(event)) if offer_terminal_input(turn.terminal_input, turn.app, &event).await => {}
-                Some(Ok(event)) if offer_editor_component_input(turn.host_asker, turn.app, &event).await => {}
                 Some(Ok(event)) => match handle(turn.app, event) {
                     Outcome::ExternalEditor => {}
                     Outcome::ThinkingChanged(_) => {}
@@ -1158,26 +968,6 @@ async fn run_turn(turn: &mut Turn<'_>, prompt: Message) -> Result<()> {
                     None => *turn.remote = None,
                 }
             }
-            answer = async {
-                let (_, receiver) = suggesting.as_mut().unwrap();
-                receiver.await
-            }, if suggesting.is_some() => {
-                let (prefix, _) = suggesting.take().expect("guarded by is_some");
-                if let Ok(answer) = answer {
-                    let items = answer
-                        .get("items")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    turn.app.apply_extension_suggestions(&prefix, items);
-                }
-            }
-            answer = async { completing.as_mut().unwrap().await }, if completing.is_some() => {
-                completing = None;
-                if let Ok(answer) = answer {
-                    apply_extension_completion_answer(turn.app, &answer);
-                }
-            }
             _ = &mut agent_turn => break,
             _ = ticker.tick() => {
                 turn.app.tick = turn.app.tick.wrapping_add(1);
@@ -1219,7 +1009,7 @@ pub(crate) fn handle_remote(app: &mut App, action: crate::remote::FromPhone) -> 
     }
 }
 
-/// The next question from an extension.
+/// The next question for the interface to put to the user.
 async fn next_question(
     requests: &mut Option<crate::ui::UiRequests>,
 ) -> Option<crate::ui::UiRequest> {
@@ -1231,128 +1021,4 @@ async fn next_question(
 
 fn handle(app: &mut App, event: Event) -> Outcome {
     app.handle(event::action_for(&event))
-}
-
-/// A key nothing built in wanted, offered to whatever registered shortcuts.
-async fn offer_shortcut(commands: &mut Option<Box<dyn Commands + 'static>>, event: &Event) -> bool {
-    if event::action_for(event) != event::Action::Ignored {
-        return false;
-    }
-    let Some(name) = event::key_name(event) else {
-        return false;
-    };
-    match commands {
-        Some(commands) => commands.shortcut(&name).await,
-        None => false,
-    }
-}
-
-/// Offer a key to `ctx.ui.onTerminalInput` before the interface does anything with it itself.
-async fn offer_terminal_input(
-    terminal_input: &Option<crate::ui::TerminalInputAsker>,
-    app: &App,
-    event: &Event,
-) -> bool {
-    if !app.wants_terminal_input() {
-        return false;
-    }
-    let Some(terminal_input) = terminal_input else {
-        return false;
-    };
-    let Some(data) = event::key_to_data(event) else {
-        return false;
-    };
-    terminal_input
-        .ask(data)
-        .await
-        .get("consume")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-}
-
-/// Hand a key to the component a `custom()` overlay has open, and redraw it with what it looked
-/// like afterward.
-async fn offer_component_input(
-    host_asker: &Option<crate::ui::HostAsker>,
-    app: &mut App,
-    event: &Event,
-) -> bool {
-    let Some(component_id) = app.component_overlay_id() else {
-        return false;
-    };
-    if matches!(
-        event::action_for(event),
-        event::Action::Cancel | event::Action::Interrupt
-    ) {
-        return false;
-    }
-    let Some(host_asker) = host_asker else {
-        return false;
-    };
-    let Some(data) = event::key_to_data(event) else {
-        return false;
-    };
-    let component_id = component_id.to_string();
-    let answer = host_asker
-        .ask(
-            "component_input",
-            serde_json::json!({ "componentId": component_id, "data": data }),
-        )
-        .await;
-    let lines = answer
-        .get("lines")
-        .and_then(serde_json::Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    app.set_component_overlay_lines(&component_id, lines);
-    true
-}
-
-/// Offer a key to the component `setEditorComponent` replaced the built-in editor with, before the
-/// built-in editor sees it.
-pub(crate) async fn offer_editor_component_input(
-    host_asker: &Option<crate::ui::HostAsker>,
-    app: &mut App,
-    event: &Event,
-) -> bool {
-    let Some(component_id) = app.editor_component_id() else {
-        return false;
-    };
-    let Some(host_asker) = host_asker else {
-        return false;
-    };
-    let Some(data) = event::key_to_data(event) else {
-        return false;
-    };
-    let component_id = component_id.to_string();
-
-    let text = app.editor_text();
-    let answer = host_asker
-        .ask(
-            "component_input",
-            serde_json::json!({ "componentId": component_id, "data": data, "text": text }),
-        )
-        .await;
-    let lines = answer
-        .get("lines")
-        .and_then(serde_json::Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    app.set_editor_component_lines(&component_id, lines);
-    answer
-        .get("consume")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
 }

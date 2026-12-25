@@ -43,7 +43,6 @@ enum Detail {
     NoCacheRead,
     NoTokenCounts,
     NoAutoNote,
-    NoRoute,
     ShortModel,
     NoCacheHits,
     NoThinking,
@@ -52,13 +51,12 @@ enum Detail {
 }
 
 impl Detail {
-    const ALL: [Detail; 11] = [
+    const ALL: [Detail; 10] = [
         Detail::Full,
         Detail::NoCacheWrite,
         Detail::NoCacheRead,
         Detail::NoTokenCounts,
         Detail::NoAutoNote,
-        Detail::NoRoute,
         Detail::ShortModel,
         Detail::NoCacheHits,
         Detail::NoThinking,
@@ -69,20 +67,6 @@ impl Detail {
 
 pub fn spinner_frame(tick: usize) -> &'static str {
     SPINNER[tick % SPINNER.len()]
-}
-
-/// One line of what an extension had to say, with anything that would break the row taken out of
-/// it.
-fn clean(text: &str) -> String {
-    text.chars()
-        .map(|character| match character.is_control() {
-            true => ' ',
-            false => character,
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Everything the footer reports.
@@ -101,8 +85,6 @@ pub struct Footer<'a> {
     pub model: &'a str,
     /// Reasoning budget, `"off"` included.
     pub thinking: Option<&'a str>,
-    /// The physical model a virtual model sent the latest response to, as `provider/id`.
-    pub routed: Option<&'a str>,
     /// Images waiting to go with the next prompt.
     pub attachments: usize,
     /// What the session has cost so far, in dollars.
@@ -116,46 +98,12 @@ pub struct Footer<'a> {
     pub provider: Option<&'a str>,
     /// Whether anything experimental is turned on for this run.
     pub experimental: bool,
-    /// What the extensions want said, keyed by who said it so the order is stable.
-    pub extension_status: Vec<(String, String)>,
 }
 
 impl<'a> Footer<'a> {
-    /// How many rows this footer needs.
-    pub fn height(&self) -> u16 {
-        HEIGHT + u16::from(!self.extension_status.is_empty())
-    }
-
-    /// The footer's rows: where the session is, what it has used, and anything the extensions have
-    /// to say.
-    pub fn rows(&self, theme: &Theme, width: usize) -> Vec<Line<'static>> {
-        let mut rows = vec![self.place_row(theme, width), self.usage_row(theme, width)];
-        if let Some(status) = self.status_row(theme, width) {
-            rows.push(status);
-        }
-        rows
-    }
-
-    /// What the extensions are reporting, joined in a stable order.
-    fn status_row(&self, theme: &Theme, width: usize) -> Option<Line<'static>> {
-        if self.extension_status.is_empty() {
-            return None;
-        }
-        let mut said: Vec<(String, String)> = self.extension_status.clone();
-        said.sort_by(|left, right| left.0.cmp(&right.0));
-        let joined = said
-            .iter()
-            .map(|(_, text)| clean(text))
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if joined.is_empty() {
-            return None;
-        }
-        Some(Line::from(vec![Span::styled(
-            clip(&joined, width),
-            Style::new().fg(theme.dim),
-        )]))
+    /// The footer's rows: where the session is, and what it has used.
+    pub fn rows(&self, theme: &Theme, width: usize) -> [Line<'static>; HEIGHT as usize] {
+        [self.place_row(theme, width), self.usage_row(theme, width)]
     }
 
     /// Where the session is: the working directory, its branch, and its name.
@@ -346,32 +294,21 @@ impl<'a> Footer<'a> {
             (_, true) => model.to_string(),
             (_, false) => model.rsplit('/').next().unwrap_or(model).to_string(),
         };
-        let selected = match self
+        match self
             .thinking
             .filter(|level| !level.is_empty() && detail < Detail::NoThinking)
         {
             Some("off") => format!("{model} • thinking off"),
             Some(level) => format!("{model} • {level}"),
             None => model,
-        };
-        match self
-            .routed
-            .filter(|routed| !routed.is_empty() && detail < Detail::NoRoute)
-        {
-            Some(routed) => format!("{selected} → {routed}"),
-            None => selected,
         }
     }
 }
 
 /// The line above the editor while compaction runs.
 pub fn compaction_line(theme: &Theme, frame: &str) -> Line<'static> {
-    let indicator = match frame.is_empty() {
-        true => String::new(),
-        false => format!("{frame} "),
-    };
     Line::from(vec![
-        Span::styled(indicator, Style::new().fg(theme.accent)),
+        Span::styled(format!("{frame} "), Style::new().fg(theme.accent)),
         Span::styled("Compacting context... ", Style::new().fg(theme.muted)),
         Span::styled("(ctrl+c to cancel)", Style::new().fg(theme.dim)),
     ])
@@ -391,12 +328,8 @@ pub fn activity_line(
             Style::new().fg(theme.warning),
         )]);
     }
-    let indicator = match frame.is_empty() {
-        true => String::new(),
-        false => format!("{frame} "),
-    };
     Line::from(vec![
-        Span::styled(indicator, Style::new().fg(theme.accent)),
+        Span::styled(format!("{frame} "), Style::new().fg(theme.accent)),
         Span::styled(
             format!("{label}  {}  ", format_elapsed(elapsed)),
             Style::new().fg(theme.muted),
@@ -713,19 +646,6 @@ mod tests {
         );
     }
 
-    /// A virtual model is shown with the model it routed the latest response to.
-    #[test]
-    fn a_routed_model_follows_the_selection() {
-        let footer = Footer {
-            model: "router/auto",
-            thinking: Some("high"),
-            routed: Some("openai-codex/gpt-5.6-luna"),
-            ..footer()
-        };
-        assert!(rendered(&footer.rows(&Theme::dark(), 80)[1])
-            .ends_with("router/auto • high → openai-codex/gpt-5.6-luna"));
-    }
-
     #[test]
     fn a_session_without_a_model_says_so() {
         let footer = Footer {
@@ -863,15 +783,6 @@ mod tests {
         );
         assert_eq!(rendered(&line), "stopping…");
     }
-
-    /// An empty frame.
-    #[test]
-    fn an_empty_frame_hides_only_the_glyph() {
-        let line = activity_line(&Theme::dark(), "", Duration::from_secs(3), false, "working");
-        let text = rendered(&line);
-        assert!(!text.starts_with(' '), "{text:?}");
-        assert!(text.contains("working"));
-    }
 }
 
 #[cfg(test)]
@@ -988,33 +899,5 @@ mod added_fields {
             ..base()
         };
         assert!(row(&footer, 1).contains("xp"), "{}", row(&footer, 1));
-    }
-
-    /// The extensions get a row of their own, and only when they have something to say.
-    #[test]
-    fn what_the_extensions_report_gets_its_own_row() {
-        let quiet = base();
-        assert_eq!(quiet.height(), HEIGHT);
-        assert_eq!(quiet.rows(&Theme::dark(), 120).len(), HEIGHT as usize);
-
-        let talking = Footer {
-            extension_status: vec![
-                ("zzz".to_string(), "last".to_string()),
-                ("aaa".to_string(), "first".to_string()),
-            ],
-            ..base()
-        };
-        assert_eq!(talking.height(), HEIGHT + 1);
-
-        assert_eq!(row(&talking, 2), "first last");
-    }
-
-    #[test]
-    fn a_status_line_cannot_break_the_row() {
-        let footer = Footer {
-            extension_status: vec![("a".to_string(), "one\ntwo\tthree".to_string())],
-            ..base()
-        };
-        assert_eq!(row(&footer, 2), "one two three");
     }
 }

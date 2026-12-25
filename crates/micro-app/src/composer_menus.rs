@@ -123,7 +123,6 @@ pub fn command_icon(command: &SlashCommand) -> &'static str {
     match command.source {
         CommandSource::Skill => "book-open",
         CommandSource::Prompt => "file-input",
-        CommandSource::Extension => "puzzle",
         CommandSource::Micro => match command.name.as_str() {
             "help" => "circle-help",
             "model" => "cpu",

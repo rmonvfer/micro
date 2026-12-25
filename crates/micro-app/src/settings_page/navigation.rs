@@ -23,7 +23,6 @@ pub(super) enum Section {
     SourceControl,
     Worktrees,
     Terminal,
-    Plugins,
     Environments,
     Access,
     Maintenance,
@@ -68,7 +67,7 @@ pub(super) const SECTION_GROUPS: &[(Option<&str>, &[Section])] = &[
     ),
     (
         Some("Connections"),
-        &[Section::Plugins, Section::Environments, Section::Access],
+        &[Section::Environments, Section::Access],
     ),
     (
         None,
@@ -101,7 +100,6 @@ impl Section {
             Self::SnapShots => "SnapShots",
             Self::Browser => "Browser",
             Self::Devices => "Devices",
-            Self::Plugins => "Plugins",
             Self::Environments => "Environments",
             Self::Labs => "Labs",
             Self::General => "General",
@@ -133,7 +131,6 @@ impl Section {
             Self::SnapShots => "snap-shot",
             Self::Browser => "globe",
             Self::Devices => "smartphone",
-            Self::Plugins => "puzzle",
             Self::Environments => "server",
             Self::Labs => "flask-conical",
             Self::General => "settings-2",
@@ -177,12 +174,6 @@ impl Section {
                 "Local simulators",
                 "Device sources",
             ],
-            Self::Plugins => &[
-                "Install plugin",
-                "Marketplace",
-                "Installed plugins",
-                "Plugin authentication",
-            ],
             Self::Environments => &["Local environment", "Session directory"],
             Self::Labs => &["Boring sidebar (group by project)", "Two-line folder rows"],
             Self::General => &[
@@ -225,7 +216,7 @@ impl Section {
                 "Models",
                 "Health check interval",
             ],
-            Self::Tools => &["Skills", "MCP servers", "Installed extensions"],
+            Self::Tools => &["Skills", "MCP servers"],
             Self::Threads => &[
                 "Default model",
                 "Permissions",

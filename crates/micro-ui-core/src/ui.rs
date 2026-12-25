@@ -1,4 +1,4 @@
-//! UI-neutral request/response channels between runtime/extensions and any frontend.
+//! UI-neutral request/response channels between the runtime and any frontend.
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -8,9 +8,6 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
-
-/// An extension host must answer input callbacks promptly so a stalled host cannot freeze the UI.
-const HOST_ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionSpec {
@@ -44,7 +41,6 @@ pub struct UiRequest {
     pub title: String,
     pub detail: Option<String>,
     pub options: Vec<String>,
-    pub extension: Option<String>,
     pub questions: Vec<QuestionSpec>,
     answer: Option<oneshot::Sender<Value>>,
 }
@@ -74,17 +70,6 @@ impl UiRequest {
         detail: Option<String>,
         options: Vec<String>,
     ) -> (UiRequest, oneshot::Receiver<Value>) {
-        UiRequest::for_test_from(None, method, title, detail, options)
-    }
-
-    #[doc(hidden)]
-    pub fn for_test_from(
-        extension: Option<String>,
-        method: impl Into<String>,
-        title: impl Into<String>,
-        detail: Option<String>,
-        options: Vec<String>,
-    ) -> (UiRequest, oneshot::Receiver<Value>) {
         let (sender, receiver) = oneshot::channel();
         (
             UiRequest {
@@ -92,7 +77,6 @@ impl UiRequest {
                 title: title.into(),
                 detail,
                 options,
-                extension,
                 questions: Vec::new(),
                 answer: Some(sender),
             },
@@ -119,23 +103,11 @@ impl UiAsker {
         detail: Option<String>,
         options: Vec<String>,
     ) -> Value {
-        self.ask_from(None, method, title, detail, options).await
-    }
-
-    pub async fn ask_from(
-        &self,
-        extension: Option<String>,
-        method: impl Into<String>,
-        title: impl Into<String>,
-        detail: Option<String>,
-        options: Vec<String>,
-    ) -> Value {
         self.send(UiRequest {
             method: method.into(),
             title: title.into(),
             detail,
             options,
-            extension,
             questions: Vec::new(),
             answer: None,
         })
@@ -148,7 +120,6 @@ impl UiAsker {
             title: "Questions".into(),
             detail: None,
             options: Vec::new(),
-            extension: None,
             questions,
             answer: None,
         })
@@ -184,120 +155,6 @@ impl UiRequests {
 pub fn ui_channel() -> (UiAsker, UiRequests) {
     let (sender, receiver) = unbounded_channel();
     (UiAsker(sender), UiRequests(receiver))
-}
-
-#[derive(Debug)]
-pub struct TerminalInputAsk {
-    pub data: String,
-    answer: Option<oneshot::Sender<Value>>,
-}
-
-impl TerminalInputAsk {
-    pub fn answer(&mut self, value: Value) {
-        if let Some(sender) = self.answer.take() {
-            let _ = sender.send(value);
-        }
-    }
-}
-
-impl Drop for TerminalInputAsk {
-    fn drop(&mut self) {
-        if let Some(sender) = self.answer.take() {
-            let _ = sender.send(json!({}));
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct TerminalInputAsker(UnboundedSender<TerminalInputAsk>);
-
-impl TerminalInputAsker {
-    pub async fn ask(&self, data: String) -> Value {
-        let (sender, receiver) = oneshot::channel();
-        let ask = TerminalInputAsk {
-            data,
-            answer: Some(sender),
-        };
-        if self.0.send(ask).is_err() {
-            return json!({});
-        }
-        tokio::time::timeout(HOST_ASK_TIMEOUT, receiver)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_else(|| json!({}))
-    }
-}
-
-#[derive(Debug)]
-pub struct TerminalInputAsks(UnboundedReceiver<TerminalInputAsk>);
-
-impl TerminalInputAsks {
-    pub async fn recv(&mut self) -> Option<TerminalInputAsk> {
-        self.0.recv().await
-    }
-}
-
-pub fn terminal_input_channel() -> (TerminalInputAsker, TerminalInputAsks) {
-    let (sender, receiver) = unbounded_channel();
-    (TerminalInputAsker(sender), TerminalInputAsks(receiver))
-}
-
-#[derive(Debug)]
-pub struct HostAsk {
-    pub event: String,
-    pub payload: Value,
-    answer: Option<oneshot::Sender<Value>>,
-}
-
-impl HostAsk {
-    pub fn answer(&mut self, value: Value) {
-        if let Some(sender) = self.answer.take() {
-            let _ = sender.send(value);
-        }
-    }
-}
-
-impl Drop for HostAsk {
-    fn drop(&mut self) {
-        self.answer(json!({}));
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct HostAsker(UnboundedSender<HostAsk>);
-
-impl HostAsker {
-    pub async fn ask(&self, event: impl Into<String>, payload: Value) -> Value {
-        let (sender, receiver) = oneshot::channel();
-        let ask = HostAsk {
-            event: event.into(),
-            payload,
-            answer: Some(sender),
-        };
-        if self.0.send(ask).is_err() {
-            return json!({});
-        }
-        tokio::time::timeout(HOST_ASK_TIMEOUT, receiver)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_else(|| json!({}))
-    }
-}
-
-#[derive(Debug)]
-pub struct HostAsks(UnboundedReceiver<HostAsk>);
-
-impl HostAsks {
-    pub async fn recv(&mut self) -> Option<HostAsk> {
-        self.0.recv().await
-    }
-}
-
-pub fn host_ask_channel() -> (HostAsker, HostAsks) {
-    let (sender, receiver) = unbounded_channel();
-    (HostAsker(sender), HostAsks(receiver))
 }
 
 #[cfg(test)]

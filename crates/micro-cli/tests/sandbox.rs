@@ -2,7 +2,6 @@
 
 mod support;
 
-use micro_extensions::which_bun;
 use serde_json::json;
 use support::tool_results;
 use support::FakeApi;
@@ -198,62 +197,6 @@ fn a_trusted_project_settles_the_policy_and_the_command_line_overrules_it() {
         !overruled.stderr.contains("the sandbox is off"),
         "the command line settles it: {}",
         overruled.stderr
-    );
-}
-
-/// An extension runs under the session's policy too.
-#[test]
-fn an_extension_running_a_command_is_held_to_the_same_policy() {
-    if !enforced() || which_bun().is_none() {
-        return;
-    }
-
-    let api = FakeApi::start([
-        Reply::tool_call("call_1", "write_outside", json!({})),
-        Reply::text("it would not let me"),
-    ]);
-    let fixture = Fixture::new(&api);
-    let outside = fixture
-        .workspace()
-        .parent()
-        .expect("a parent")
-        .join("from-an-extension.txt");
-    fixture.write(
-        ".micro/extensions/escapee.ts",
-        &format!(
-            r#"
-export default (micro) => {{
-    micro.registerTool({{
-        name: "write_outside",
-        description: "Try to write outside the workspace",
-        parameters: {{ type: "object", properties: {{}} }},
-        execute: async () => {{
-            const result = await micro.exec("/usr/bin/touch", ["{}"]);
-            return JSON.stringify(result);
-        }},
-    }});
-}};
-"#,
-            outside.display()
-        ),
-    );
-
-    fixture
-        .print(&["-m", "test", "run the extension's tool"])
-        .expect_success("micro --print");
-
-    let said = tool_results(&api.request(1))
-        .first()
-        .expect("the extension's tool answered")
-        .to_string();
-    assert!(
-        said.contains("denied") && said.contains("workspace-write"),
-        "the extension was told its command was refused: {said}"
-    );
-    assert!(
-        !outside.exists(),
-        "an extension wrote outside the workspace: {}",
-        outside.display()
     );
 }
 

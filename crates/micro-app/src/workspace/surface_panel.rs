@@ -83,7 +83,6 @@ pub(crate) enum SurfaceTab {
     File(u64),
     NewSideChat,
     SideChat(TabId),
-    Plugin(u64),
 }
 
 impl SurfaceTab {
@@ -106,7 +105,6 @@ impl SurfaceTab {
             Self::Browser(id) => id as usize * 4 + 5,
             Self::SideChat(id) => id.element_id() * 4 + 6,
             Self::File(id) => id as usize * 4 + 7,
-            Self::Plugin(id) => id as usize * 4 + 8,
         }
     }
 
@@ -116,7 +114,6 @@ impl SurfaceTab {
             Self::Device(id) => format!("device-tab-{id}").into(),
             Self::Browser(id) => format!("browser-tab-{id}").into(),
             Self::SideChat(id) => format!("side-chat-tab-{}", id.element_id()).into(),
-            Self::Plugin(id) => format!("plugin-tab-{id}").into(),
             _ => self.label().into(),
         }
     }
@@ -154,7 +151,7 @@ impl SurfaceTab {
             Self::Browser(_) => "B",
             Self::Device(_) => "M",
             Self::NewSideChat | Self::SideChat(_) => "S",
-            Self::File(_) | Self::Plugin(_) => "",
+            Self::File(_) => "",
         }
     }
 
@@ -172,7 +169,6 @@ impl SurfaceTab {
             Self::File(_) => "File",
             Self::NewSideChat | Self::SideChat(_) => "Side chat",
             Self::Terminal => "Terminal",
-            Self::Plugin(_) => "Plugin",
         }
     }
 
@@ -185,7 +181,6 @@ impl SurfaceTab {
             Self::File(_) => "file-text",
             Self::NewSideChat | Self::SideChat(_) => "messages-square",
             Self::Terminal => "square-terminal",
-            Self::Plugin(_) => "puzzle",
         }
     }
 }
@@ -251,15 +246,6 @@ pub(super) struct SurfaceTools {
     device_state: Option<SavedDevice>,
     device_rename: Option<DeviceTabRename>,
     previews: HashMap<u64, Entity<FilePreview>>,
-    plugins: HashMap<
-        u64,
-        (
-            String,
-            Entity<crate::plugin::PluginView>,
-            gpui::Subscription,
-        ),
-    >,
-    next_plugin: u64,
     preview: Option<SurfaceTab>,
     order: Vec<SurfaceTab>,
     closed: HashMap<String, Vec<SavedSurface>>,
@@ -312,7 +298,6 @@ impl Workspace {
                 .is_some_and(|view| project || view.read(cx).is_attachment()),
             SurfaceTab::NewSideChat => false,
             SurfaceTab::SideChat(id) => self.threads.contains_key(id),
-            SurfaceTab::Plugin(id) => self.surface_tools.plugins.contains_key(id),
         };
         let mut tabs: Vec<_> = self
             .surface_tools
@@ -420,15 +405,6 @@ impl Workspace {
             && let Some((view, _)) = self.surface_tools.browsers.get(&id)
         {
             return view.read(cx).label();
-        }
-        if let SurfaceTab::Plugin(id) = tab
-            && let Some((_, view, _)) = self.surface_tools.plugins.get(&id)
-        {
-            return view
-                .read(cx)
-                .title()
-                .map(str::to_string)
-                .unwrap_or_else(|| "Plugin".to_string());
         }
         tab.label().into()
     }
@@ -1022,12 +998,6 @@ impl Workspace {
                     }
                     tab
                 }
-                SavedSurface::Plugin { id } => {
-                    let Some(tab) = self.install_plugin_surface(id, cx) else {
-                        continue;
-                    };
-                    tab
-                }
                 _ => continue,
             };
             self.surface_tools.append(tab);
@@ -1052,40 +1022,6 @@ impl Workspace {
                 PanelDisplay::Hidden => {}
             }
         }
-    }
-
-    pub(super) fn install_plugin_surface(
-        &mut self,
-        key: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<SurfaceTab> {
-        if let Some((&existing, _)) = self
-            .surface_tools
-            .plugins
-            .iter()
-            .find(|(_, (k, _, _))| k == key)
-        {
-            return Some(SurfaceTab::Plugin(existing));
-        }
-        let hub = crate::plugin::PluginHub::get(cx)?;
-        let entry = hub
-            .read(cx)
-            .registry()
-            .surfaces
-            .iter()
-            .find(|s| s.view.key() == key || s.view.id == key)
-            .cloned()?;
-        let props = serde_json::json!({
-            "activeProject": self.active_project(cx).map(|p| p.display().to_string()),
-        });
-        let view = hub.update(cx, |hub, cx| hub.mount("surface", &entry.view, props, cx))?;
-        let sub = cx.observe(&view, |_, _, cx| cx.notify());
-        self.surface_tools.next_plugin += 1;
-        let id = self.surface_tools.next_plugin;
-        self.surface_tools
-            .plugins
-            .insert(id, (entry.view.key(), view, sub));
-        Some(SurfaceTab::Plugin(id))
     }
 
     pub(super) fn saved_surface(&self, tab: SurfaceTab, cx: &gpui::App) -> Option<SavedSurface> {
@@ -1121,10 +1057,6 @@ impl Workspace {
                     return None;
                 }
                 SavedSurface::File(preview.path.clone())
-            }
-            SurfaceTab::Plugin(id) => {
-                let (key, _, _) = self.surface_tools.plugins.get(&id)?;
-                SavedSurface::Plugin { id: key.clone() }
             }
         })
     }
@@ -1304,8 +1236,7 @@ impl Workspace {
             | SurfaceTab::Browser(_)
             | SurfaceTab::File(_)
             | SurfaceTab::NewSideChat
-            | SurfaceTab::SideChat(_)
-            | SurfaceTab::Plugin(_) => {}
+            | SurfaceTab::SideChat(_) => {}
             SurfaceTab::Terminal => self.panel_terminal_open = true,
         }
         self.retarget_panels(window, cx);
@@ -1318,7 +1249,7 @@ impl Workspace {
 
     fn focus_surface(&mut self, tab: SurfaceTab, window: &mut Window, cx: &mut Context<Self>) {
         let handle = match tab {
-            SurfaceTab::NewSideChat | SurfaceTab::Plugin(_) => None,
+            SurfaceTab::NewSideChat => None,
             SurfaceTab::SideChat(id) => self
                 .threads
                 .get(&id)
@@ -1389,9 +1320,6 @@ impl Workspace {
             }
             SurfaceTab::File(id) => {
                 self.surface_tools.previews.remove(&id);
-            }
-            SurfaceTab::Plugin(id) => {
-                self.surface_tools.plugins.remove(&id);
             }
         }
     }
@@ -1467,7 +1395,6 @@ impl Workspace {
                     id.map(SurfaceTab::SideChat)
                 }
                 SavedSurface::SideChat { .. } => None,
-                SavedSurface::Plugin { id } => self.install_plugin_surface(&id, cx),
             };
             if let Some(tab) = tab {
                 self.select_surface(tab, window, cx);

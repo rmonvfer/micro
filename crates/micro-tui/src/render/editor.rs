@@ -111,61 +111,13 @@ pub fn draw(
 }
 
 /// Scroll the input just enough to keep the cursor on screen.
-pub(super) fn first_visible_row(cursor_row: usize, total: usize, height: usize) -> usize {
+fn first_visible_row(cursor_row: usize, total: usize, height: usize) -> usize {
     if total <= height {
         return 0;
     }
     cursor_row
         .saturating_sub(height.saturating_sub(1))
         .min(total - height)
-}
-
-pub fn draw_component(
-    frame: &mut Frame,
-    area: Rect,
-    content: Rect,
-    lines: &[String],
-    cursor: Option<(usize, usize)>,
-    theme: &Theme,
-    level: ratatui::style::Color,
-) {
-    if area.height == 0 || content.width == 0 {
-        return;
-    }
-    let bar = Line::from(vec![Span::styled(
-        "─".repeat(area.width as usize),
-        Style::new().fg(level),
-    )]);
-    frame
-        .buffer_mut()
-        .set_line(area.x, area.y, &bar, area.width);
-    if area.height > 1 {
-        frame
-            .buffer_mut()
-            .set_line(area.x, area.y + area.height - 1, &bar, area.width);
-    }
-
-    let rows = Rect {
-        x: content.x,
-        y: content.y.saturating_add(1),
-        width: content.width,
-        height: area.height.saturating_sub(RULES),
-    };
-    let text = Style::new().fg(theme.text);
-    for (offset, source) in lines.iter().take(rows.height as usize).enumerate() {
-        let line = Line::from(vec![Span::styled(source.clone(), text)]);
-        frame
-            .buffer_mut()
-            .set_line(rows.x, rows.y + offset as u16, &line, rows.width);
-    }
-    if let Some((row, column)) = cursor {
-        if row < rows.height as usize {
-            frame.set_cursor_position((
-                rows.x + (column as u16).min(rows.width.saturating_sub(1)),
-                rows.y + row as u16,
-            ));
-        }
-    }
 }
 
 #[cfg(test)]

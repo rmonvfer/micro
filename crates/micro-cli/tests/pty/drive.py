@@ -24,7 +24,7 @@ deadline = start + wait
 # never quiet, and a key meant for a list that has not opened yet lands in the prompt.
 gap = float(os.environ.get("GAP", "1.5"))
 # Wait until the TUI enters raw mode (signalled by its terminal probes) before sending
-# the first keystroke batch, so keys are not buffered in canonical mode while Bun starts.
+# the first keystroke batch, so keys are not buffered in canonical mode while micro starts.
 ready = False
 due = start + gap
 while time.time() < deadline:

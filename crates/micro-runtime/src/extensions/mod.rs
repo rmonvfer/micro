@@ -233,70 +233,6 @@ async fn reclaim(host: &Arc<Host>, broker: &Broker, asker: Option<&micro_command
     }
 }
 
-/// Offer the host every key the interface reads, for as long as `ctx.ui.onTerminalInput` has
-/// something registered.
-pub async fn serve_terminal_input(
-    host: Arc<Host>,
-    mut asks: micro_commands::ui::TerminalInputAsks,
-) {
-    while let Some(mut ask) = asks.recv().await {
-        let answers = host
-            .ask_event("terminal_input", json!({ "data": ask.data }))
-            .await
-            .unwrap_or_default();
-        let consumed = answers.iter().any(|answer| {
-            answer
-                .get("consume")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        });
-        ask.answer(json!({ "consume": consumed }));
-    }
-}
-
-pub async fn serve_host_asks(host: Arc<Host>, mut asks: micro_commands::ui::HostAsks) {
-    while let Some(mut ask) = asks.recv().await {
-        let answer = match ask.event.as_str() {
-            "component_input" => {
-                let component_id = ask
-                    .payload
-                    .get("componentId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let data = ask
-                    .payload
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-
-                let text = ask.payload.get("text").and_then(Value::as_str);
-                let consumed = host
-                    .send_component_input(component_id, data, text)
-                    .await
-                    .unwrap_or(false);
-                let lines = component_lines(Some(&host), component_id).await;
-                json!({ "consume": consumed, "lines": lines })
-            }
-
-            "get_suggestions" => host
-                .ask_event("get_suggestions", ask.payload.clone())
-                .await
-                .ok()
-                .and_then(|results| results.into_iter().next())
-                .unwrap_or_else(|| json!({})),
-
-            "apply_completion" => host
-                .ask_event("apply_completion", ask.payload.clone())
-                .await
-                .ok()
-                .and_then(|results| results.into_iter().next())
-                .unwrap_or_else(|| json!({})),
-            other => json!({ "error": format!("micro cannot answer `{other}`") }),
-        };
-        ask.answer(answer);
-    }
-}
-
 /// Generate images or classify for an extension that may call providers.
 async fn model_call(
     request: &str,
@@ -579,7 +515,7 @@ pub use tools::{all_commands, all_tools, tool_prompt_options};
 use tools::{
     exec, model_catalog, provider_stream, run_builtin_tool, session_snapshot, system_prompt_options,
 };
-use ui::{carry_out, component_lines, show};
+use ui::{carry_out, show};
 
 const RENDER_WIDTH: usize = 80;
 

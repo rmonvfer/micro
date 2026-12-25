@@ -19,7 +19,6 @@ pub(super) mod maintenance;
 mod model_control;
 mod navigation;
 mod oauth_flow;
-mod plugins;
 mod preferences;
 mod projects;
 mod providers;
@@ -182,7 +181,6 @@ pub struct SettingsPage {
     device_local_probe: Option<Task<()>>,
     pub(super) workspace_project: Option<PathBuf>,
     integrations: Load<integrations::IntegrationSettings>,
-    plugins: plugins::PluginSectionState,
     compact_search_open: bool,
     search_index: usize,
     search_scroll: ScrollHandle,
@@ -263,8 +261,6 @@ impl SettingsPage {
         let section_search = cx.new(|cx| TextInput::new("Search", cx));
         let keybinding_search = cx.new(|cx| TextInput::new("Search keybindings…", cx));
         let license_search = cx.new(|cx| TextInput::new("Search licenses", cx));
-        let plugin_install_input = cx
-            .new(|cx| TextInput::new("Search marketplace or paste npm:, git:, or local path…", cx));
         let theme_search = cx.new(|cx| TextInput::new("Search themes…", cx));
         let code_font = cx.new(|cx| {
             let mut input = TextInput::new(theme::FONT_FAMILY, cx);
@@ -331,19 +327,6 @@ impl SettingsPage {
                 },
             ),
             cx.subscribe(&license_search, |_, _, _, cx| cx.notify()),
-            cx.subscribe(
-                &plugin_install_input,
-                |this, input, event: &TextInputEvent, cx| match event {
-                    TextInputEvent::Changed => cx.notify(),
-                    TextInputEvent::Confirmed => {
-                        let text = input.read(cx).text().to_string();
-                        if !text.trim().is_empty() {
-                            this.install_plugin_source(text, cx);
-                        }
-                    }
-                    TextInputEvent::Cancelled => {}
-                },
-            ),
             cx.subscribe(&keybinding_search, |_, _, _, cx| cx.notify()),
             cx.subscribe(&theme_search, |page, _, event: &TextInputEvent, cx| {
                 if let TextInputEvent::Changed = event {
@@ -439,7 +422,6 @@ impl SettingsPage {
             device_local_probe: None,
             workspace_project: None,
             integrations: Load::Loading,
-            plugins: plugins::PluginSectionState::new(plugin_install_input, cx),
             compact_search_open: false,
             search_index: 0,
             search_scroll: ScrollHandle::new(),
@@ -576,13 +558,6 @@ impl SettingsPage {
             cx.notify();
             return;
         }
-        if self.section == Section::Plugins && self.plugins.selected.is_some() {
-            self.plugins.selected = None;
-            self.plugins.device_flow = None;
-            window.focus(&self.focus_handle, cx);
-            cx.notify();
-            return;
-        }
         if self.section == Section::Diagnostics {
             self.select_section(Section::Maintenance, cx);
             return;
@@ -627,11 +602,8 @@ impl SettingsPage {
             self.provider_favorites = crate::model_picker::load_favorites();
             self.refresh_providers(cx);
         }
-        if section == Section::Tools || section == Section::Plugins {
+        if section == Section::Tools {
             self.load_integrations(cx);
-        }
-        if section == Section::Plugins {
-            self.load_marketplace_catalog(cx);
         }
         if section == Section::Diagnostics {
             self.refresh_diagnostics(cx);
@@ -1169,7 +1141,6 @@ impl Render for SettingsPage {
                 preferences::ThreadsSettingsPanel::render(self, &settings, &theme, cx)
             }
             Section::Automations => self.render_automations(&theme, window, cx),
-            Section::Plugins => self.render_plugins(&theme, cx),
             Section::Tools => {
                 let mut cards = self.render_agent(section, &theme, cx);
                 match &self.integrations {

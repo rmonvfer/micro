@@ -36,7 +36,6 @@ use ratatui::style::Color;
 use ratatui::text::Line;
 use ratatui::text::Span;
 use std::collections::BTreeSet;
-use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -90,11 +89,6 @@ pub struct TuiOptions {
     /// What was loaded before the session started, named on the first screen.
     pub resources: Resources,
 
-    pub terminal_input: Option<crate::ui::TerminalInputAsker>,
-    /// Where the interface asks the host something off the render path.
-    pub host_asker: Option<crate::ui::HostAsker>,
-    /// Names of tools whose `render_shell` asked for `"self"`.
-    pub self_framed_tools: HashSet<String>,
     /// Skills, prompt templates and other commands the host adds, offered beside the built-in ones.
     pub command_menu: Vec<crate::menu::MenuItem>,
     /// Where a phone reaches this session, once one has been handed it.
@@ -110,9 +104,6 @@ impl Default for TuiOptions {
             thinking: ThinkingLevel::Off,
             theme: None,
             questions: None,
-            terminal_input: None,
-            host_asker: None,
-            self_framed_tools: HashSet::new(),
             command_menu: Vec::new(),
             remote: None,
             notice: None,
@@ -156,7 +147,7 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyPrompt {
     /// What is being asked for, which is the provider when a credential is wanted and the question
-    /// itself when an extension is asking.
+    /// itself otherwise.
     pub provider: String,
     /// The variables that would supply the key instead, worth naming while asking.
     pub env_names: Vec<String>,
@@ -265,9 +256,6 @@ pub struct App {
     pub should_quit: bool,
 
     model: String,
-    /// The model that answered last, as `provider/id`, when it is not the one selected: what a
-    /// virtual model routed the response to.
-    routed: Option<String>,
     turn: Option<Turn>,
     /// Whether the active operation is compacting the conversation.
     compacting: bool,
@@ -282,10 +270,8 @@ pub struct App {
     /// The sessions `/resume` offers to continue, while they are being chosen from.
     session_selector: Option<SessionSelector>,
     key_prompt: Option<KeyPrompt>,
-    /// A question an extension asked, waiting for whatever overlay is showing it.
+    /// A question the user has been asked, waiting for the picker that is showing it.
     question: Option<crate::ui::UiRequest>,
-    /// What each extension is reporting, by the key it reports under.
-    pub extension_status: std::collections::BTreeMap<String, String>,
     /// The workspace's files, for completing a name after `@`.
     file_index: Option<Vec<String>>,
 
@@ -338,55 +324,9 @@ pub struct App {
     branch_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
 
     startup_expanded: bool,
-    /// What an extension asked the activity line to call what is happening, in place of the turn's
-    /// own word for it.
-    working_message: Option<String>,
-    /// Whether the spinner's row is drawn at all, apart from whether its rows are held open.
-    working_visible: bool,
-    /// The spinner's animation, in place of the built-in braille frames.
-    working_indicator: Option<WorkingIndicator>,
-    /// The label a folded reasoning block collapses to.
-    hidden_thinking_label: Option<String>,
-    /// Lines an extension asked shown above or below the input, by the key it asked under.
-    widgets: std::collections::BTreeMap<String, Widget>,
-    /// Whether an extension is listening to every key before the interface decides what to do with
-    /// it.
-    wants_terminal_input: bool,
-    /// A terminal title an extension asked for since the last frame, taken and written once by
-    /// whoever owns the terminal.
-    title_change: Option<String>,
-    /// Lines standing in for the opening screen, from `setHeader`.
-    header_override: Option<Vec<String>>,
-    /// Lines standing in for the footer, from `setFooter`.
-    footer_override: Option<Vec<String>>,
-    /// What a live component's lines are standing in for, by the id it was registered under.
-    component_slots: std::collections::HashMap<String, ComponentSlot>,
-    /// A live component shown with keyboard focus, from `custom()`.
-    component_overlay: Option<ComponentOverlay>,
     /// A local, read-only ledger view opened by `/bill`, `/why-miss`, or `/request`.
     inspection: Option<InspectionOverlay>,
-    /// The component `setEditorComponent` replaced the built-in editor with, and what it last
-    /// looked like.
-    editor_component: Option<ComponentOverlay>,
-
-    drawn: Drawn,
-    /// Tools a deactivated extension provided, waiting to be taken off the agent.
-    retired_tools: Vec<String>,
-    /// Names of tools whose `render_shell` asked for `"self"`, kept so a conversation rebuilt mid-
-    /// run.
-    self_framed_tools: HashSet<String>,
-
     command_menu: Vec<crate::menu::MenuItem>,
-    /// A multi-line editor shown for an extension's `editor()`, holding the keyboard until it
-    /// submits or is cancelled.
-    extension_editor: Option<ExtensionEditorOverlay>,
-
-    autocomplete_triggers: Vec<char>,
-    /// A `getSuggestions` question `sync_menu` owes an extension, taken once by the event loop.
-    pending_suggestion_request: Option<SuggestionRequest>,
-    /// An `applyCompletion` question queued by committing an extension's own menu item, taken once
-    /// by the event loop.
-    pending_completion_request: Option<CompletionRequest>,
     /// Mouse text selection in screen coordinates.
     selection: Option<crate::render::selection::Selection>,
     /// The last press of the mouse button: when, where, and how many presses in a row landed there.
@@ -398,33 +338,6 @@ pub struct App {
     /// Counts every time the transcript's rows are laid out again, so a search knows its matches
     /// are stale.
     lines_version: u64,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct SuggestionRequest {
-    pub lines: Vec<String>,
-    pub cursor_line: usize,
-    pub cursor_col: usize,
-    pub prefix: String,
-}
-
-/// What the interface asks an extension's `applyCompletion` about, once the reader commits one of
-/// its items: the buffer, the cursor.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CompletionRequest {
-    pub lines: Vec<String>,
-    pub cursor_line: usize,
-    pub cursor_col: usize,
-    pub item: serde_json::Value,
-    pub prefix: String,
-}
-
-/// A live component holding keyboard focus in place of something built in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ComponentOverlay {
-    component_id: String,
-    lines: Vec<String>,
-    cursor: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,105 +364,6 @@ pub type Inspection<'a> = (
     bool,
     usize,
 );
-
-/// A real [`Editor`] shown for an extension's `editor()`, unlike [`ComponentOverlay`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ExtensionEditorOverlay {
-    title: String,
-    editor: Editor,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ComponentSlot {
-    Header,
-    Footer,
-    Widget(String),
-}
-
-/// Which extension put each lasting thing on the screen.
-#[derive(Debug, Default)]
-struct Drawn {
-    /// The extension behind each widget key, and each status key.
-    widgets: std::collections::BTreeMap<String, String>,
-    status: std::collections::BTreeMap<String, String>,
-    header: Option<String>,
-    footer: Option<String>,
-    editor: Option<String>,
-}
-
-impl Drawn {
-    /// Note that this extension is now behind this key, and forget whoever was before.
-    fn by(map: &mut std::collections::BTreeMap<String, String>, key: &str, owner: Option<&String>) {
-        match owner {
-            Some(owner) => {
-                map.insert(key.to_string(), owner.clone());
-            }
-            None => {
-                map.remove(key);
-            }
-        }
-    }
-
-    /// Every key this extension is behind, so what it drew can be taken back by key.
-    fn keys_of(map: &std::collections::BTreeMap<String, String>, extension: &str) -> Vec<String> {
-        map.iter()
-            .filter(|(_, owner)| owner.as_str() == extension)
-            .map(|(key, _)| key.clone())
-            .collect()
-    }
-}
-
-/// A slot as `register_component_slot`'s detail names it: `"header"`, `"footer"`, or
-/// `"widget:<key>"`.
-fn component_slot_named(name: Option<&str>) -> Option<ComponentSlot> {
-    match name? {
-        "header" => Some(ComponentSlot::Header),
-        "footer" => Some(ComponentSlot::Footer),
-        rest => rest
-            .strip_prefix("widget:")
-            .map(|key| ComponentSlot::Widget(key.to_string())),
-    }
-}
-
-/// A spinner's animation, asked for in place of the built-in one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkingIndicator {
-    pub frames: Vec<String>,
-    /// How long each frame is shown before the next.
-    pub interval_ms: u64,
-}
-
-/// Where a widget's lines are drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WidgetPlacement {
-    Above,
-    Below,
-}
-
-/// One widget an extension is showing beside the input.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Widget {
-    lines: Vec<String>,
-    placement: WidgetPlacement,
-}
-
-const MAX_WIDGET_LINES: usize = 10;
-
-/// The zero-width marker pi's own components emit at the cursor position when they want a hardware
-/// cursor shown.
-const CURSOR_MARKER: &str = "\x1b_pi:c\x07";
-
-/// A live component's lines, with the cursor marker taken out of whichever one carried it.
-fn strip_cursor_marker(lines: Vec<String>) -> (Vec<String>, Option<(usize, usize)>) {
-    for (row, line) in lines.iter().enumerate() {
-        if let Some(at) = line.find(CURSOR_MARKER) {
-            let mut stripped = lines.clone();
-            stripped[row] = format!("{}{}", &line[..at], &line[at + CURSOR_MARKER.len()..]);
-            return (stripped, Some((row, at)));
-        }
-    }
-    (lines, None)
-}
 
 /// The branch a workspace is on, or nothing when it is not a repository.
 fn git_branch(workspace: &std::path::Path) -> Option<String> {
@@ -580,12 +394,9 @@ impl App {
             });
         let notice = options.notice;
         let opening_line = options.opening_line;
-        let self_framed_tools = options.self_framed_tools;
         let command_menu = options.command_menu;
-        let mut transcript = Transcript::from_messages(history);
-        transcript.set_self_framed_tools(self_framed_tools.clone());
         let mut app = App {
-            transcript,
+            transcript: Transcript::from_messages(history),
             command_menu,
             editor: Editor::new(),
             theme: options
@@ -604,7 +415,6 @@ impl App {
             tick: 0,
             should_quit: false,
             model: options.model,
-            routed: None,
             turn: None,
             compacting: false,
             pending: VecDeque::new(),
@@ -615,7 +425,6 @@ impl App {
             session_selector: None,
             key_prompt: None,
             question: None,
-            extension_status: Default::default(),
             file_index: None,
             handed_over: 0,
             subscription: options.subscription,
@@ -648,26 +457,7 @@ impl App {
             branch: None,
             branch_rx: Some(branch_rx),
             startup_expanded: false,
-            working_message: None,
-            working_visible: true,
-            working_indicator: None,
-            hidden_thinking_label: None,
-            widgets: Default::default(),
-            wants_terminal_input: false,
-            title_change: None,
-            header_override: None,
-            footer_override: None,
-            component_slots: Default::default(),
-            drawn: Drawn::default(),
-            retired_tools: Vec::new(),
-            component_overlay: None,
             inspection: None,
-            editor_component: None,
-            self_framed_tools,
-            extension_editor: None,
-            autocomplete_triggers: Vec::new(),
-            pending_suggestion_request: None,
-            pending_completion_request: None,
             selection: None,
             last_click: None,
             jump_label: None,
@@ -685,14 +475,13 @@ impl App {
         app
     }
 
-    /// The block the scrollback opens with, as the settings, an extension and the reader have it.
+    /// The block the scrollback opens with, as the settings and the reader have it.
     fn header(&self) -> crate::transcript::Header {
         use crate::transcript::Header;
         let quiet = self.settings.quiet_startup;
-        match &self.header_override {
-            Some(lines) => Header::Custom(lines.clone()),
-            None if !quiet.shows_header() => Header::Quiet,
-            None => Header::Startup {
+        match quiet.shows_header() {
+            false => Header::Quiet,
+            true => Header::Startup {
                 expanded: self.startup_expanded,
                 resources: quiet.lists_resources().then(|| self.resources.clone()),
             },
@@ -726,25 +515,6 @@ impl App {
 
     pub fn set_model_label(&mut self, model: String) {
         self.model = model;
-        self.routed = None;
-    }
-
-    /// The model a virtual model sent the latest response to.
-    pub fn routed_model(&self) -> Option<&str> {
-        self.routed.as_deref()
-    }
-
-    /// Note which model answered, when it is not the one selected.
-    fn note_answered_by(&mut self, message: &micro_types::AssistantMessage) {
-        if message.stop_reason == micro_types::StopReason::Error || message.model.is_empty() {
-            return;
-        }
-        let answered = format!("{}/{}", message.provider, message.model);
-        let selected = self.model.as_str();
-        let same = answered == selected
-            || message.model == selected
-            || selected.ends_with(&format!("/{}", message.model));
-        self.routed = (!same).then_some(answered);
     }
 
     /// Price the session against a different model's rates.
@@ -893,11 +663,6 @@ impl App {
         self.picker.as_ref()
     }
 
-    /// The built-in editor's text as it stands right now.
-    pub fn editor_text(&self) -> String {
-        self.editor.text()
-    }
-
     pub fn key_prompt(&self) -> Option<&KeyPrompt> {
         self.key_prompt.as_ref()
     }
@@ -948,9 +713,7 @@ impl App {
             || self.picker.is_some()
             || self.fork_selector.is_some()
             || self.session_selector.is_some()
-            || self.component_overlay.is_some()
             || self.inspection.is_some()
-            || self.extension_editor.is_some()
     }
 
     pub fn is_running(&self) -> bool {
@@ -969,107 +732,11 @@ impl App {
     }
 
     /// What the activity line calls what is happening.
-    pub fn activity(&self) -> String {
-        match &self.working_message {
-            Some(message) => message.clone(),
-            None => self
-                .turn
-                .as_ref()
-                .map(|turn| turn.label)
-                .unwrap_or("working")
-                .to_string(),
-        }
-    }
-
-    /// Whether the activity line is drawn at all right now.
-    pub fn working_visible(&self) -> bool {
-        self.working_visible
-    }
-
-    pub fn indicator_frame(&self) -> &str {
-        match &self.working_indicator {
-            Some(indicator) if indicator.frames.is_empty() => "",
-            Some(indicator) => {
-                let interval = indicator.interval_ms.max(1) as u128;
-                let index =
-                    (self.elapsed().as_millis() / interval) as usize % indicator.frames.len();
-                &indicator.frames[index]
-            }
-            None => crate::render::status::spinner_frame(self.tick),
-        }
-    }
-
-    /// The label a folded reasoning block collapses to.
-    pub fn hidden_thinking_label(&self) -> &str {
-        self.hidden_thinking_label
-            .as_deref()
-            .unwrap_or("Thinking...")
-    }
-
-    /// Lines an extension asked shown above the input, each already cut to [`MAX_WIDGET_LINES`]
-    /// with a note when it was.
-    pub fn widgets_above(&self) -> Vec<Vec<String>> {
-        self.widgets_for(WidgetPlacement::Above)
-    }
-
-    /// Lines an extension asked shown below the input, each already cut to [`MAX_WIDGET_LINES`]
-    /// with a note when it was.
-    pub fn widgets_below(&self) -> Vec<Vec<String>> {
-        self.widgets_for(WidgetPlacement::Below)
-    }
-
-    fn widgets_for(&self, placement: WidgetPlacement) -> Vec<Vec<String>> {
-        self.widgets
-            .values()
-            .filter(|widget| widget.placement == placement)
-            .map(|widget| match widget.lines.len() > MAX_WIDGET_LINES {
-                true => {
-                    let mut shown: Vec<String> = widget.lines[..MAX_WIDGET_LINES].to_vec();
-                    shown.push("... (widget truncated)".to_string());
-                    shown
-                }
-                false => widget.lines.clone(),
-            })
-            .collect()
-    }
-
-    /// Whether an extension is listening to every key before the interface itself acts on it.
-    pub fn wants_terminal_input(&self) -> bool {
-        self.wants_terminal_input
-    }
-
-    /// A terminal title an extension asked for since this was last called.
-    pub fn take_title_change(&mut self) -> Option<String> {
-        self.title_change.take()
-    }
-
-    #[cfg(test)]
-    pub fn header_override(&self) -> Option<&[String]> {
-        self.header_override.as_deref()
-    }
-
-    pub fn footer_override(&self) -> Option<&[String]> {
-        self.footer_override.as_deref()
-    }
-
-    pub fn component_overlay_id(&self) -> Option<&str> {
-        self.component_overlay
+    pub fn activity(&self) -> &'static str {
+        self.turn
             .as_ref()
-            .map(|overlay| overlay.component_id.as_str())
-    }
-
-    /// The lines a `custom()` overlay is currently drawn with.
-    pub fn component_overlay_lines(&self) -> Option<&[String]> {
-        self.component_overlay
-            .as_ref()
-            .map(|overlay| overlay.lines.as_slice())
-    }
-
-    /// The hardware cursor requested by the open component, measured in its rendered lines.
-    pub fn component_overlay_cursor(&self) -> Option<(usize, usize)> {
-        self.component_overlay
-            .as_ref()
-            .and_then(|overlay| overlay.cursor)
+            .map(|turn| turn.label)
+            .unwrap_or("working")
     }
 
     pub fn inspection(&self) -> Option<Inspection<'_>> {
@@ -1129,60 +796,6 @@ impl App {
         }
         overlay.body_width = self.width;
         overlay.body_detail = detail;
-    }
-
-    /// Redraw the open `custom()` overlay with what its component looked like after handling a key.
-    pub fn set_component_overlay_lines(&mut self, component_id: &str, lines: Vec<String>) {
-        if let Some(overlay) = self.component_overlay.as_mut() {
-            if overlay.component_id == component_id {
-                (overlay.lines, overlay.cursor) = strip_cursor_marker(lines);
-            }
-        }
-    }
-
-    /// The component id `setEditorComponent` replaced the built-in editor with.
-    pub fn editor_component_id(&self) -> Option<&str> {
-        self.editor_component
-            .as_ref()
-            .map(|component| component.component_id.as_str())
-    }
-
-    /// What the editor's replacement is currently drawn with.
-    pub fn editor_component_lines(&self) -> &[String] {
-        self.editor_component
-            .as_ref()
-            .map(|component| component.lines.as_slice())
-            .unwrap_or_default()
-    }
-
-    /// The hardware cursor requested by the editor replacement, measured in its rendered lines.
-    pub fn editor_component_cursor(&self) -> Option<(usize, usize)> {
-        self.editor_component
-            .as_ref()
-            .and_then(|component| component.cursor)
-    }
-
-    /// Redraw the editor's replacement with what it looked like after handling a key.
-    pub fn set_editor_component_lines(&mut self, component_id: &str, lines: Vec<String>) {
-        if let Some(component) = self.editor_component.as_mut() {
-            if component.component_id == component_id {
-                (component.lines, component.cursor) = strip_cursor_marker(lines);
-            }
-        }
-    }
-
-    /// The title an extension's `editor()` opened with, so `render::overlay` can label the dialog.
-    pub fn extension_editor_title(&self) -> Option<&str> {
-        self.extension_editor
-            .as_ref()
-            .map(|overlay| overlay.title.as_str())
-    }
-
-    /// The editor an extension's `editor()` is currently driving, so `render::overlay` can draw it.
-    pub fn extension_editor(&self) -> Option<&Editor> {
-        self.extension_editor
-            .as_ref()
-            .map(|overlay| &overlay.editor)
     }
 
     /// Prompts waiting to be sent, with the state that made each wait.
@@ -1341,11 +954,6 @@ impl App {
         (!provider.is_empty()).then_some(provider)
     }
 
-    /// The tools a deactivated extension provided, taken once so they are removed once.
-    pub fn take_retired_tools(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.retired_tools)
-    }
-
     /// Ask for a credential.
     pub fn open_key_prompt(&mut self, provider: String, env_names: Vec<String>) {
         self.key_prompt = Some(KeyPrompt {
@@ -1459,10 +1067,7 @@ impl App {
     pub fn apply_event(&mut self, event: AgentEvent) {
         let answers_before = self.answers;
         self.transcript.apply(&event);
-        if let AgentEvent::MessageEnd { message } = &event {
-            if let micro_types::Message::Assistant(assistant) = message {
-                self.note_answered_by(assistant);
-            }
+        if let AgentEvent::MessageEnd { .. } = &event {
             self.answers = self.answers.saturating_add(1);
             self.report_cache_miss(answers_before);
         }
@@ -1505,8 +1110,6 @@ impl App {
                 if let Some(draft) = draft {
                     self.editor.set_text(&draft);
                 }
-                self.transcript
-                    .set_self_framed_tools(self.self_framed_tools.clone());
                 self.sync_header();
                 self.cache.shape = None;
                 self.focus = None;
@@ -1562,9 +1165,6 @@ impl App {
                     out.push_str(&format!("_({mime_type} attached)_\n\n"))
                 }
                 crate::transcript::Entry::Header(_) | crate::transcript::Entry::Notice { .. } => {}
-                crate::transcript::Entry::Custom { label, lines } => {
-                    out.push_str(&format!("## {label}\n\n{}\n\n", lines.join("\n")))
-                }
             }
         }
 
@@ -1658,9 +1258,6 @@ impl App {
                 image_width: self.settings.image_width_cells as usize,
                 resize_images: self.settings.auto_resize_images,
                 mermaid: self.settings.mermaid,
-                hidden_thinking_label: std::borrow::Cow::Owned(
-                    self.hidden_thinking_label().to_string(),
-                ),
                 workspace: self.workspace.clone(),
                 pad: self.settings.output_pad as usize,
             },

@@ -442,7 +442,6 @@ impl Workspace {
                 SurfaceTab::Files => self.surface_tools.files.is_some(),
                 SurfaceTab::File(_) | SurfaceTab::SideChat(_) | SurfaceTab::Browser(_) => true,
                 SurfaceTab::Device(id) => self.surface_tools.devices.contains_key(id),
-                SurfaceTab::Plugin(id) => self.surface_tools.plugins.contains_key(id),
                 SurfaceTab::NewSideChat => false,
             });
             let tabs = RightPanelTabs::new(open, self.surface_tab)?;
@@ -465,7 +464,6 @@ impl Workspace {
                 SurfaceTab::Files => self.surface_tools.files.as_ref()?.0.clone().into(),
                 SurfaceTab::File(id) => self.surface_tools.previews.get(&id)?.clone().into(),
                 SurfaceTab::Terminal => terminal?.into_view(),
-                SurfaceTab::Plugin(id) => self.surface_tools.plugins.get(&id)?.1.clone().into(),
             };
             self.surface_tools.motion_content = Some((tabs.clone(), view.clone()));
             (tabs, view)

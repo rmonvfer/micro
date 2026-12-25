@@ -35,8 +35,6 @@ pub enum Offering {
     Commands,
     /// Workspace files, reached with `@`.
     Files,
-
-    Extension,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -99,50 +97,12 @@ impl Menu {
                 .map(|path| MenuItem {
                     value: path,
                     description: String::new(),
-                    raw: None,
                 })
                 .collect(),
             prefix: word.to_string(),
             selected: 0,
             offering: Offering::Files,
         })
-    }
-
-    /// The menu belonging to a word that begins with one of an extension's own trigger characters.
-    pub fn extension_for(line: &str, cursor: usize, triggers: &[char]) -> Option<Menu> {
-        if triggers.is_empty() {
-            return None;
-        }
-        let typed = line.get(..cursor)?;
-        let start = typed
-            .rfind(char::is_whitespace)
-            .map(|index| index + 1)
-            .unwrap_or(0);
-        let word = typed.get(start..)?;
-        let first = word.chars().next()?;
-        if !triggers.contains(&first) {
-            return None;
-        }
-
-        Some(Menu {
-            items: Vec::new(),
-            prefix: word.to_string(),
-            selected: 0,
-            offering: Offering::Extension,
-        })
-    }
-
-    pub fn set_extension_items(&mut self, prefix: &str, items: Vec<MenuItem>) -> bool {
-        if self.offering != Offering::Extension || self.prefix != prefix {
-            return false;
-        }
-        self.items = items;
-        self.selected = 0;
-        true
-    }
-
-    pub fn offering(&self) -> Offering {
-        self.offering
     }
 
     pub fn items(&self) -> &[MenuItem] {
@@ -179,11 +139,10 @@ impl Menu {
     /// The text the prefix becomes when the selection is committed.
     pub fn commit(&self) -> Option<String> {
         let item = self.selected_item()?;
-        match self.offering {
-            Offering::Commands => Some(format!("/{} ", item.value)),
-            Offering::Files => Some(format!("@{} ", item.value)),
-            Offering::Extension => None,
-        }
+        Some(match self.offering {
+            Offering::Commands => format!("/{} ", item.value),
+            Offering::Files => format!("@{} ", item.value),
+        })
     }
 
     /// The slice of items on screen, keeping the selection near the middle of the window.
@@ -415,79 +374,5 @@ mod files {
         assert!(menu
             .commit()
             .is_some_and(|written| written.starts_with('/')));
-    }
-}
-
-#[cfg(test)]
-mod extension_provider {
-    use super::*;
-    use serde_json::json;
-
-    /// Nothing registered no trigger characters, so nothing here ever mistakes a word for one meant
-    /// for an extension.
-    #[test]
-    fn no_triggers_registered_opens_nothing() {
-        assert!(Menu::extension_for("#tag", 4, &[]).is_none());
-    }
-
-    /// A word starting with a registered trigger opens the menu empty, waiting on the extension's
-    /// own answer.
-    #[test]
-    fn a_registered_trigger_opens_an_empty_menu() {
-        let menu = Menu::extension_for("#tag", 4, &['#']).expect("it opens");
-        assert!(menu.items().is_empty());
-        assert_eq!(menu.prefix(), "#tag");
-        assert_eq!(menu.offering(), Offering::Extension);
-    }
-
-    /// A character nobody registered is not a trigger, whatever else is typed.
-    #[test]
-    fn an_unregistered_character_opens_nothing() {
-        assert!(Menu::extension_for("#tag", 4, &['@']).is_none());
-    }
-
-    /// A trigger can open a menu anywhere in the line, the same as `@` can.
-    #[test]
-    fn a_trigger_can_open_anywhere_in_the_line() {
-        let menu = Menu::extension_for("assign #ram", 11, &['#']).expect("it opens");
-        assert_eq!(menu.prefix(), "#ram");
-    }
-
-    /// The extension's answer lands only while it still belongs to the word it was asked about.
-    #[test]
-    fn a_stale_answer_is_ignored() {
-        let mut menu = Menu::extension_for("#tag", 4, &['#']).unwrap();
-        let item = MenuItem::from_extension_item(json!({ "value": "v", "label": "l" })).unwrap();
-
-        assert!(!menu.set_extension_items("#stale", vec![item.clone()]));
-        assert!(menu.items().is_empty());
-
-        assert!(menu.set_extension_items("#tag", vec![item]));
-        assert_eq!(menu.items().len(), 1);
-    }
-
-    /// `commit` is not this offering's to answer.
-    #[test]
-    fn committing_is_left_to_the_extension() {
-        let mut menu = Menu::extension_for("#tag", 4, &['#']).unwrap();
-        let item = MenuItem::from_extension_item(json!({ "value": "v", "label": "l" })).unwrap();
-        menu.set_extension_items("#tag", vec![item]);
-        assert_eq!(menu.commit(), None);
-    }
-
-    /// An item is shown by its label, not its value, since the two are free to differ.
-    #[test]
-    fn an_item_is_shown_by_its_label_and_keeps_its_raw_shape() {
-        let raw = json!({ "value": "u1", "label": "@user (Jordan)", "description": "teammate" });
-        let item = MenuItem::from_extension_item(raw.clone()).unwrap();
-        assert_eq!(item.value, "@user (Jordan)");
-        assert_eq!(item.description, "teammate");
-        assert_eq!(item.raw, Some(raw));
-    }
-
-    /// An answer shaped wrong is treated as no answer, not as a broken row shown anyway.
-    #[test]
-    fn an_item_missing_a_label_is_refused() {
-        assert!(MenuItem::from_extension_item(json!({ "value": "u1" })).is_none());
     }
 }

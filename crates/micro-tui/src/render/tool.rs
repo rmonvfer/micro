@@ -39,9 +39,6 @@ pub fn lines(
     width: usize,
     surroundings: &mut Surroundings<'_>,
 ) -> Vec<Line<'static>> {
-    if tool.has_custom_render() {
-        return custom_lines(tool, focused, theme, width, surroundings.pad);
-    }
     if tool.name == "codemode" {
         return super::codemode::lines(tool, focused, theme, width, surroundings.pad);
     }
@@ -81,27 +78,6 @@ pub fn lines(
     }
 
     band(rows, width, surroundings.pad, ground(tool, focused, theme))
-}
-
-/// A call an extension is drawing itself, through renderCall/renderResult.
-fn custom_lines(
-    tool: &ToolEntry,
-    focused: bool,
-    theme: &Theme,
-    width: usize,
-    pad: usize,
-) -> Vec<Line<'static>> {
-    let rows: Vec<Line<'static>> = tool
-        .render_lines()
-        .into_iter()
-        .flat_map(|text| row_lines(&Row::Plain(text), theme, width, 0))
-        .collect();
-
-    if tool.self_framed {
-        return std::iter::once(Line::default()).chain(rows).collect();
-    }
-
-    band(rows, width, pad, ground(tool, focused, theme))
 }
 
 pub(super) fn ground(tool: &ToolEntry, focused: bool, theme: &Theme) -> Color {
@@ -357,63 +333,6 @@ mod tests {
             .iter()
             .flat_map(|line| line.spans.iter().map(|span| span.style.bg))
             .collect()
-    }
-
-    #[test]
-    fn a_tool_with_a_registered_component_draws_what_it_answered_instead_of_the_built_in_view() {
-        let theme = Theme::dark();
-        let mut tool = entry("weather", json!({ "city": "lima" }), Some("ignored"));
-        tool.call_component_id = Some("component-0".into());
-        tool.call_lines = Some(vec!["lima: sunny".into()]);
-        tool.result_component_id = Some("component-1".into());
-        tool.result_lines = Some(vec!["18°C".into()]);
-
-        assert_eq!(
-            rendered(&lines(&tool, false, &theme, 60)),
-            vec!["lima: sunny", "18°C"]
-        );
-    }
-
-    #[test]
-    fn a_self_framed_tool_draws_without_the_band() {
-        let theme = Theme::dark();
-        let mut tool = entry("weather", json!({ "city": "lima" }), Some("ignored"));
-        tool.call_component_id = Some("component-0".into());
-        tool.call_lines = Some(vec!["lima: sunny".into()]);
-        tool.self_framed = true;
-
-        let out = lines(&tool, false, &theme, 60);
-        let text: Vec<String> = out
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect();
-
-        assert_eq!(text, vec!["", "lima: sunny"]);
-        assert!(
-            out.iter()
-                .flat_map(|line| line.spans.iter())
-                .all(|span| span.style.bg.is_none()),
-            "no band color behind a self-framed call"
-        );
-    }
-
-    /// A component answering for only one of the two renderers still draws.
-    #[test]
-    fn only_a_call_component_still_draws_on_its_own() {
-        let theme = Theme::dark();
-        let mut tool = entry("weather", json!({ "city": "lima" }), None);
-        tool.call_component_id = Some("component-0".into());
-        tool.call_lines = Some(vec!["lima: checking...".into()]);
-
-        assert_eq!(
-            rendered(&lines(&tool, false, &theme, 60)),
-            vec!["lima: checking..."]
-        );
     }
 
     #[test]

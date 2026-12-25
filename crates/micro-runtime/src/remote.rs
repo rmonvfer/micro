@@ -96,15 +96,13 @@ impl Snapshot {
 }
 
 /// Keep what a paired phone is told about the model and reasoning level in step with the agent, for
-/// as long as the agent can be set, and pass each change on to `onward`.
+/// as long as the agent can be set.
 pub async fn follow_selection(
     mut changes: UnboundedReceiver<micro_agent::SelectionChange>,
     snapshot: Arc<Mutex<Snapshot>>,
-    onward: UnboundedSender<micro_agent::SelectionChange>,
 ) {
     while let Some(change) = changes.recv().await {
         snapshot.lock().await.select(&change);
-        let _ = onward.send(change);
     }
 }
 
@@ -454,7 +452,6 @@ mod tests {
     #[tokio::test]
     async fn the_phone_is_told_the_model_and_level_the_agent_was_set_to() {
         let (changed, changes) = tokio::sync::mpsc::unbounded_channel();
-        let (onward, mut passed_on) = tokio::sync::mpsc::unbounded_channel();
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
         let switched = micro_agent::SelectionChange::Model {
             model: micro_types::Model::anthropic("claude-opus-5")
@@ -466,19 +463,16 @@ mod tests {
         let lowered = micro_agent::SelectionChange::Thinking {
             level: micro_types::ThinkingLevel::Low,
         };
-        changed.send(switched.clone()).unwrap();
-        changed.send(lowered.clone()).unwrap();
+        changed.send(switched).unwrap();
+        changed.send(lowered).unwrap();
         drop(changed);
 
-        follow_selection(changes, Arc::clone(&snapshot), onward).await;
+        follow_selection(changes, Arc::clone(&snapshot)).await;
 
         let phone = snapshot.lock().await.clone();
         assert_eq!(phone.model, "anthropic/claude-opus-5");
         assert_eq!(phone.provider, "anthropic");
         assert_eq!(phone.thinking, "low");
-        assert_eq!(passed_on.recv().await, Some(switched));
-        assert_eq!(passed_on.recv().await, Some(lowered));
-        assert_eq!(passed_on.recv().await, None);
     }
 
     #[test]

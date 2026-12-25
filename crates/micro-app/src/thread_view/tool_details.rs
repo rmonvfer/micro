@@ -259,56 +259,6 @@ impl ThreadView {
         } else {
             column.mb(px(6.)).pb(px(8.))
         };
-        if let Some(hub) = crate::plugin::PluginHub::get(cx)
-            && let Some(entry) = hub
-                .read(cx)
-                .registry()
-                .tool_renderers
-                .iter()
-                .find(|r| r.id == call.name)
-                .cloned()
-        {
-            let props = serde_json::json!({
-                "call": {
-                    "id": call.id,
-                    "name": call.name,
-                    "arguments": call.arguments,
-                    "output": call.output,
-                    "status": format!("{:?}", call.status).to_lowercase(),
-                }
-            });
-            if let Some(existing) = self.caches.plugin_tool_views.get(&call.id).cloned() {
-                if self.caches.plugin_tool_props.get(&call.id) != Some(&props) {
-                    self.caches
-                        .plugin_tool_props
-                        .insert(call.id.clone(), props.clone());
-                    let hub = hub.clone();
-                    let view = existing.clone();
-                    cx.defer(move |cx| {
-                        hub.update(cx, |hub, cx| hub.update_props(&view, props, cx));
-                    });
-                }
-                return column.child(existing).into_any_element();
-            } else if self.caches.plugin_tool_pending.insert(call.id.clone()) {
-                let call_id = call.id.clone();
-                let hub = hub.clone();
-                let weak = cx.weak_entity();
-                cx.defer(move |cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.caches.plugin_tool_pending.remove(&call_id);
-                        if let Some(mounted) = hub.update(cx, |hub, cx| {
-                            hub.mount("tool_renderer", &entry, props.clone(), cx)
-                        }) {
-                            this.caches
-                                .plugin_tool_views
-                                .insert(call_id.clone(), mounted);
-                            this.caches.plugin_tool_props.insert(call_id, props);
-                            cx.notify();
-                        }
-                    });
-                });
-            }
-        }
         if let Some(command) = command(call) {
             if handle.max_offset().y + handle.offset().y <= px(8.) {
                 handle.scroll_to_bottom();

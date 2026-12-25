@@ -76,83 +76,11 @@ impl Commands for CliCommands {
         Some((cost, total, last))
     }
 
-    /// What the user typed, before anything is done with it.
-    async fn submitted(&mut self, line: String) -> Option<String> {
-        let answers = crate::extensions::consult(
-            self.extensions.as_ref(),
-            "input",
-            serde_json::json!({ "text": line, "source": "interactive" }),
-        )
-        .await;
-
-        let mut line = line;
-        for answer in answers {
-            match answer.get("action").and_then(serde_json::Value::as_str) {
-                Some("handled") => return None,
-                Some("transform") => {
-                    if let Some(text) = answer.get("text").and_then(serde_json::Value::as_str) {
-                        line = text.to_string();
-                    }
-                }
-
-                _ => {}
-            }
-        }
-        Some(line)
-    }
-
-    async fn shortcut(&mut self, key: &str) -> bool {
-        let Some(host) = self.extensions.clone() else {
-            return false;
-        };
-        let bound = host.loaded().extensions.iter().any(|extension| {
-            extension
-                .shortcuts
-                .iter()
-                .any(|shortcut| shortcut.key == key)
-        });
-        if !bound {
-            return false;
-        }
-
-        let _ = host
-            .ask_event("shortcut", serde_json::json!({ "key": key }))
-            .await;
-        true
-    }
-
     async fn thinking_changed(&mut self, level: micro_types::ThinkingLevel, save: bool) {
         self.thinking = level;
         if save && let Err(error) = self.remember_thinking(level) {
             eprintln!("note: thinking level was not saved as the default: {error}");
         }
-    }
-
-    async fn compacting(&mut self) -> bool {
-        !crate::extensions::cancelled(
-            self.extensions.as_ref(),
-            "session_before_compact",
-            serde_json::json!({
-                "branchEntries": self.branch_entries().await,
-                "reason": "manual",
-                "willRetry": false,
-            }),
-        )
-        .await
-    }
-
-    async fn compacted(&mut self, summary: &str) {
-        crate::extensions::announce(
-            self.extensions.as_ref(),
-            "session_compact",
-            serde_json::json!({
-                "compactionEntry": { "summary": summary },
-                "fromExtension": false,
-                "reason": "manual",
-                "willRetry": false,
-            }),
-        )
-        .await;
     }
 
     async fn before_bash(

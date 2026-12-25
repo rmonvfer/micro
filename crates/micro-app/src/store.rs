@@ -190,7 +190,6 @@ pub enum SavedSurface {
     Diff,
     File(PathBuf),
     SideChat { parent: String, thread: String },
-    Plugin { id: String },
 }
 
 /// The saved tabs this build can open. One of a kind it does not know is left out, so it does not
@@ -513,40 +512,44 @@ mod tests {
 
     #[test]
     fn a_saved_tab_of_an_unknown_kind_is_skipped_and_the_rest_load() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = micro_session::SessionStore::new(directory.path());
-        let unknown = serde_json::json!({ "no_such_surface": { "id": 7 } });
-        let saved = serde_json::json!({
-            "active_thread": "example",
-            "sidebar_width": 264.0,
-            "panel_tabs": ["terminal", unknown, { "file": "/tmp/repo/mod.rs" }],
-            "selected_surface": unknown,
-            "thread_panels": {
-                "example": { "tabs": [unknown, "files"], "selected": unknown, "maximized": true },
-                "other": { "tabs": ["files"], "selected": "files" },
-            },
-        });
-        fs::write(state_path(&store).unwrap(), saved.to_string()).unwrap();
+        for unknown in [
+            serde_json::json!({ "no_such_surface": { "id": 7 } }),
+            serde_json::json!({ "plugin": { "id": "board:kanban" } }),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = micro_session::SessionStore::new(directory.path());
+            let saved = serde_json::json!({
+                "active_thread": "example",
+                "sidebar_width": 264.0,
+                "panel_tabs": ["terminal", unknown, { "file": "/tmp/repo/mod.rs" }],
+                "selected_surface": unknown,
+                "thread_panels": {
+                    "example": { "tabs": [unknown, "files"], "selected": unknown, "maximized": true },
+                    "other": { "tabs": ["files"], "selected": "files" },
+                },
+            });
+            fs::write(state_path(&store).unwrap(), saved.to_string()).unwrap();
 
-        let state = load(&store).expect("the state loads");
-        assert_eq!(state.active_thread.as_deref(), Some("example"));
-        assert_eq!(state.sidebar_width, 264.);
-        assert_eq!(
-            state.panel_tabs,
-            [
-                SavedSurface::Terminal,
-                SavedSurface::File("/tmp/repo/mod.rs".into())
-            ]
-        );
-        assert_eq!(state.selected_surface, None);
-        let panel = &state.thread_panels["example"];
-        assert_eq!(panel.tabs, [SavedSurface::Files]);
-        assert_eq!(panel.selected, None);
-        assert!(panel.maximized);
-        assert_eq!(
-            state.thread_panels["other"].selected,
-            Some(SavedSurface::Files)
-        );
+            let state = load(&store).expect("the state loads");
+            assert_eq!(state.active_thread.as_deref(), Some("example"));
+            assert_eq!(state.sidebar_width, 264.);
+            assert_eq!(
+                state.panel_tabs,
+                [
+                    SavedSurface::Terminal,
+                    SavedSurface::File("/tmp/repo/mod.rs".into())
+                ]
+            );
+            assert_eq!(state.selected_surface, None);
+            let panel = &state.thread_panels["example"];
+            assert_eq!(panel.tabs, [SavedSurface::Files]);
+            assert_eq!(panel.selected, None);
+            assert!(panel.maximized);
+            assert_eq!(
+                state.thread_panels["other"].selected,
+                Some(SavedSurface::Files)
+            );
+        }
     }
 
     #[test]

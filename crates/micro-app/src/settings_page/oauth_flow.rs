@@ -1,8 +1,8 @@
-//! Shared OAuth device-code and browser link presentation for provider and plugin sign-in flows.
+//! OAuth device-code and browser link presentation for provider sign-in flows.
 
 use gpui::{div, prelude::*, px, App, ClipboardItem, Div, ElementId, Window};
 
-use crate::components::{button, icon_button, outline_button, spinner, tooltip};
+use crate::components::{button, icon_button, tooltip};
 use crate::theme::{self, Theme};
 
 /// Validate that `url` is a trusted web address and open it in the default browser.
@@ -67,76 +67,5 @@ pub(super) fn oauth_link_controls(
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                 }),
-        )
-}
-
-/// Compact inline OAuth device-code banner used by plugin account connections.
-pub(super) fn inline_device_flow_banner(
-    user_code: String,
-    verification_uri: String,
-    open_label: &'static str,
-    theme: &Theme,
-) -> Div {
-    let code_copy = user_code.clone();
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .px(px(12.))
-        .py(px(10.))
-        .rounded(theme::RADIUS_MD)
-        .bg(theme.card_surface())
-        .border_1()
-        .border_color(theme.hairline())
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.))
-                .child(spinner(
-                    "device-auth-spin",
-                    theme::ICON_XSMALL,
-                    theme.text_muted,
-                ))
-                .child(
-                    div()
-                        .font_family(theme::FONT_FAMILY)
-                        .text_size(px(14.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child(user_code),
-                )
-                .child(
-                    div()
-                        .text_size(theme::TEXT_SMALL)
-                        .text_color(theme.text_muted)
-                        .child("Copied to clipboard"),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    outline_button("plugin-copy-device-code", theme)
-                        .child("Copy")
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(code_copy.clone()));
-                        }),
-                )
-                .child(
-                    outline_button("plugin-open-device-url", theme)
-                        .child(open_label)
-                        .on_click(move |_, _, cx| {
-                            if let Err(msg) = open_trusted_url(&verification_uri) {
-                                crate::toast::error("Could not open sign-in page", msg, cx);
-                            }
-                        }),
-                ),
         )
 }

@@ -8,7 +8,6 @@ use micro_types::StreamEvent;
 use micro_types::Usage;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeLevel {
@@ -36,15 +35,6 @@ pub struct ToolEntry {
     pub is_error: bool,
     /// Whether the reader has opened this result up.
     pub expanded: bool,
-    /// The live component an extension's renderCall registered for this call, and the lines it last
-    /// answered with.
-    pub call_component_id: Option<String>,
-    pub call_lines: Option<Vec<String>>,
-    /// The renderResult counterpart to the pair above.
-    pub result_component_id: Option<String>,
-    pub result_lines: Option<Vec<String>>,
-
-    pub self_framed: bool,
     /// The calls this tool made to other tools while it ran, oldest first.
     pub nested: Vec<NestedRow>,
 }
@@ -99,20 +89,6 @@ impl NestedRow {
     }
 }
 
-impl ToolEntry {
-    /// Whether an extension is drawing this call itself.
-    pub fn has_custom_render(&self) -> bool {
-        self.call_component_id.is_some() || self.result_component_id.is_some()
-    }
-
-    /// What an extension's renderCall/renderResult have drawn so far, call then result.
-    pub fn render_lines(&self) -> Vec<String> {
-        let mut lines = self.call_lines.clone().unwrap_or_default();
-        lines.extend(self.result_lines.clone().unwrap_or_default());
-        lines
-    }
-}
-
 /// The block a session opens with, above everything said in it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Header {
@@ -125,8 +101,6 @@ pub enum Header {
         expanded: bool,
         resources: Option<crate::app::Resources>,
     },
-    /// What an extension drew in its place.
-    Custom(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,12 +129,6 @@ pub enum Entry {
         text: String,
         level: NoticeLevel,
     },
-    /// Something an extension drew itself.
-    Custom {
-        /// What to call it, shown as its label.
-        label: String,
-        lines: Vec<String>,
-    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -175,9 +143,6 @@ pub struct Transcript {
     last_usage: Usage,
     total_usage: Usage,
     model: Option<String>,
-    /// Tool names whose extension asked to frame its own call, so a [`ToolEntry`] created from here
-    /// on knows without asking again.
-    self_framed_tools: HashSet<String>,
 }
 
 impl Transcript {
@@ -193,17 +158,6 @@ impl Transcript {
         }
         transcript.close();
         transcript
-    }
-
-    pub fn set_self_framed_tools(&mut self, names: HashSet<String>) {
-        for entry in &mut self.entries {
-            if let Entry::Tool(tool) = entry {
-                tool.self_framed = names.contains(&tool.name);
-            }
-        }
-        self.self_framed_tools = names;
-        self.version += 1;
-        self.touched(0);
     }
 
     /// The earliest entry whose rows have to be drawn again.
@@ -392,16 +346,6 @@ impl Transcript {
         self.appended();
     }
 
-    /// Show something an extension drew.
-    pub fn push_custom(&mut self, label: impl Into<String>, lines: Vec<String>) {
-        self.entries.push(Entry::Custom {
-            label: label.into(),
-            lines,
-        });
-        self.version += 1;
-        self.appended();
-    }
-
     pub fn push_notice(&mut self, text: impl Into<String>, level: NoticeLevel) {
         self.entries.push(Entry::Notice {
             text: text.into(),
@@ -458,7 +402,6 @@ impl Transcript {
                     output: None,
                     is_error: false,
                     expanded: false,
-                    self_framed: self.self_framed_tools.contains(name),
                     ..Default::default()
                 }));
             }
@@ -715,75 +658,10 @@ impl Transcript {
                     output: Some(output.to_string()),
                     is_error,
                     expanded: false,
-                    self_framed: self.self_framed_tools.contains(name),
                     ..Default::default()
                 }));
             }
         }
-    }
-
-    /// Record what an extension's renderCall drew for this call, replacing whatever it had drawn
-    /// before.
-    pub fn set_tool_call_render(
-        &mut self,
-        tool_call_id: &str,
-        component_id: String,
-        lines: Vec<String>,
-    ) -> bool {
-        let Some(index) = self.tools.get(tool_call_id).copied() else {
-            return false;
-        };
-        let Some(Entry::Tool(tool)) = self.entries.get_mut(index) else {
-            return false;
-        };
-        tool.call_component_id = Some(component_id);
-        tool.call_lines = Some(lines);
-        self.version += 1;
-        self.touched(index);
-        true
-    }
-
-    /// The renderResult counterpart to [`Transcript::set_tool_call_render`].
-    pub fn set_tool_result_render(
-        &mut self,
-        tool_call_id: &str,
-        component_id: String,
-        lines: Vec<String>,
-    ) -> bool {
-        let Some(index) = self.tools.get(tool_call_id).copied() else {
-            return false;
-        };
-        let Some(Entry::Tool(tool)) = self.entries.get_mut(index) else {
-            return false;
-        };
-        tool.result_component_id = Some(component_id);
-        tool.result_lines = Some(lines);
-        self.version += 1;
-        self.touched(index);
-        true
-    }
-
-    pub fn tool_component_changed(&mut self, component_id: &str, lines: Vec<String>) -> bool {
-        let Some(index) = self.entries.iter().position(|entry| match entry {
-            Entry::Tool(tool) => {
-                tool.call_component_id.as_deref() == Some(component_id)
-                    || tool.result_component_id.as_deref() == Some(component_id)
-            }
-            _ => false,
-        }) else {
-            return false;
-        };
-        let Some(Entry::Tool(tool)) = self.entries.get_mut(index) else {
-            return false;
-        };
-        if tool.call_component_id.as_deref() == Some(component_id) {
-            tool.call_lines = Some(lines);
-        } else {
-            tool.result_lines = Some(lines);
-        }
-        self.version += 1;
-        self.touched(index);
-        true
     }
 
     /// A turn that produced no text, no thinking, and no error leaves nothing to show.
@@ -826,7 +704,6 @@ impl Transcript {
                         output: None,
                         is_error: false,
                         expanded: false,
-                        self_framed: self.self_framed_tools.contains(name),
                         ..Default::default()
                     }));
                 }
@@ -977,54 +854,6 @@ mod tests {
         assert!(!entry.streaming);
         assert_eq!(transcript.last_usage().output, 5);
         assert_eq!(transcript.model(), Some("claude-opus-5"));
-    }
-
-    #[test]
-    fn a_tool_started_after_naming_it_self_framed_is_tagged_from_the_start() {
-        let mut transcript = Transcript::new();
-        transcript.set_self_framed_tools(HashSet::from(["weather".to_string()]));
-        transcript.apply(&AgentEvent::ToolStart {
-            id: "call_1".into(),
-            name: "weather".into(),
-            arguments: json!({}),
-        });
-        transcript.apply(&AgentEvent::ToolStart {
-            id: "call_2".into(),
-            name: "read".into(),
-            arguments: json!({}),
-        });
-
-        let Entry::Tool(weather) = &transcript.entries()[0] else {
-            panic!("expected a tool entry");
-        };
-        assert!(weather.self_framed);
-        let Entry::Tool(read) = &transcript.entries()[1] else {
-            panic!("expected a tool entry");
-        };
-        assert!(!read.self_framed);
-    }
-
-    /// Naming a tool self-framed after its call already showed reaches back and retags the entry
-    /// already on screen.
-    #[test]
-    fn naming_a_tool_self_framed_retags_a_call_already_drawn() {
-        let mut transcript = Transcript::new();
-        transcript.apply(&AgentEvent::ToolStart {
-            id: "call_1".into(),
-            name: "weather".into(),
-            arguments: json!({}),
-        });
-        let Entry::Tool(tool) = &transcript.entries()[0] else {
-            panic!("expected a tool entry");
-        };
-        assert!(!tool.self_framed);
-
-        transcript.set_self_framed_tools(HashSet::from(["weather".to_string()]));
-
-        let Entry::Tool(tool) = &transcript.entries()[0] else {
-            panic!("expected a tool entry");
-        };
-        assert!(tool.self_framed);
     }
 
     #[test]

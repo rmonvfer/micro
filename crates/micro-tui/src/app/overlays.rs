@@ -1,4 +1,4 @@
-//! Modal overlay handlers (key prompt, picker, selectors, inspection, editor, and search).
+//! Modal overlay handlers (key prompt, picker, selectors, inspection, and search).
 
 use super::*;
 use crate::event::Action;
@@ -21,21 +21,8 @@ impl App {
             Action::Backspace => {
                 prompt.key.pop();
             }
-            Action::Submit => {
-                prompt.done = true;
-                let said = prompt.text().to_string();
-
-                if let Some(mut question) = self.question.take() {
-                    self.key_prompt = None;
-                    question.answer(serde_json::json!({ "value": said }));
-                }
-            }
-            Action::Cancel | Action::Interrupt => {
-                self.key_prompt = None;
-                if let Some(mut question) = self.question.take() {
-                    question.cancel();
-                }
-            }
+            Action::Submit => prompt.done = true,
+            Action::Cancel | Action::Interrupt => self.key_prompt = None,
 
             Action::QuitOrDelete => return Outcome::Quit,
             _ => {}
@@ -71,17 +58,10 @@ impl App {
                 self.picker = None;
                 match self.question.take() {
                     Some(mut question) => {
-                        let answer = match (question.method.as_str(), chosen.as_deref()) {
-                            ("confirm", Some(said)) => {
-                                serde_json::json!({ "confirmed": said == "yes" })
-                            }
-                            ("sandbox_access", Some(said)) => {
-                                serde_json::json!({ "value": said })
-                            }
-                            (_, Some(said)) => serde_json::json!({ "value": said }),
-                            (_, None) => serde_json::json!({ "cancelled": true }),
-                        };
-                        question.answer(answer);
+                        question.answer(match chosen {
+                            Some(said) => serde_json::json!({ "value": said }),
+                            None => serde_json::json!({ "cancelled": true }),
+                        });
                     }
                     None => {
                         if let Some(line) = chosen {
@@ -184,22 +164,6 @@ impl App {
         Outcome::Handled
     }
 
-    /// Back out of a `custom()` overlay.
-    pub(super) fn handle_component_overlay(&mut self, action: Action) -> Outcome {
-        match action {
-            Action::Cancel | Action::Interrupt => {
-                self.component_overlay = None;
-                if let Some(mut question) = self.question.take() {
-                    question.cancel();
-                }
-                Outcome::Handled
-            }
-
-            Action::QuitOrDelete => Outcome::Quit,
-            _ => Outcome::Handled,
-        }
-    }
-
     pub(super) fn handle_inspection(&mut self, action: Action) -> Outcome {
         if matches!(
             action,
@@ -267,66 +231,6 @@ impl App {
             Action::PageUp => overlay.scroll = overlay.scroll.saturating_sub(page),
             Action::PageDown => overlay.scroll = overlay.scroll.saturating_add(page),
             Action::MoveLineStart => overlay.scroll = 0,
-            _ => {}
-        }
-        Outcome::Handled
-    }
-
-    /// Drive an extension's `editor()` overlay.
-    pub(super) fn handle_extension_editor(&mut self, action: Action) -> Outcome {
-        if matches!(
-            action,
-            Action::SelectStart { .. } | Action::SelectDrag { .. } | Action::SelectEnd { .. }
-        ) {
-            return Outcome::Handled;
-        }
-        let Some(overlay) = self.extension_editor.as_mut() else {
-            return Outcome::Handled;
-        };
-        match action {
-            Action::Insert(text) => overlay.editor.insert_str(&text),
-            Action::Paste(text) => overlay.editor.paste(&text),
-            Action::Newline => overlay.editor.insert_newline(),
-            Action::Backspace => overlay.editor.backspace(),
-            Action::Delete => overlay.editor.delete(),
-            Action::DeleteWordBefore => overlay.editor.delete_word_before(),
-            Action::DeleteWordAfter => overlay.editor.delete_word_after(),
-            Action::DeleteToLineStart => overlay.editor.delete_to_line_start(),
-            Action::DeleteToLineEnd => overlay.editor.delete_to_line_end(),
-            Action::MoveLeft => overlay.editor.move_left(),
-            Action::MoveRight | Action::Find => overlay.editor.move_right(),
-            Action::MoveWordLeft => overlay.editor.move_word_left(),
-            Action::MoveWordRight => overlay.editor.move_word_right(),
-            Action::MoveLineStart => overlay.editor.move_line_start(),
-            Action::MoveLineEnd | Action::JumpToLatest => overlay.editor.move_line_end(),
-            Action::MoveUp => {
-                overlay.editor.move_up(self.width);
-            }
-            Action::MoveDown => {
-                overlay.editor.move_down(self.width);
-            }
-            Action::Undo => {
-                overlay.editor.undo();
-            }
-            Action::Yank => overlay.editor.yank(),
-            Action::YankPop => {
-                overlay.editor.yank_pop();
-            }
-            Action::Submit => {
-                let text = overlay.editor.text();
-                self.extension_editor = None;
-                if let Some(mut question) = self.question.take() {
-                    question.answer(serde_json::json!({ "value": text }));
-                }
-            }
-            Action::Cancel | Action::Interrupt => {
-                self.extension_editor = None;
-                if let Some(mut question) = self.question.take() {
-                    question.cancel();
-                }
-            }
-
-            Action::QuitOrDelete => return Outcome::Quit,
             _ => {}
         }
         Outcome::Handled

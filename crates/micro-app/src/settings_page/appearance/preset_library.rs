@@ -63,7 +63,7 @@ pub(super) fn preset_card(candidate: Arc<Theme>, selected: bool, chrome: &Theme)
         .cursor_pointer()
         .when(!selected, |card| card.hover(move |style| style.bg(hover)))
         .on_click(move |_: &ClickEvent, _, cx| {
-            theme::select_package_theme(&name, cx);
+            theme::select_theme(&name, cx);
         })
         .child(
             div()

@@ -1,5 +1,4 @@
 mod delegated_threads;
-mod plugins;
 mod workspace_header;
 mod workspace_terminal;
 use workspace_header::{HeaderControlsPlacement, ThreadNavigationHistory, WorkspacePageHeader};
@@ -166,8 +165,6 @@ pub struct Workspace {
     pub(super) thread_details: Option<(Entity<crate::thread_details::ThreadDetails>, Subscription)>,
     /// The settings page, while it is open in place of the thread.
     settings_page: Option<(Entity<SettingsPage>, Subscription)>,
-    /// Active plugin page, while open in place of the thread.
-    pub(crate) plugin_page: Option<(String, Entity<crate::plugin::PluginView>, Subscription)>,
     device_setup: Option<DeviceSetupOverlay>,
     /// The list of micro's saved sessions, while it is open.
     session_picker: Option<(Entity<SessionPicker>, Subscription)>,
@@ -230,7 +227,7 @@ impl Workspace {
         super::toast::set_active(window.is_window_active(), cx);
         let thread_search = cx.new(TextInput::sidebar_search);
         let project_search = cx.new(|cx| TextInput::new("Search projects…", cx));
-        let mut subscriptions = vec![
+        let subscriptions = vec![
             cx.observe_global::<super::toast::Toasts>(|_, cx| cx.notify()),
             cx.observe_global::<theme::ActiveTheme>(|_, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(|workspace, cx| {
@@ -322,24 +319,6 @@ impl Workspace {
                 }
             }),
         ];
-        if let Some(hub) = crate::plugin::PluginHub::get(cx) {
-            subscriptions.push(cx.subscribe_in(
-                &hub,
-                window,
-                |this, _, event: &crate::plugin::HubEvent, window, cx| match event {
-                    crate::plugin::HubEvent::RegistryChanged => {
-                        this.push_plugin_context(cx);
-                        cx.notify();
-                    }
-                    crate::plugin::HubEvent::Harness(req) => {
-                        this.handle_plugin_harness(req.clone(), window, cx);
-                    }
-                    crate::plugin::HubEvent::Notice { title, detail } => {
-                        crate::plugin::show_notice(title.clone(), detail.clone(), cx);
-                    }
-                },
-            ));
-        }
         let mut workspace = Self {
             layout: TabLayout::default(),
             threads: HashMap::new(),
@@ -355,7 +334,6 @@ impl Workspace {
             details_presentation: DetailsPresentation::Popover,
             thread_details: None,
             settings_page: None,
-            plugin_page: None,
             device_setup: None,
             session_picker: None,
             unread: HashSet::new(),
@@ -528,7 +506,6 @@ impl Workspace {
         self.layout
             .style(tab_id(thread))
             .name
-            .or_else(|| thread.read(cx).drawings.title.clone())
             .unwrap_or_else(|| thread.read(cx).state.title.clone())
     }
 
@@ -746,7 +723,6 @@ impl Workspace {
             self.schedule_save(cx);
         }
         self.settings_page = None;
-        self.plugin_page = None;
         let switching = self.active.as_ref() != Some(&thread);
         if switching {
             self.device_setup = None;
@@ -984,7 +960,6 @@ impl Workspace {
                 }
             });
         window.focus(&page.focus_handle(cx), cx);
-        self.plugin_page = None;
         self.settings_page = Some((page, subscription));
         self.context_menu = None;
         cx.notify();
@@ -994,13 +969,6 @@ impl Workspace {
         self.open_settings(&OpenSettings, window, cx);
         if let Some((page, _)) = &self.settings_page {
             page.update(cx, |page, cx| page.open_usage(cx));
-        }
-    }
-
-    pub(crate) fn open_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings(&OpenSettings, window, cx);
-        if let Some((page, _)) = &self.settings_page {
-            page.update(cx, |page, cx| page.open_plugins(cx));
         }
     }
 

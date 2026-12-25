@@ -155,7 +155,7 @@ pub(super) fn read_image(path: &Path, mime_type: &str) -> Result<Vec<u8>, String
 }
 
 /// The add menu: files and folders, then the session's skills and
-/// extension commands.
+/// prompt templates.
 pub(super) fn add_palette(commands: &[SlashCommand], context_used: Option<f32>) -> Palette {
     let rows = vec![
         MenuRow {
@@ -177,7 +177,6 @@ pub(super) fn add_palette(commands: &[SlashCommand], context_used: Option<f32>) 
     for (caption, source) in [
         ("Skills", CommandSource::Skill),
         ("Prompts", CommandSource::Prompt),
-        ("Commands", CommandSource::Extension),
     ] {
         let rows: Vec<MenuRow> = commands
             .iter()

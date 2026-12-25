@@ -380,8 +380,7 @@ pub(super) async fn show(
 
         "setStatus" => {
             asker
-                .ask_from(
-                    extension.map(str::to_string),
+                .ask(
                     "set_status",
                     text("statusKey").unwrap_or_default(),
                     text("statusText"),
@@ -446,14 +445,11 @@ pub(super) async fn show(
 
         "setWidget" => {
             let key = text("key").unwrap_or_default();
-            let owner = extension.map(str::to_string);
             match text("componentId") {
                 Some(component_id) => {
                     component_slot(asker, &component_id, &format!("widget:{key}")).await;
                     let lines = component_lines(host, &component_id).await;
-                    asker
-                        .ask_from(owner, "set_widget", key, text("placement"), lines)
-                        .await
+                    asker.ask("set_widget", key, text("placement"), lines).await
                 }
                 None => {
                     let lines = payload
@@ -467,9 +463,7 @@ pub(super) async fn show(
                                 .collect()
                         })
                         .unwrap_or_default();
-                    asker
-                        .ask_from(owner, "set_widget", key, text("placement"), lines)
-                        .await
+                    asker.ask("set_widget", key, text("placement"), lines).await
                 }
             }
         }
@@ -478,9 +472,7 @@ pub(super) async fn show(
             Some(component_id) => {
                 component_slot(asker, &component_id, "header").await;
                 let lines = component_lines(host, &component_id).await;
-                asker
-                    .ask_from(extension.map(str::to_string), "set_header", "", None, lines)
-                    .await
+                asker.ask("set_header", "", None, lines).await
             }
             None => asker.ask("set_header", "", None, Vec::new()).await,
         },
@@ -488,9 +480,7 @@ pub(super) async fn show(
             Some(component_id) => {
                 component_slot(asker, &component_id, "footer").await;
                 let lines = component_lines(host, &component_id).await;
-                asker
-                    .ask_from(extension.map(str::to_string), "set_footer", "", None, lines)
-                    .await
+                asker.ask("set_footer", "", None, lines).await
             }
             None => asker.ask("set_footer", "", None, Vec::new()).await,
         },
@@ -565,13 +555,7 @@ pub(super) async fn show(
             Some(component_id) => {
                 let lines = component_lines(host, &component_id).await;
                 asker
-                    .ask_from(
-                        extension.map(str::to_string),
-                        "set_editor_component",
-                        component_id,
-                        None,
-                        lines,
-                    )
+                    .ask("set_editor_component", component_id, None, lines)
                     .await
             }
             None => {

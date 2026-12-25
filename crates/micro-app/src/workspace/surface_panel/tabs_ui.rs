@@ -193,7 +193,6 @@ impl RightPanelTabs {
                 SurfaceTab::File(id) => gpui::ElementId::from(("preview-tab", id as usize)),
                 SurfaceTab::Browser(id) => gpui::ElementId::from(("browser-tab", id as usize)),
                 SurfaceTab::Device(id) => gpui::ElementId::from(("device-tab", id as usize)),
-                SurfaceTab::Plugin(id) => gpui::ElementId::from(("plugin-tab", id as usize)),
                 SurfaceTab::SideChat(id) => {
                     gpui::ElementId::from(("side-chat-tab", id.element_id()))
                 }

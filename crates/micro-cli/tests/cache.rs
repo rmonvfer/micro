@@ -129,18 +129,6 @@ fn reloading_mid_session_reaches_the_next_request_and_why_miss_names_the_span() 
     let fixture = Fixture::new(&api);
     fixture.write("AGENTS.md", "Always run the linter.");
 
-    if micro_extensions::which_bun().is_some() {
-        fixture.write(
-            ".micro/extensions/noop.ts",
-            "export default function (pi) {\n\
-             \tpi.registerCommand(\"noop\", {\n\
-             \t\tdescription: \"does nothing at all\",\n\
-             \t\thandler: async () => {},\n\
-             \t});\n\
-             }\n",
-        );
-    }
-
     let mut command = pty_command(&fixture, &["-m", "test"]);
     command.env(
         "KEYS",

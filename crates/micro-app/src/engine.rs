@@ -4,7 +4,7 @@
 //! shared by the whole app, because micro's providers and tools are built on
 //! tokio. The thread talks to it through two channels: [`Command`]s go in,
 //! [`EngineEvent`]s come out. Questions micro asks the user (project trust,
-//! sandbox access, extension prompts) come out as [`Question`]s that the
+//! sandbox access, a questionnaire) come out as [`Question`]s that the
 //! interface answers.
 
 mod approval;
@@ -39,7 +39,7 @@ use micro_runtime::{
     browser_tool::{BrowserChannel, BrowserRequest},
     commands::CliCommands,
 };
-use micro_runtime::{extensions, model_registry, remote, runtime, sandbox};
+use micro_runtime::{remote, runtime, sandbox};
 use micro_session::{Session, SessionStore};
 use micro_types::{
     AgentEvent, CompactionActivity, CompactionReason, CompactionStatus, ContentBlock, Message,
@@ -57,20 +57,11 @@ struct EngineRuntime {
 
 impl Global for EngineRuntime {}
 
-static HOSTS: std::sync::OnceLock<Arc<micro_runtime::host_pool::HostPool>> =
-    std::sync::OnceLock::new();
-
-/// The extension hosts every thread of the app shares.
-pub(crate) fn hosts() -> Option<&'static Arc<micro_runtime::host_pool::HostPool>> {
-    HOSTS.get()
-}
-
-/// Drain closing session handles and shut down pooled extension hosts within a bounded timeout.
+/// Drain closing session handles within a bounded timeout.
 pub async fn shutdown_all(
     handle: tokio::runtime::Handle,
     closing: Vec<tokio::task::JoinHandle<()>>,
 ) {
-    let hosts = HOSTS.get().cloned();
     let drain = handle.spawn(async move {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async move {
             let mut join_set = tokio::task::JoinSet::new();
@@ -78,13 +69,6 @@ pub async fn shutdown_all(
                 join_set.spawn(async move {
                     let _ = task.await;
                 });
-            }
-            if let Some(pool) = hosts {
-                for pooled in pool.hosts().await {
-                    join_set.spawn(async move {
-                        pooled.host.shutdown("app_quit").await;
-                    });
-                }
             }
             while join_set.join_next().await.is_some() {}
         })
@@ -94,7 +78,6 @@ pub async fn shutdown_all(
 }
 
 pub fn init(sessions: SessionStore, cx: &mut App) {
-    let _ = HOSTS.set(micro_runtime::host_pool::HostPool::new("gui"));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .thread_name("micro")
@@ -252,7 +235,7 @@ pub enum Command {
         thinking: Option<ThinkingLevel>,
     },
     SetThinking(ThinkingLevel),
-    /// Run one of micro's slash commands, a skill, or an extension command.
+    /// Run one of micro's slash commands, a skill, or a prompt template.
     Slash(String),
 }
 
@@ -275,7 +258,6 @@ pub enum CommandSource {
     Micro,
     Skill,
     Prompt,
-    Extension,
 }
 
 /// A command the composer offers after `/`.
@@ -354,11 +336,6 @@ impl Question {
         self.request.answer(answer);
     }
 
-    /// Answer a free-text question.
-    pub fn reply(mut self, text: String) {
-        self.request.answer(json!({ "value": text }));
-    }
-
     pub fn cancel(mut self) {
         self.request.cancel();
     }
@@ -378,15 +355,6 @@ impl std::fmt::Debug for Question {
     }
 }
 
-#[derive(Debug)]
-pub struct ExtensionDrawing {
-    pub method: String,
-    pub owner: Option<String>,
-    pub key: String,
-    pub detail: Option<String>,
-    pub lines: Vec<String>,
-}
-
 /// What a session reports back to its thread.
 #[derive(Debug)]
 pub enum EngineEvent {
@@ -400,13 +368,9 @@ pub enum EngineEvent {
     Question(Question),
     SandboxApproval(ApprovalRequest),
     BrowserRequest(BrowserRequest),
-    ExtensionDrawing(ExtensionDrawing),
-    PackageThemes(Vec<PathBuf>),
     SelectTheme(String),
     /// micro said something outside the conversation.
     Notice(String),
-    /// An extension asked for this to be sent as the user's next prompt.
-    ExtensionPrompt(String),
     /// A command offers a list to choose from.
     Choose(Choice),
     /// A command changed the active conversation or branch.
@@ -445,8 +409,7 @@ pub enum EngineEvent {
 }
 
 /// The thread's end of a running session. Dropping it closes the command
-/// channel, which lets the session finish writing its log and shut its
-/// extensions down before it ends.
+/// channel, which lets the session finish writing its log before it ends.
 pub struct SessionHandle {
     commands: mpsc::UnboundedSender<Command>,
     shutdown: oneshot::Sender<()>,
@@ -557,7 +520,10 @@ fn model_selection(
     thinking: Option<ThinkingLevel>,
 ) -> runtime::Selection {
     runtime::Selection {
-        resources: runtime::Resources::default(),
+        resources: runtime::Resources {
+            no_extensions: true,
+            ..Default::default()
+        },
         model: selected
             .map(|(provider, id)| format!("{provider}/{id}"))
             .or_else(|| settings.model.clone()),
@@ -732,7 +698,7 @@ pub(super) async fn draft_slash_commands(cwd: &Path) -> Vec<SlashCommand> {
     let settings = settings();
     let trusted = draft_trust(&root, &settings).unwrap_or(false);
     let (skills, prompts) = runtime::discover_file_commands(&root, &settings, trusted).await;
-    slash_commands(&skills, &prompts, None)
+    slash_commands(&skills, &prompts)
 }
 
 pub(super) fn known_trust(
@@ -901,7 +867,7 @@ pub(crate) fn settings() -> micro_config::Settings {
         })
 }
 
-/// Whether micro may load this project's own settings and extensions,
+/// Whether micro may load this project's own settings and MCP servers,
 /// asking through `asker` when nobody decided yet.
 async fn project_trusted(root: &Path, settings: &micro_config::Settings, asker: &UiAsker) -> bool {
     if !micro_config::requires_decision(root) {
@@ -916,7 +882,7 @@ async fn project_trusted(root: &Path, settings: &micro_config::Settings, asker: 
             "confirm",
             "Trust this project folder?",
             Some(format!(
-                "{}\n\nThis lets micro load {} settings and resources, and run this project's extensions.",
+                "{}\n\nThis lets micro load {} settings and resources, and start this project's MCP servers.",
                 root.display(),
                 micro_config::PROJECT_DIR
             )),
@@ -993,7 +959,6 @@ async fn run_session(
         history,
         writer,
         forwarder,
-        extensions,
         model_notice,
     } = booted?;
 
@@ -1163,9 +1128,6 @@ async fn run_session(
         log::warn!("the event forwarder did not stop in time");
     }
     writer.finish().await;
-    if let Some(host) = extensions {
-        host.shutdown("quit").await;
-    }
     Ok(())
 }
 
@@ -1389,11 +1351,10 @@ fn message_text(message: &Message) -> String {
 }
 
 /// Every command the composer can offer: micro's own, then skills, then
-/// those extensions registered.
+/// prompt templates.
 fn slash_commands(
     skills: &[micro_skills::Skill],
     prompts: &[micro_prompts::PromptTemplate],
-    extensions: Option<&micro_extensions::Host>,
 ) -> Vec<SlashCommand> {
     let mut commands = builtin_slash_commands().to_vec();
     let taken =
@@ -1416,22 +1377,6 @@ fn slash_commands(
                 description: readable_description(&prompt.description),
                 source: CommandSource::Prompt,
             });
-        }
-    }
-    for extension in extensions
-        .map(|host| &host.loaded().extensions)
-        .into_iter()
-        .flatten()
-    {
-        for command in &extension.commands {
-            if !taken(&commands, &command.name) {
-                commands.push(SlashCommand {
-                    name: command.name.clone(),
-                    argument: None,
-                    description: command.description.clone(),
-                    source: CommandSource::Extension,
-                });
-            }
         }
     }
     commands
@@ -1472,11 +1417,6 @@ async fn compact(
 
     let result = wait_for_compaction(
         async {
-            if !live.commands.compacting().await {
-                return Err(CompactionStatus::Stopped {
-                    detail: Some("An extension stopped the compaction.".into()),
-                });
-            }
             live.agent
                 .compact_now_with_instructions(instructions)
                 .await
@@ -1502,9 +1442,6 @@ async fn compact(
     };
     live.agent.record_compaction_activity(&activity);
     let _ = events.send(EngineEvent::Compaction(activity)).await;
-    if let Ok(summary) = result {
-        live.commands.compacted(&message_text(&summary)).await;
-    }
 }
 
 async fn wait_for_compaction(
@@ -1545,7 +1482,6 @@ async fn run_slash(
     queued: &mut VecDeque<Command>,
     events: &async_channel::Sender<EngineEvent>,
 ) -> Option<String> {
-    let line = live.commands.submitted(line.to_string()).await?;
     let state = ConversationState {
         message_count: live.agent.messages().len(),
         usage: live
@@ -1558,8 +1494,8 @@ async fn run_slash(
             })
             .fold(micro_types::Usage::default(), micro_types::Usage::plus),
     };
-    let Some(outcome) = live.commands.dispatch(&line, state).await else {
-        return Some(line);
+    let Some(outcome) = live.commands.dispatch(line, state).await else {
+        return Some(line.to_string());
     };
     match outcome {
         CommandOutcome::Message { text, .. } => notice(events, text).await,
@@ -1684,11 +1620,8 @@ async fn apply(live: &mut Live, applied: Applied, events: &async_channel::Sender
             }
         }
         Applied::SystemPrompt { note, .. } => {
-            live.slash_commands = slash_commands(
-                live.commands.skills(),
-                live.commands.prompt_templates(),
-                live.commands.extensions(),
-            );
+            live.slash_commands =
+                slash_commands(live.commands.skills(), live.commands.prompt_templates());
             let _ = events
                 .send(EngineEvent::CommandsChanged(live.slash_commands.clone()))
                 .await;
@@ -1763,40 +1696,16 @@ async fn forward_question(mut request: UiRequest, events: &async_channel::Sender
         request,
     };
     match question.method.as_str() {
-        "select" | "sandbox_access" | "confirm" | "editor" | "input" | "ask_user" => {
+        "select" | "sandbox_access" | "confirm" | "ask_user" => {
             let _ = events.send(EngineEvent::Question(question)).await;
         }
-        "send_user_message" => {
-            let text = question.title.clone();
-            question.acknowledge(json!({ "queued": true }));
-            let _ = events.send(EngineEvent::ExtensionPrompt(text)).await;
-        }
-        "notify" | "custom_message" => {
+        "notify" => {
             let text = match &question.detail {
                 Some(detail) => format!("{}\n{detail}", question.title),
                 None => question.title.clone(),
             };
             question.acknowledge(json!({ "shown": true }));
             let _ = events.send(EngineEvent::Notice(text)).await;
-        }
-        "set_status"
-        | "set_widget"
-        | "set_header"
-        | "set_footer"
-        | "set_title"
-        | "deactivate_extension" => {
-            let drawing = ExtensionDrawing {
-                method: question.method.clone(),
-                owner: question.request.extension.clone(),
-                key: question.title.clone(),
-                detail: question.detail.clone(),
-                lines: question.options.clone(),
-            };
-            let shown = events
-                .send(EngineEvent::ExtensionDrawing(drawing))
-                .await
-                .is_ok();
-            question.acknowledge(json!({ "ok": shown }));
         }
         _ => question.acknowledge(json!({})),
     }
@@ -1850,7 +1759,6 @@ struct Booted {
     history: History,
     writer: runtime::Persistence,
     forwarder: tokio::task::JoinHandle<()>,
-    extensions: Option<Arc<micro_extensions::Host>>,
     /// Why the session is on the default model, when its saved one could not be used.
     model_notice: Option<String>,
 }
@@ -1878,7 +1786,6 @@ async fn boot(
     let root = runtime::workspace(&config.cwd)?;
     let settings = settings();
     let selection = model_selection(&settings, config.model.as_ref(), config.thinking);
-    let thinking = selection.thinking;
     let session_id = saved_session_id(&sessions, config.resume.as_deref()).await?;
     let (browser, mut browser_requests) = BrowserChannel::new();
     let browser_events = events.clone();
@@ -1904,7 +1811,7 @@ async fn boot(
         resume: None,
         session_id,
         name: None,
-        hosts: hosts().cloned(),
+        hosts: None,
     };
     let trusted = project_trusted(&root, &settings, &asker).await;
     let confined = sandbox::around(
@@ -1929,88 +1836,12 @@ async fn boot(
     approver.attach_recorder(built.activity_recorder.clone());
     built.commands.set_notifier(asker.clone());
 
-    let extensions = built.extensions.clone();
-    let mut extension_state = None;
-    if let Some(host) = extensions.as_ref() {
-        let started = json!({ "reason": if built.resumed { "resume" } else { "startup" } });
-        let _ = host
-            .share_models(model_registry::catalog(Some(&built.models))["models"].take())
-            .await;
-        let _ = host.notify("session_start", started).await;
-
-        let (tool_snippets, prompt_guidelines) =
-            extensions::tool_prompt_options(&host.tools(), &built.tool_names);
-        let state = Arc::new(tokio::sync::RwLock::new(extensions::State {
-            thinking: built
-                .model
-                .to_runtime(thinking)
-                .thinking
-                .as_str()
-                .to_string(),
-            model: built.model.id.clone(),
-            model_name: built.model.name.clone(),
-            provider: built.model.provider.clone(),
-            context_window: built.model.context_window,
-            max_output_tokens: built.model.max_output_tokens,
-            reasoning: built.model.reasoning,
-            tools: built.tool_names.clone(),
-            offered_tools: Arc::clone(&built.offered_tools),
-            all_tools: extensions::all_tools(
-                &host.loaded().extensions,
-                &built.tool_definitions,
-                &built.tool_names,
-            ),
-            all_commands: extensions::all_commands(&host.loaded().extensions),
-            commands: micro_commands::commands()
-                .iter()
-                .map(|command| command.name.to_string())
-                .collect(),
-            system_prompt: built.system_prompt.clone(),
-            scoped_models: settings.scoped_models.clone(),
-            custom_prompt: built.custom_prompt.clone(),
-            appended_prompt: built.appended_prompt.clone(),
-            context_files: built.context_files.clone(),
-            skills: built.skills.clone(),
-            tool_snippets,
-            prompt_guidelines,
-            models: Some(built.models.clone()),
-            mcp: Some(built.mcp.clone()),
-        }));
-        extension_state = Some(Arc::clone(&state));
-        tokio::spawn(extensions::serve(
-            Arc::clone(host),
-            root.clone(),
-            confined.clone(),
-            built.broker.take().unwrap_or_else(extensions::Broker::open),
-            Some(asker.clone()),
-            state,
-            Arc::clone(&built.session),
-        ));
-    }
-    let (onward, selections) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(remote::follow_selection(
         built.selections,
         Arc::clone(&built.snapshot),
-        onward,
-    ));
-    tokio::spawn(extensions::follow_selection(
-        selections,
-        extensions.clone(),
-        extension_state,
     ));
 
-    if !built.theme_paths.is_empty() {
-        let _ = events
-            .send(EngineEvent::PackageThemes(std::mem::take(
-                &mut built.theme_paths,
-            )))
-            .await;
-    }
-    let slash_commands = slash_commands(
-        &built.skills,
-        built.commands.prompt_templates(),
-        extensions.as_deref(),
-    );
+    let slash_commands = slash_commands(&built.skills, built.commands.prompt_templates());
     let session = Arc::clone(&built.session);
     let history = History::from_tree(session.lock().await.tree());
     let writer = runtime::persist(built.session, built.recorder);
@@ -2036,7 +1867,6 @@ async fn boot(
         history,
         writer,
         forwarder: built.forwarder,
-        extensions,
         model_notice: built.model_notice,
     })
 }

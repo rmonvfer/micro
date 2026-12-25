@@ -11,7 +11,9 @@ use ratatui::style::Color;
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::text::Span;
-use std::borrow::Cow;
+
+/// What a folded reasoning block collapses to.
+const HIDDEN_THINKING_LABEL: &str = "Thinking...";
 
 /// How the transcript should be shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +34,6 @@ pub struct Display {
     pub mermaid: crate::commands::Mermaid,
     /// Whether an image wider than the room it has is shrunk to fit.
     pub resize_images: bool,
-    /// What a folded reasoning block collapses to.
-    pub hidden_thinking_label: Cow<'static, str>,
     /// The directory relative paths in tool calls are resolved against.
     pub workspace: std::path::PathBuf,
     /// Columns of ground either side of a message's text.
@@ -118,7 +118,6 @@ pub fn append(
             Entry::Compaction { summary, expanded } => {
                 push_compaction(out, summary, *expanded, theme, display)
             }
-            Entry::Custom { label, lines } => push_custom(out, label, lines, theme, display),
             Entry::Image { data, mime_type } => {
                 push_image(out, data, mime_type, theme, display, pictures)
             }
@@ -258,10 +257,7 @@ fn push_thinking(out: &mut Vec<Line<'static>>, thinking: &str, theme: &Theme, di
         return;
     }
 
-    out.push(Line::from(vec![Span::styled(
-        display.hidden_thinking_label.clone().into_owned(),
-        style,
-    )]));
+    out.push(Line::from(vec![Span::styled(HIDDEN_THINKING_LABEL, style)]));
     out.push(Line::default());
 }
 
@@ -433,38 +429,6 @@ fn linked_spans(
     spans
 }
 
-/// Something an extension drew, on the band a custom message sits in.
-fn push_custom(
-    out: &mut Vec<Line<'static>>,
-    label: &str,
-    lines: &[String],
-    theme: &Theme,
-    display: &Display,
-) {
-    let mut rows = vec![Line::from(vec![Span::styled(
-        format!("[{label}]"),
-        Style::new()
-            .fg(theme.custom_message_label)
-            .add_modifier(ratatui::style::Modifier::BOLD),
-    )])];
-    for line in lines {
-        rows.extend(crate::wrap::wrap_spans(
-            &[Span::styled(
-                line.clone(),
-                Style::new().fg(theme.custom_message_text),
-            )],
-            display.width,
-            0,
-        ));
-    }
-    out.extend(band(
-        rows,
-        display.width,
-        display.pad,
-        theme.custom_message_bg,
-    ));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,7 +448,6 @@ mod tests {
             images: None,
             image_width: 40,
             resize_images: true,
-            hidden_thinking_label: Cow::Borrowed("Thinking..."),
             workspace: std::path::PathBuf::from("/work"),
             pad: PADDING,
         }
@@ -700,21 +663,6 @@ mod tests {
         assert_eq!(rendered(&transcript, &display(60)), ["Thinking...", ""]);
     }
 
-    /// `setHiddenThinkingLabel` changes the word a fold collapses to.
-    #[test]
-    fn a_custom_hidden_thinking_label_replaces_the_default_one() {
-        let mut transcript = Transcript::new();
-        transcript.apply(&AgentEvent::MessageDelta {
-            event: StreamEvent::ThinkingDelta {
-                index: 0,
-                delta: "considering".into(),
-            },
-        });
-        let mut shown = display(60);
-        shown.hidden_thinking_label = Cow::Borrowed("Reasoning (hidden)");
-        assert_eq!(rendered(&transcript, &shown), ["Reasoning (hidden)", ""]);
-    }
-
     #[test]
     fn thinking_is_separated_from_assistant_text() {
         let mut transcript = Transcript::new();
@@ -820,40 +768,5 @@ mod tests {
     fn an_empty_transcript_renders_nothing() {
         let out = lines(&Transcript::new(), &Theme::dark(), &display(40));
         assert!(out.lines.is_empty());
-    }
-
-    /// What an extension drew is banded and labelled, so it cannot be mistaken for the model's own
-    /// words.
-    #[test]
-    fn something_an_extension_drew_is_labelled_and_banded() {
-        let mut transcript = Transcript::new();
-        transcript.push_custom("deploy", vec!["staging: ok".into(), "prod: waiting".into()]);
-
-        let out = rendered(&transcript, &display(40));
-        let joined = out.join("\n");
-        assert!(joined.contains("[deploy]"), "{joined}");
-        assert!(joined.contains("staging: ok"), "{joined}");
-        assert!(joined.contains("prod: waiting"), "{joined}");
-    }
-
-    /// It is tinted across the full width, the way every banded block is.
-    #[test]
-    fn what_an_extension_drew_reaches_both_edges() {
-        let mut transcript = Transcript::new();
-        transcript.push_custom("note", vec!["something".into()]);
-
-        let drawn = lines(&transcript, &Theme::dark(), &display(30));
-        let widest = drawn
-            .lines
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| crate::wrap::text_width(&span.content))
-                    .sum::<usize>()
-            })
-            .max()
-            .unwrap_or(0);
-        assert_eq!(widest, 30 + PADDING * 2, "the band reaches both edges");
     }
 }

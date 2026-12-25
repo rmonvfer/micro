@@ -21,8 +21,8 @@ use std::{
 
 use anyhow::{anyhow, Context as _, Result};
 use gpui::{
-    px, App, BorrowAppContext, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Global,
-    Hsla, Pixels, Rgba, SharedString,
+    px, App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Global, Hsla, Pixels, Rgba,
+    SharedString,
 };
 use libghostty_vt::style::RgbColor;
 use serde::Deserialize;
@@ -378,30 +378,8 @@ pub fn reload_themes(cx: &mut App) {
     apply(cx);
 }
 
-pub fn add_package_themes(paths: &[PathBuf], cx: &mut App) {
-    let themes: Vec<_> = paths
-        .iter()
-        .filter_map(|path| {
-            let contents = fs::read_to_string(path).ok()?;
-            parse_terminal_theme(&contents, ThemeSource::User)
-                .ok()
-                .map(Arc::new)
-        })
-        .collect();
-    if themes.is_empty() {
-        return;
-    }
-    cx.update_global::<ThemeRegistry, _>(|registry, _| {
-        for theme in themes {
-            if registry.find(&theme.name).is_none() {
-                registry.themes.push(theme);
-            }
-        }
-    });
-    apply(cx);
-}
-
-pub fn select_package_theme(name: &str, cx: &mut App) -> bool {
+/// Make the named theme the one in use, and say whether there is one by that name.
+pub fn select_theme(name: &str, cx: &mut App) -> bool {
     let Some(theme) = cx.global::<ThemeRegistry>().find(name) else {
         return false;
     };
@@ -452,24 +430,6 @@ fn load_all_themes() -> Vec<Arc<Theme>> {
     }
     for theme in load_theme_dir(&user_theme_dir(), ThemeSource::User) {
         push(theme);
-    }
-    let home = micro_dirs::data_dir().unwrap_or_default();
-    let root = std::env::current_dir().unwrap_or_default();
-    let settings = crate::engine::settings();
-    for package in micro_runtime::runtime::configured_extension_paths(
-        &root,
-        &home,
-        &settings.extensions,
-        false,
-    ) {
-        for file in micro_extensions::package_resources(&root.join(package)).themes {
-            if let Ok(contents) = fs::read_to_string(&file) {
-                match parse_terminal_theme(&contents, ThemeSource::User) {
-                    Ok(theme) => push(theme),
-                    Err(error) => log::warn!("skipping theme {}: {error:#}", file.display()),
-                }
-            }
-        }
     }
     for dir in GHOSTTY_THEME_DIRS {
         for theme in load_theme_dir(Path::new(dir), ThemeSource::Ghostty) {

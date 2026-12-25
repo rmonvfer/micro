@@ -262,9 +262,6 @@ pub(super) struct ThreadDetails {
     context_at: Option<Point<Pixels>>,
     viewport: Size<Pixels>,
     side_chats: Vec<SideChatRow>,
-    plugin_blocks: std::collections::HashMap<String, Entity<crate::plugin::PluginView>>,
-    plugin_block_props: std::collections::HashMap<String, serde_json::Value>,
-    plugin_blocks_pending: std::collections::HashSet<String>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<WorkspaceAction> for ThreadDetails {}
@@ -429,64 +426,9 @@ impl ThreadDetails {
             context_at: None,
             viewport: window.viewport_size(),
             side_chats: Vec::new(),
-            plugin_blocks: std::collections::HashMap::new(),
-            plugin_block_props: std::collections::HashMap::new(),
-            plugin_blocks_pending: std::collections::HashSet::new(),
             _subscriptions: subscriptions,
         }
     }
-    fn render_plugin_blocks(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(hub) = crate::plugin::PluginHub::get(cx) else {
-            return Vec::new();
-        };
-        let entries = hub.read(cx).registry().details.clone();
-        if entries.is_empty() {
-            return Vec::new();
-        }
-        let thread = self.thread.read(cx);
-        let props = serde_json::json!({
-            "sessionId": thread.state.session_id,
-            "threadId": thread.state.key,
-            "project": thread.project.display().to_string(),
-        });
-        let mut out = Vec::new();
-        for entry in entries {
-            let key = entry.view.key();
-            if let Some(view) = self.plugin_blocks.get(&key).cloned() {
-                if self.plugin_block_props.get(&key) != Some(&props) {
-                    self.plugin_block_props.insert(key, props.clone());
-                    let hub = hub.clone();
-                    let view_for_update = view.clone();
-                    let props_for_update = props.clone();
-                    cx.defer(move |cx| {
-                        hub.update(cx, |hub, cx| {
-                            hub.update_props(&view_for_update, props_for_update, cx);
-                        });
-                    });
-                }
-                out.push(view.into_any_element());
-            } else if self.plugin_blocks_pending.insert(key.clone()) {
-                let hub = hub.clone();
-                let view_entry = entry.view.clone();
-                let props_for_mount = props.clone();
-                let weak = cx.weak_entity();
-                cx.defer(move |cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.plugin_blocks_pending.remove(&key);
-                        if let Some(view) = hub.update(cx, |hub, cx| {
-                            hub.mount("thread_details", &view_entry, props_for_mount.clone(), cx)
-                        }) {
-                            this.plugin_blocks.insert(key.clone(), view);
-                            this.plugin_block_props.insert(key, props_for_mount);
-                            cx.notify();
-                        }
-                    });
-                });
-            }
-        }
-        out
-    }
-
     fn shows_codex_usage(&self, cx: &App) -> bool {
         visible("usage", cx)
             && self
@@ -738,7 +680,6 @@ impl Render for ThreadDetails {
                             .enumerate()
                             .map(|(i, section)| section.render(i > 0, density, self, &theme, cx)),
                     )
-                    .children(self.render_plugin_blocks(cx))
                     .children(self.note.as_ref().map(|s| caption(s, &theme)))
                     .when(empty, |card| {
                         let button = DetailRow::new(

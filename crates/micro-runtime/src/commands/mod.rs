@@ -204,7 +204,6 @@ impl CliCommands {
             .map(|(name, description)| MenuItem {
                 value: name.clone(),
                 description: description.clone(),
-                raw: None,
             })
             .collect()
     }
@@ -659,27 +658,6 @@ impl CliCommands {
             tree_filter: self.tree_filter,
             cache_warming: Some(warming_report(&self.cache_warming)),
         }
-    }
-
-    /// Every branch entry on the current path, in path order.
-    async fn branch_entries(&self) -> Vec<serde_json::Value> {
-        let session = self.session.lock().await;
-        let tree = session.tree();
-        let mut entries: Vec<(usize, &micro_session::Entry)> = tree
-            .entries()
-            .iter()
-            .filter_map(|entry| {
-                tree.position_on_path(&entry.id)
-                    .map(|position| (position, entry))
-            })
-            .collect();
-        entries.sort_by_key(|(position, _)| *position);
-        entries
-            .into_iter()
-            .map(|(_, entry)| {
-                serde_json::json!({ "id": entry.id, "message": crate::remote::events::message_json(&entry.message) })
-            })
-            .collect()
     }
 
     /// Continue the open conversation from an earlier entry.

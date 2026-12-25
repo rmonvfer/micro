@@ -64,64 +64,6 @@ pub enum ThreadEvent {
 }
 
 #[derive(Default)]
-pub struct ExtensionDrawings {
-    pub title: Option<String>,
-    entries: std::collections::BTreeMap<(String, String), engine::ExtensionDrawing>,
-}
-
-impl ExtensionDrawings {
-    fn apply(&mut self, drawing: engine::ExtensionDrawing) {
-        let key = (drawing.method.clone(), drawing.key.clone());
-        match drawing.method.as_str() {
-            "deactivate_extension" => {
-                self.entries
-                    .retain(|_, entry| entry.owner.as_deref() != Some(&drawing.key));
-            }
-            "set_title" => {
-                self.title = (!drawing.key.trim().is_empty()).then_some(drawing.key);
-            }
-            "set_status" => match drawing.detail.as_deref().map(str::trim) {
-                Some(text) if !text.is_empty() => {
-                    self.entries.insert(key, drawing);
-                }
-                _ => {
-                    self.entries.remove(&key);
-                }
-            },
-            _ if drawing.lines.is_empty() => {
-                self.entries.remove(&key);
-            }
-            _ => {
-                self.entries.insert(key, drawing);
-            }
-        }
-    }
-
-    pub fn lines(&self, method: &str, below: bool) -> Vec<String> {
-        self.entries
-            .values()
-            .filter(|drawing| {
-                drawing.method == method
-                    && (method != "set_widget"
-                        || (drawing.detail.as_deref() == Some("belowEditor")) == below)
-            })
-            .flat_map(|drawing| {
-                if method == "set_status" {
-                    drawing.detail.iter().cloned().collect::<Vec<_>>()
-                } else {
-                    drawing.lines.clone()
-                }
-            })
-            .map(|line| {
-                line.chars()
-                    .filter(|character| !character.is_control() || matches!(character, '\n' | '\t'))
-                    .collect()
-            })
-            .collect()
-    }
-}
-
-#[derive(Default)]
 struct DraftMetadata {
     model: Option<engine::DraftModel>,
     default_thinking: Option<ThinkingLevel>,
@@ -143,7 +85,6 @@ pub struct Thread {
     pending_model: Option<(String, String)>,
     pub questions: VecDeque<Question>,
     approvals: HashMap<String, tokio::sync::oneshot::Sender<micro_tools::AccessApproval>>,
-    pub drawings: ExtensionDrawings,
     /// A list a command offered, waiting for a pick.
     pub choice: Option<Choice>,
     /// What the session has cost so far, once micro's ledger can price it.
@@ -198,7 +139,6 @@ impl Thread {
             pending_model: None,
             questions: VecDeque::new(),
             approvals: HashMap::new(),
-            drawings: ExtensionDrawings::default(),
             choice: None,
             cost: None,
             restart_pending: false,
@@ -743,14 +683,6 @@ impl Thread {
         }
     }
 
-    pub fn reply(&mut self, text: String, cx: &mut Context<Self>) {
-        if let Some(question) = self.questions.pop_front() {
-            question.reply(text);
-            cx.emit(ThreadEvent::Updated);
-            cx.notify();
-        }
-    }
-
     pub(crate) fn submit_questionnaire(&mut self, cx: &mut Context<Self>) {
         if self
             .questions
@@ -956,21 +888,13 @@ impl Thread {
                 cx.emit(ThreadEvent::NeedsAnswer);
                 self.changed(cx);
             }
-            EngineEvent::PackageThemes(paths) => {
-                crate::theme::add_package_themes(&paths, cx);
-            }
             EngineEvent::SelectTheme(name) => {
-                if !crate::theme::select_package_theme(&name, cx) {
+                if !crate::theme::select_theme(&name, cx) {
                     self.transcript
                         .notice(format!("Unknown theme \"{name}\""), NoticeKind::Error);
                     self.changed(cx);
                 }
             }
-            EngineEvent::ExtensionDrawing(drawing) => {
-                self.drawings.apply(drawing);
-                self.changed(cx);
-            }
-            EngineEvent::ExtensionPrompt(text) => self.send(text, cx),
             EngineEvent::Cost(cost) => {
                 self.cost = cost;
                 cx.emit(ThreadEvent::Updated);
