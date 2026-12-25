@@ -1,0 +1,73 @@
+{
+  "name": "github-issues",
+  "version": "0.1.0",
+  "description": "Track, inspect, and work on GitHub Issues inside micro TUI and GUI.",
+  "micro": {
+    "capabilities": [
+      "tools",
+      "commands",
+      "network:api.github.com",
+      "auth:github",
+      "storage",
+      "harness_read",
+      "harness_control",
+      "gui"
+    ],
+    "tui": [
+      "./src/agent.ts"
+    ],
+    "gui": [
+      "./src/agent.ts",
+      "./src/gui.tsx"
+    ],
+    "skills": [
+      "./skills"
+    ],
+    "authProviders": {
+      "github": {
+        "name": "GitHub",
+        "icon": "git-pull-request",
+        "methods": [
+          {
+            "type": "oauth_device",
+            "clientId": "178c6fc778ccc68e1d6a",
+            "deviceAuthorizationUrl": "https://github.com/login/device/code",
+            "tokenUrl": "https://github.com/login/oauth/access_token",
+            "scopes": ["repo", "read:user"]
+          },
+          {
+            "type": "api_key",
+            "label": "Personal Access Token",
+            "env": ["GITHUB_TOKEN", "GH_TOKEN"]
+          }
+        ]
+      }
+    },
+    "settings": [
+      {
+        "key": "defaultRepo",
+        "label": "Default GitHub repository (owner/repo)",
+        "type": "string",
+        "default": ""
+      }
+    ],
+    "contributes": {
+      "pages": [
+        {
+          "id": "issues",
+          "title": "GitHub Issues",
+          "icon": "circle-dot",
+          "footer": true
+        }
+      ],
+      "surfaces": [
+        {
+          "id": "issue-context",
+          "title": "Linked Issue",
+          "icon": "circle-dot",
+          "launcher": true
+        }
+      ]
+    }
+  }
+}

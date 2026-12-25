@@ -51,12 +51,9 @@ impl CapabilityStore {
 
     pub async fn save_to(&self, directory: impl AsRef<Path>) -> Result<(), ConfigError> {
         let directory = directory.as_ref();
-        tokio::fs::create_dir_all(directory)
-            .await
-            .map_err(|source| unreadable(directory, source))?;
         let path = directory.join(CAPABILITIES_FILE_NAME);
         let encoded = serde_json::to_vec_pretty(self).map_err(|source| malformed(&path, source))?;
-        tokio::fs::write(&path, encoded)
+        crate::atomic::write_atomic_async(&path, &encoded)
             .await
             .map_err(|source| unreadable(&path, source))
     }

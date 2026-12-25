@@ -596,24 +596,39 @@ pub fn trusted_url(raw: &str, allow_http: bool) -> Option<String> {
     }
 }
 
-/// Open a URL in the user's browser, saying whether a browser was asked to.
-pub fn open_browser(url: &str) -> bool {
-    let mut command = match std::env::consts::OS {
-        "macos" => std::process::Command::new("open"),
-        "windows" => {
-            let mut command = std::process::Command::new("cmd");
-            command.args(["/C", "start", ""]);
-            command
-        }
-        _ => std::process::Command::new("xdg-open"),
+/// Open a validated `http://` or `https://` URL using an injected opener callback.
+/// Returns `false` without invoking `opener` if the URL is not a valid `http://` or `https://` URL.
+pub fn open_browser_with<F>(url: &str, opener: F) -> bool
+where
+    F: FnOnce(&str) -> bool,
+{
+    let Some(validated) = trusted_url(url, true) else {
+        return false;
     };
-    command
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .is_ok()
+    opener(&validated)
+}
+
+/// Open a URL in the user's browser, saying whether a browser was asked to.
+/// Rejects URLs whose scheme is not `http://` or `https://`.
+pub fn open_browser(url: &str) -> bool {
+    open_browser_with(url, |validated| {
+        let mut command = match std::env::consts::OS {
+            "macos" => std::process::Command::new("open"),
+            "windows" => {
+                let mut command = std::process::Command::new("cmd");
+                command.args(["/C", "start", ""]);
+                command
+            }
+            _ => std::process::Command::new("xdg-open"),
+        };
+        command
+            .arg(validated)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    })
 }
 
 /// The claims of a JWT, without verifying it.

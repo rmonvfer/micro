@@ -119,6 +119,7 @@ pub enum Transport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
     pub transport: Transport,
+    pub stateless: bool,
     /// What the server offers, in a sentence, for the system prompt.
     pub description: Option<String>,
     /// A server turned off stays in the file, so it can be turned back on.
@@ -185,6 +186,7 @@ impl ServerConfig {
                 env: BTreeMap::new(),
                 cwd: None,
             },
+            stateless: false,
             description: None,
             enabled: true,
             timeout: None,
@@ -202,6 +204,7 @@ impl ServerConfig {
                 oauth: OAuthConfig::default(),
                 provider: None,
             },
+            stateless: false,
             description: None,
             enabled: true,
             timeout: None,
@@ -539,8 +542,14 @@ pub fn parse_server(name: &str, value: &Value) -> Result<ServerConfig, String> {
         }
     };
 
+    let stateless = match value.get("protocol") {
+        None => false,
+        Some(version) if version.as_str() == Some(crate::STATELESS_PROTOCOL_VERSION) => true,
+        Some(_) => return Err(problem("protocol must be \"2026-07-28\"")),
+    };
     Ok(ServerConfig {
         transport,
+        stateless,
         description,
         enabled,
         timeout,
@@ -738,6 +747,30 @@ pub fn resolve_value(raw: &str) -> Result<String, String> {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
     }
 
+    expand_env_vars(raw)
+}
+
+/// Async version of [`resolve_value`] that runs `!command` via `tokio::process::Command` so it
+/// never blocks a Tokio worker thread.
+pub async fn resolve_value_async(raw: &str) -> Result<String, String> {
+    if let Some(command) = raw.strip_prefix('!') {
+        let output = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .await
+            .map_err(|error| format!("cannot run `{command}`: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("`{command}` failed with {}", output.status));
+        }
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
+    }
+
+    expand_env_vars(raw)
+}
+
+fn expand_env_vars(raw: &str) -> Result<String, String> {
     let mut resolved = String::new();
     let mut rest = raw;
     while let Some(start) = rest.find("${") {

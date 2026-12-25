@@ -66,7 +66,11 @@ impl FakeSummarizer {
 
 #[async_trait]
 impl Summarizer for FakeSummarizer {
-    async fn summarize(&self, messages: &[Message]) -> Result<Summary> {
+    async fn summarize(
+        &self,
+        messages: &[Message],
+        _instructions: Option<&str>,
+    ) -> Result<Summary> {
         self.inner
             .calls
             .lock()
@@ -90,7 +94,7 @@ mod tests {
         let summarizer = FakeSummarizer::new("what happened");
         let messages = vec![Message::user("hello"), Message::user("again")];
 
-        let summary = summarizer.summarize(&messages).await.unwrap();
+        let summary = summarizer.summarize(&messages, None).await.unwrap();
 
         assert_eq!(summary.text, "what happened");
         assert_eq!(summarizer.call_count(), 1);
@@ -101,7 +105,7 @@ mod tests {
     async fn a_failing_summarizer_reports_its_reason() {
         let summarizer = FakeSummarizer::failing("the model said no");
 
-        let error = summarizer.summarize(&[]).await.unwrap_err();
+        let error = summarizer.summarize(&[], None).await.unwrap_err();
 
         assert!(error.to_string().contains("the model said no"));
         assert_eq!(summarizer.call_count(), 1);
@@ -112,7 +116,7 @@ mod tests {
         let summarizer = FakeSummarizer::new("s");
         let clone = summarizer.clone();
 
-        clone.summarize(&[Message::user("hi")]).await.unwrap();
+        clone.summarize(&[Message::user("hi")], None).await.unwrap();
 
         assert_eq!(summarizer.call_count(), 1);
     }

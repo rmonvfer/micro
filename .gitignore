@@ -9,3 +9,4 @@ book/
 /pi/
 /.pi/
 micro-conversation-*.md
+node_modules/

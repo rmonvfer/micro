@@ -57,18 +57,13 @@
 
 ## [0.2.5] - 2026-10-05
 
-### Fixed
-
-- Keep clickable links to their own text: a link could be left open when only part of the screen was redrawn, so hovering underlined the rest of the transcript and clicking anywhere opened the linked file. Each linked cell now opens and closes its link, and the cells after a link are redrawn when they change.
-
-## [0.2.5] - 2026-10-04
-
 ### Changed
 
 - Offer `codemode` in every session whose tool selection neither narrows the tools nor withholds it, instead of only when the selection names it or an MCP server uses `codemode` exposure. `--exclude-tools codemode` still withholds it, and a `--tools` selection that leaves it out still leaves it out.
 
 ### Fixed
 
+- Keep clickable links to their own text: a link could be left open when only part of the screen was redrawn, so hovering underlined the rest of the transcript and clicking anywhere opened the linked file. Each linked cell now opens and closes its link, and the cells after a link are redrawn when they change.
 - Draw a mermaid diagram turned the other way when the written orientation is wider than the terminal and the turned one fits, instead of falling back to the framed source.
 
 ## [0.2.4] - 2026-10-04

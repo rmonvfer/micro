@@ -1,7 +1,129 @@
 use crate::AssistantMessage;
 use crate::Message;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Lifecycle of a delegated agent with its own durable session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildAgentStatus {
+    Running,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ChildAgentActivity {
+    pub session_id: String,
+    pub parent_session_id: String,
+    pub tool_call_id: String,
+    pub task: String,
+    pub model: String,
+    #[serde(default)]
+    pub thinking: Option<crate::ThinkingLevel>,
+    pub provider: String,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub status: ChildAgentStatus,
+    pub error: Option<String>,
+}
+
+impl ChildAgentActivity {
+    pub const CHILD_RECORD: &'static str = "child_agent_session";
+    pub const PARENT_RECORD: &'static str = "child_agent_run";
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionReason {
+    Automatic,
+    Requested,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CompactionStatus {
+    Running,
+    Completed {
+        summary: String,
+        tokens_after: usize,
+    },
+    Failed {
+        error: String,
+    },
+    Stopped {
+        detail: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CompactionActivity {
+    pub id: String,
+    pub reason: CompactionReason,
+    pub tokens_before: usize,
+    pub status: CompactionStatus,
+}
+
+impl CompactionActivity {
+    pub const RECORD: &'static str = "compaction_activity";
+}
+
+/// A safe description of why the backend decided to retry.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum ProviderRetryReason {
+    Http { status: u16 },
+    OutputBudget { max_tokens: u32 },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ProviderRetryAttempt {
+    /// The upcoming request number, including the original request in the count.
+    pub attempt: u32,
+    pub delay_ms: u64,
+    pub reason: ProviderRetryReason,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderRetryStatus {
+    Waiting,
+    Running,
+    Recovered,
+    Failed,
+    Exhausted,
+    Stopped,
+}
+
+impl ProviderRetryStatus {
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Waiting | Self::Running)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ProviderRetryActivity {
+    pub id: String,
+    pub max_attempts: u32,
+    pub attempts: Vec<ProviderRetryAttempt>,
+    pub status: ProviderRetryStatus,
+}
+
+impl ProviderRetryActivity {
+    pub const RECORD: &'static str = "provider_retry";
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ToolDecline {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub reason: String,
+}
+
+impl ToolDecline {
+    pub const RECORD: &'static str = "tool_decline";
+}
 
 /// What a provider emits while a response streams in.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -60,6 +182,15 @@ pub enum StreamEvent {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
+    ChildAgent {
+        activity: ChildAgentActivity,
+    },
+    Compaction {
+        activity: CompactionActivity,
+    },
+    ToolDeclined {
+        decline: ToolDecline,
+    },
     AgentStart,
     TurnStart,
     /// One exchange with the model is over, along with everything it produced.
@@ -98,6 +229,9 @@ pub enum AgentEvent {
         /// failure rather than only repeated.
         #[serde(skip_serializing_if = "Option::is_none")]
         adjustment: Option<String>,
+    },
+    ProviderRetry {
+        activity: ProviderRetryActivity,
     },
     /// A tool has said what it has done so far.
     ToolUpdate {

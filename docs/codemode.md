@@ -31,6 +31,8 @@ The result starts with `Script completed` or `Script failed`, the wall time, and
 
 Reading a tool that does not exist throws an error naming the close matches, so `tools.Bash` suggests `tools.bash`. Use `"name" in tools` to check for a tool.
 
+Use `api("name")` for one tool declaration, `api("namespace")` for its tools, or `api({ query, namespace })` for a search. Large namespaces return an index of tool names and summaries.
+
 ## Call tools
 
 A tool is a method of `tools` named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. `tools["mcp__dev-radius__search"]` works too. Each method takes one object with the tool's arguments.
@@ -78,6 +80,8 @@ return result.answers.approved.probability;
 `classify(model, { state, questions })` and `generateImages(model, { input })` use only the model's `provider` and `id`, so `{ provider, id }` works too. They do not throw on provider errors; check `stopReason` and `errorMessage`. A malformed call or an unknown model throws with the shape expected and a pointer to `getAvailableOfType()`. At most four such calls run at once per script; more wait for a free slot, so `Promise.all()` over many items is fine.
 
 Show generated images by passing the image blocks of `result.output` to `image()`; they are not saved anywhere else, and a script that generates images without showing any gets a note saying so. What each call spent is listed under the script's output and added to the `codemode` result, which records it in the ledger so it counts toward the session cost.
+
+For a custom OpenRouter image model served at `POST /images`, set its model API to `openrouter-image-generations`. Micro requests inline image data and returns the media type supplied by OpenRouter.
 
 ## Limits
 

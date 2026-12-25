@@ -4,7 +4,10 @@ use std::time::Duration;
 use micro_types::ThinkingLevel;
 use serde::Deserialize;
 
-use crate::catalog::{Catalog, Modality, ModelCost, ModelDef, WireApi, UNKNOWN_LIMIT};
+use crate::catalog::{Catalog, Modality, ModelDef, WireApi, UNKNOWN_LIMIT};
+use crate::cost::ModelCost;
+#[cfg(test)]
+use crate::cost::ModelPricingExt;
 use crate::error::{Error, Result};
 
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
@@ -692,14 +695,15 @@ mod tests {
     fn merging_a_copilot_listing_keeps_bundled_pricing_and_headers() {
         let mut catalog = Catalog::bundled();
         let priced_before = catalog
-            .get("github-copilot", "claude-opus-5")
+            .get("github-copilot", "claude-opus-5.5")
             .unwrap()
             .cost
             .clone();
 
-        catalog.merge_listing(parse_copilot(COPILOT_SAMPLE, COPILOT_BASE_URL).unwrap());
+        let sample = COPILOT_SAMPLE.replace("\"claude-opus-5\"", "\"claude-opus-5.5\"");
+        catalog.merge_listing(parse_copilot(&sample, COPILOT_BASE_URL).unwrap());
 
-        let merged = catalog.get("github-copilot", "claude-opus-5").unwrap();
+        let merged = catalog.get("github-copilot", "claude-opus-5.5").unwrap();
         assert_eq!(merged.cost, priced_before);
         assert!(!merged.cost.is_free());
         assert!(merged.headers.contains_key("Copilot-Integration-Id"));

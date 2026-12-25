@@ -136,29 +136,9 @@ fn run(command: &[&str]) -> Option<Vec<u8>> {
     }
 }
 
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 fn base64(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let block = match chunk.len() {
-            1 => (chunk[0] as u32) << 16,
-            2 => ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8),
-            _ => ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | chunk[2] as u32,
-        };
-        out.push(ALPHABET[(block >> 18 & 63) as usize] as char);
-        out.push(ALPHABET[(block >> 12 & 63) as usize] as char);
-
-        out.push(match chunk.len() > 1 {
-            true => ALPHABET[(block >> 6 & 63) as usize] as char,
-            false => '=',
-        });
-        out.push(match chunk.len() > 2 {
-            true => ALPHABET[(block & 63) as usize] as char,
-            false => '=',
-        });
-    }
-    out
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 #[cfg(test)]

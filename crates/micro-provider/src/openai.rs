@@ -22,6 +22,7 @@ use serde_json::json;
 use serde_json::Map;
 use serde_json::Value;
 use std::collections::BTreeMap;
+#[cfg(test)]
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
@@ -83,11 +84,7 @@ impl Provider for OpenAi {
         context: Context,
         api_key: String,
     ) -> UnboundedReceiver<StreamEvent> {
-        let payload = match self.request_payload(&model, &context, &api_key) {
-            Ok(payload) => payload,
-            Err(error) => return crate::error_stream(error),
-        };
-        self.stream_prepared(model, context, api_key, payload)
+        crate::stream_with_payload(self, model, context, api_key)
     }
 
     fn stream_prepared(
@@ -97,19 +94,11 @@ impl Provider for OpenAi {
         api_key: String,
         payload: Value,
     ) -> UnboundedReceiver<StreamEvent> {
-        let (sender, receiver) = mpsc::unbounded_channel();
         let client = self.client.clone();
         let provider = self.provider.clone();
-
-        tokio::spawn(async move {
-            if let Err(message) =
-                run(client, provider, model, context, api_key, payload, &sender).await
-            {
-                let _ = sender.send(StreamEvent::Error { message });
-            }
-        });
-
-        receiver
+        crate::spawn_stream(move |sender| async move {
+            run(client, provider, model, context, api_key, payload, &sender).await
+        })
     }
 
     fn payload(&self, model: &Model, context: &Context) -> Value {
@@ -135,24 +124,15 @@ async fn run(
     payload: Value,
     sender: &UnboundedSender<StreamEvent>,
 ) -> Result<(), String> {
-    let mut request = client
+    let request = client
         .post(endpoint(&model.base_url))
         .bearer_auth(api_key)
         .header("content-type", "application/json")
         .header("accept", "text/event-stream");
 
-    for (name, value) in &model.headers {
-        request = request.header(name.as_str(), value.as_str());
-    }
-
-    if is_copilot(&provider, &model.base_url) {
-        request = request
-            .header("x-initiator", initiator(&context.messages))
-            .header("openai-intent", "conversation-edits");
-        if carries_images(&context.messages) {
-            request = request.header("copilot-vision-request", "true");
-        }
-    }
+    let request = crate::with_model_headers(request, &model);
+    let mut request =
+        crate::with_copilot_headers(request, &provider, &model.base_url, &context.messages);
 
     if model.compat.send_session_affinity_headers {
         if let Some(key) = context.cache_key.as_deref().filter(|key| !key.is_empty()) {
@@ -161,11 +141,7 @@ async fn run(
             }
         }
     }
-    request = crate::with_attribution(request, &model.base_url);
-
-    for (name, value) in &context.headers {
-        request = request.header(name.as_str(), value.as_str());
-    }
+    let request = crate::with_carried_headers(request, &context, &model.base_url);
 
     let response = request
         .json(&payload)
@@ -178,19 +154,21 @@ async fn run(
     }
 
     let mut state = Accumulator::new(&provider, &model);
-    read_sse(response, |event| state.handle(event, sender))
-        .await
-        .map_err(|error| format!("{provider} stream failed: {error}"))?;
+    read_sse(response, |event| {
+        state.handle(event, sender);
+        if state.finished || sender.is_closed() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    })
+    .await
+    .map_err(|error| format!("{provider} stream failed: {error}"))?;
 
     if !state.finished {
         state.finish(sender);
     }
     Ok(())
-}
-
-/// Whether this is Copilot, which wants to be told who started a request.
-pub(crate) fn is_copilot(provider: &str, base_url: &str) -> bool {
-    provider == micro_auth::GITHUB_COPILOT || base_url.contains("githubcopilot.com")
 }
 
 fn endpoint(base_url: &str) -> String {
@@ -400,13 +378,13 @@ impl Accumulator {
             .pointer("/prompt_tokens_details/cached_tokens")
             .and_then(Value::as_u64)
         {
-            self.usage.cache_read = cached as u32;
+            self.usage.cache_read = cached;
         }
-        let prompt = read_u32(usage, "prompt_tokens");
+        let prompt = u64::from(read_u32(usage, "prompt_tokens"));
         if prompt > 0 {
             self.usage.input = prompt.saturating_sub(self.usage.cache_read);
         }
-        let completion = read_u32(usage, "completion_tokens");
+        let completion = u64::from(read_u32(usage, "completion_tokens"));
         if completion > 0 {
             self.usage.output = completion;
         }
@@ -696,28 +674,6 @@ pub(crate) fn build_payload(model: &Model, context: &Context) -> Result<Value, S
     Ok(Value::Object(payload))
 }
 
-/// Who the request is on behalf of: the person, or the agent carrying on by itself.
-pub(crate) fn initiator(messages: &[Message]) -> &'static str {
-    match messages.last() {
-        Some(Message::User { .. }) => "user",
-        _ => "agent",
-    }
-}
-
-/// Whether the conversation carries an image, in a prompt or in a tool's result.
-pub(crate) fn carries_images(messages: &[Message]) -> bool {
-    let has_image = |content: &[micro_types::ContentBlock]| {
-        content
-            .iter()
-            .any(|block| matches!(block, micro_types::ContentBlock::Image { .. }))
-    };
-    messages.iter().any(|message| match message {
-        Message::User { content, .. } => has_image(content),
-        Message::ToolResult { content, .. } => has_image(content),
-        Message::Assistant(_) => false,
-    })
-}
-
 /// Whether anything in the conversation was a tool call or its result.
 fn has_tool_history(messages: &[Message]) -> bool {
     messages.iter().any(|message| match message {
@@ -783,6 +739,9 @@ fn user_content(blocks: &[ContentBlock]) -> Value {
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text { text } => Some(json!({ "type": "text", "text": text })),
+            ContentBlock::File { attachment } => {
+                Some(json!({ "type": "text", "text": attachment.reference() }))
+            }
             ContentBlock::Image { data, mime_type } => Some(json!({
                 "type": "image_url",
                 "image_url": { "url": format!("data:{mime_type};base64,{data}") },
@@ -849,10 +808,7 @@ fn encode_arguments(arguments: &Value) -> String {
 fn join_text(blocks: &[ContentBlock]) -> String {
     blocks
         .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
+        .filter_map(ContentBlock::provider_text)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -860,6 +816,9 @@ fn join_text(blocks: &[ContentBlock]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::carries_images;
+    use crate::copilot_initiator as initiator;
+    use crate::is_copilot_endpoint as is_copilot;
     use micro_types::ToolDefinition;
 
     /// A model as the catalog would hand it over.
@@ -921,6 +880,33 @@ mod tests {
 
     /// This format takes JSON Schema as it is written, so nothing here may filter it.
     #[test]
+    fn chat_preserves_file_references_with_or_without_images() {
+        let attachment = micro_types::FileAttachment {
+            name: "notes.txt".into(),
+            path: "/app/attachments/id/attachment.txt".into(),
+            size_bytes: 128,
+            published: true,
+        };
+        let reference = attachment.reference();
+        let blocks = [
+            ContentBlock::text("Read this"),
+            ContentBlock::File { attachment },
+        ];
+        assert_eq!(
+            user_content(&blocks),
+            json!(format!("Read this\n{reference}"))
+        );
+        let mut mixed = blocks.to_vec();
+        mixed.push(ContentBlock::Image {
+            data: "bytes".into(),
+            mime_type: "image/png".into(),
+        });
+        let content = user_content(&mixed);
+        assert_eq!(content[1]["text"], reference);
+        assert_eq!(content[2]["type"], "image_url");
+    }
+
+    #[test]
     fn tool_schemas_reach_the_service_exactly_as_written() {
         let parameters = json!({
             "type": "object",
@@ -957,7 +943,7 @@ mod tests {
     #[test]
     fn each_service_spells_its_output_limit_its_own_way() {
         let payload = build_payload(
-            &served_by("together", "openai/gpt-oss-120b"),
+            &served_by("together", "deepseek-ai/DeepSeek-V4.1-Flash"),
             &Context::default(),
         )
         .unwrap();
@@ -973,7 +959,7 @@ mod tests {
 
     #[test]
     fn a_service_is_only_told_thinking_is_off_when_it_has_a_word_for_it() {
-        let mut unsaid = served_by("openai", "o1");
+        let mut unsaid = served_by("openai", "gpt-5");
         unsaid.compat.thinking.clear();
         unsaid.thinking = ThinkingLevel::Off;
         assert!(build_payload(&unsaid, &Context::default())
@@ -1009,8 +995,8 @@ mod tests {
             "high"
         );
 
-        let copilot = served_by("github-copilot", "gpt-4.1").with_thinking(ThinkingLevel::High);
-        assert!(build_payload(&copilot, &Context::default())
+        let non_reasoning = served_by("openai", "gpt-4.1").with_thinking(ThinkingLevel::High);
+        assert!(build_payload(&non_reasoning, &Context::default())
             .unwrap()
             .get("reasoning_effort")
             .is_none());
@@ -1443,7 +1429,7 @@ mod tests {
     /// description lives.
     #[test]
     fn copilot_describes_the_editor_it_serves() {
-        let headers = served_by("github-copilot", "gpt-4.1").headers;
+        let headers = served_by("github-copilot", "gpt-5.6-sol").headers;
 
         assert_eq!(headers["Copilot-Integration-Id"], "vscode-chat");
         assert_eq!(headers["Editor-Version"], "vscode/1.107.0");

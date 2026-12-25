@@ -1,8 +1,7 @@
 //! Skills: instructions a user writes once and the model reaches for when they apply.
 
-mod frontmatter;
-
-pub use frontmatter::parse_frontmatter;
+pub use micro_types::frontmatter::parse_frontmatter;
+pub use micro_types::frontmatter::Frontmatter;
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -50,7 +49,10 @@ pub struct Loaded {
 /// Read the skills at `path`, which may be a directory of them or one file.
 pub async fn load_from_path(path: impl AsRef<Path>, source: &str) -> Loaded {
     let path = path.as_ref();
-    if path.is_dir() {
+    if tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|meta| meta.is_dir())
+    {
         return load_from_dir(path, source).await;
     }
 

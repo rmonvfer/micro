@@ -9,8 +9,8 @@ use crate::typed::ClassifierResult;
 use crate::typed::ClassifyOptions;
 use crate::typed::Ordered;
 use crate::typed::PricedUsage;
+use micro_models::token_usage;
 use micro_models::ModelDef;
-use micro_models::TokenUsage;
 use micro_models::WireApi;
 use serde_json::json;
 use serde_json::Map;
@@ -175,7 +175,7 @@ fn system_one_usage(model: &ModelDef, usage: Option<&Value>) -> Option<PricedUsa
     };
     Some(PricedUsage::priced(
         model,
-        TokenUsage::new(count("input_tokens"), count("output_tokens")),
+        token_usage(count("input_tokens"), count("output_tokens")),
     ))
 }
 
@@ -575,10 +575,7 @@ pub(crate) mod llama {
             let mut tokens = Vec::new();
             for label in labels {
                 let key = format!("{}\u{0}{}\u{0}{label}", self.root, self.model.id);
-                let cached = label_cache()
-                    .lock()
-                    .ok()
-                    .and_then(|cache| cache.get(&key).copied());
+                let cached = label_cache().lock().ok().and_then(|cache| cache.get(&key));
                 let token = match cached {
                     Some(token) => token,
                     None => {
@@ -720,10 +717,42 @@ pub(crate) mod llama {
         }
     }
 
+    const MAX_LABEL_CACHE_ENTRIES: usize = 4_096;
+
+    #[derive(Default)]
+    struct BoundedLabelCache {
+        entries: HashMap<String, Option<i64>>,
+        order: std::collections::VecDeque<String>,
+    }
+
+    impl BoundedLabelCache {
+        fn get(&self, key: &str) -> Option<Option<i64>> {
+            self.entries.get(key).copied()
+        }
+
+        fn insert(&mut self, key: String, value: Option<i64>) {
+            if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                self.entries.entry(key.clone())
+            {
+                entry.insert(value);
+                return;
+            }
+            while self.entries.len() >= MAX_LABEL_CACHE_ENTRIES {
+                if let Some(evicted) = self.order.pop_front() {
+                    self.entries.remove(&evicted);
+                } else {
+                    break;
+                }
+            }
+            self.order.push_back(key.clone());
+            self.entries.insert(key, value);
+        }
+    }
+
     /// Label token ids per server, model and label. A label is `None` when the model's vocabulary
     /// splits it into several tokens. Lookups that failed are not kept, so a later call retries.
-    fn label_cache() -> &'static Mutex<HashMap<String, Option<i64>>> {
-        static CACHE: OnceLock<Mutex<HashMap<String, Option<i64>>>> = OnceLock::new();
+    fn label_cache() -> &'static Mutex<BoundedLabelCache> {
+        static CACHE: OnceLock<Mutex<BoundedLabelCache>> = OnceLock::new();
         CACHE.get_or_init(Mutex::default)
     }
 

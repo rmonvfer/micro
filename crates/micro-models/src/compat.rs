@@ -129,6 +129,9 @@ pub fn resolve(
     if let Some(value) = stated.supports_cache_control_on_tools {
         compat.supports_cache_control_on_tools = value;
     }
+    if let Some(value) = stated.supports_tool_search {
+        compat.supports_tool_search = Some(value);
+    }
     if let Some(value) = stated.force_adaptive_thinking {
         compat.force_adaptive_thinking = value;
     }
@@ -244,6 +247,7 @@ fn detect(provider: &str, base_url: &str, model_id: &str) -> Compat {
         supports_temperature: true,
         supports_eager_tool_input_streaming: true,
         supports_cache_control_on_tools: true,
+        supports_tool_search: None,
         force_adaptive_thinking: decides_its_own_thinking(model_id),
 
         tool_call_id_length: is_mistral.then_some(MISTRAL_TOOL_CALL_ID_LENGTH),
@@ -550,5 +554,43 @@ mod mistral {
         );
         assert_eq!(compat.tool_call_id_length, None);
         assert!(!compat.send_session_affinity_headers);
+    }
+
+    #[test]
+    fn supports_tool_search_override_is_preserved_in_resolved_compat() {
+        let enabled = CompatOverrides {
+            supports_tool_search: Some(true),
+            ..Default::default()
+        };
+        let resolved_on = resolve(
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-5.6-terra",
+            &enabled,
+            &BTreeMap::new(),
+        );
+        assert_eq!(resolved_on.supports_tool_search, Some(true));
+
+        let disabled = CompatOverrides {
+            supports_tool_search: Some(false),
+            ..Default::default()
+        };
+        let resolved_off = resolve(
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-5.6-terra",
+            &disabled,
+            &BTreeMap::new(),
+        );
+        assert_eq!(resolved_off.supports_tool_search, Some(false));
+
+        let unset = resolve(
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-5.6-terra",
+            &CompatOverrides::default(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(unset.supports_tool_search, None);
     }
 }

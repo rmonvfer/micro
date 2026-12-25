@@ -3,10 +3,14 @@ resolver = "2"
 members = [
     "crates/micro-types",
     "crates/micro-dirs",
+    "crates/micro-theme",
+    "crates/micro-text",
+    "crates/micro-ui-core",
     "crates/micro-config",
     "crates/micro-auth",
     "crates/micro-provider",
     "crates/micro-extensions",
+    "crates/micro-plugin",
     "crates/micro-rpc",
     "crates/micro-models",
     "crates/micro-tools",
@@ -22,8 +26,11 @@ members = [
     "crates/micro-mcp",
     "crates/micro-codemode",
     "crates/micro-remote",
+    "crates/micro-device",
+    "crates/micro-runtime",
     "crates/micro-tui",
     "crates/micro-cli",
+    "crates/micro-app",
 ]
 
 [workspace.package]
@@ -38,10 +45,15 @@ citationberg = { git = "https://github.com/typst/citationberg", rev = "072ae9f46
 [workspace.dependencies]
 micro-types = { path = "crates/micro-types" }
 micro-dirs = { path = "crates/micro-dirs" }
+micro-theme = { path = "crates/micro-theme" }
+micro-text = { path = "crates/micro-text" }
+micro-ui-core = { path = "crates/micro-ui-core" }
+micro-mermaid = { path = "crates/micro-mermaid" }
 micro-auth = { path = "crates/micro-auth" }
 micro-config = { path = "crates/micro-config" }
 micro-provider = { path = "crates/micro-provider" }
 micro-extensions = { path = "crates/micro-extensions" }
+micro-plugin = { path = "crates/micro-plugin" }
 micro-rpc = { path = "crates/micro-rpc" }
 micro-models = { path = "crates/micro-models" }
 micro-tools = { path = "crates/micro-tools" }
@@ -56,14 +68,22 @@ micro-testkit = { path = "crates/micro-testkit" }
 micro-mcp = { path = "crates/micro-mcp" }
 micro-codemode = { path = "crates/micro-codemode" }
 micro-remote = { path = "crates/micro-remote" }
+micro-device = { path = "crates/micro-device" }
+micro-runtime = { path = "crates/micro-runtime" }
 micro-tui = { path = "crates/micro-tui" }
 
 anyhow = "1"
+async-channel = "2.5"
 async-trait = "0.1"
 base64 = "0.22"
 crc32fast = "1"
 flate2 = "1"
 hmac = "0.12"
+ignore = "0.4"
+image = { version = "0.25", default-features = false }
+libc = "0.2"
+log = "0.4"
+regex = "1"
 sha2 = "0.10"
 # Keep the crypto stack on digest 0.10.
 aes-gcm = "0.10"
@@ -83,7 +103,16 @@ semver = "1"
 tempfile = "3"
 thiserror = "2"
 unicode-normalization = "0.1"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+url = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "fs", "io-util", "sync", "time", "signal", "net", "io-std"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = 3

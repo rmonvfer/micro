@@ -69,8 +69,8 @@ impl InstructionLoader {
     pub async fn load(&self, workspace: impl AsRef<Path>) -> Result<Instructions> {
         let workspace = absolute(workspace.as_ref());
 
-        let mut candidates = self.global_candidates();
-        candidates.extend(project_candidates(&workspace));
+        let mut candidates = self.global_candidates().await;
+        candidates.extend(project_candidates(&workspace).await);
 
         let mut assembled = Assembly::new(self.max_import_depth);
         for candidate in candidates {
@@ -79,18 +79,18 @@ impl InstructionLoader {
         Ok(assembled.finish())
     }
 
-    fn global_candidates(&self) -> Vec<PathBuf> {
-        directory_candidates(&self.global_dir)
+    async fn global_candidates(&self) -> Vec<PathBuf> {
+        directory_candidates(&self.global_dir).await
     }
 }
 
 /// Every instruction file from the filesystem root down to `workspace`.
-fn project_candidates(workspace: &Path) -> Vec<PathBuf> {
+async fn project_candidates(workspace: &Path) -> Vec<PathBuf> {
     let mut per_directory: Vec<Vec<PathBuf>> = Vec::new();
     let mut cursor = Some(workspace);
 
     while let Some(directory) = cursor {
-        per_directory.push(directory_candidates(directory));
+        per_directory.push(directory_candidates(directory).await);
         cursor = directory.parent();
     }
 
@@ -99,9 +99,12 @@ fn project_candidates(workspace: &Path) -> Vec<PathBuf> {
 
 /// The instruction files one directory may hold: its override alone when it has one, otherwise
 /// the usual names.
-fn directory_candidates(directory: &Path) -> Vec<PathBuf> {
+async fn directory_candidates(directory: &Path) -> Vec<PathBuf> {
     let override_file = directory.join(OVERRIDE_FILE_NAME);
-    if override_file.is_file() {
+    if tokio::fs::metadata(&override_file)
+        .await
+        .is_ok_and(|meta| meta.is_file())
+    {
         return vec![override_file];
     }
     INSTRUCTION_FILE_NAMES
@@ -163,8 +166,8 @@ impl Assembly {
 
         match tokio::fs::read_to_string(&canonical).await {
             Ok(contents) => Ok(Some((canonical, contents))),
-
-            Err(_) => Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(ContextError::io(&canonical, source)),
         }
     }
 
@@ -509,15 +512,26 @@ mod tests {
     }
 
     /// The user's own standing instructions sit with the rest of what they wrote.
-    #[test]
-    fn the_global_instructions_come_from_the_configuration_directory() {
+    #[tokio::test]
+    async fn the_global_instructions_come_from_the_configuration_directory() {
         let loader = InstructionLoader::from_env().unwrap();
         assert_eq!(
-            loader.global_candidates(),
+            loader.global_candidates().await,
             INSTRUCTION_FILE_NAMES
                 .iter()
                 .map(|name| micro_dirs::config_dir().unwrap().join(name))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn non_not_found_read_errors_are_surfaced() {
+        let root = scratch("invalid-utf8");
+        let path = root.join("project/AGENTS.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+
+        let error = loader(&root).load(root.join("project")).await.unwrap_err();
+        assert!(matches!(error, ContextError::Io { .. }), "{error:?}");
     }
 }

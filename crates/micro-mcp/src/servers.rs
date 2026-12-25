@@ -101,8 +101,24 @@ struct State {
     status: Status,
     client: Option<Arc<Client>>,
     tools: Vec<String>,
+    connection_attempt: u64,
+    monitor: Option<Monitor>,
     /// What the server last asked for when it refused a token.
     challenge: Arc<Mutex<Option<Challenge>>>,
+}
+
+struct ConnectedTools {
+    client: Arc<Client>,
+    tools: Vec<Arc<dyn micro_tools::Tool>>,
+    changes: tokio::sync::watch::Receiver<()>,
+}
+
+struct Monitor(tokio::task::JoinHandle<()>);
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// The configured servers, shared by whatever connects, lists, or signs in to them.
@@ -126,6 +142,7 @@ struct Inner {
     errors: Vec<String>,
     states: Mutex<BTreeMap<String, State>>,
     arrivals: micro_tools::Arrivals,
+    next_connection_attempt: std::sync::atomic::AtomicU64,
     /// Where servers' log messages and standard error are appended.
     log: Option<Arc<ServerLog>>,
 }
@@ -154,6 +171,8 @@ impl Servers {
                         status,
                         client: None,
                         tools: Vec::new(),
+                        connection_attempt: 0,
+                        monitor: None,
                         challenge: Arc::default(),
                     },
                 )
@@ -169,6 +188,7 @@ impl Servers {
                 errors: config.errors,
                 states: Mutex::new(states),
                 arrivals: micro_tools::Arrivals::default(),
+                next_connection_attempt: std::sync::atomic::AtomicU64::new(1),
                 log: None,
             }),
         }
@@ -248,17 +268,36 @@ impl Servers {
 
     /// Connect one server and collect its tools. A server turned off offers none.
     pub async fn connect(&self, name: &str) -> Result<Vec<Arc<dyn micro_tools::Tool>>> {
-        let Some(entry) = self.entry(name) else {
-            return Err(McpError::Config {
+        self.connect_inner(name, false).await
+    }
+
+    async fn connect_inner(
+        &self,
+        name: &str,
+        publish: bool,
+    ) -> Result<Vec<Arc<dyn micro_tools::Tool>>> {
+        let attempt_id = self
+            .inner
+            .next_connection_attempt
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let entry = {
+            let mut states = self.lock();
+            let state = states.get_mut(name).ok_or_else(|| McpError::Config {
                 server: name.to_string(),
                 message: "is not configured".to_string(),
-            });
+            })?;
+            if !state.entry.config.enabled {
+                state.status = Status::Disabled;
+                return Ok(Vec::new());
+            }
+            state.connection_attempt = attempt_id;
+            state.status = Status::Connecting;
+            if state.client.take().is_some() {
+                self.invalidate_tools(name);
+            }
+            state.monitor = None;
+            state.entry.clone()
         };
-        if !entry.config.enabled {
-            self.update(name, |state| state.status = Status::Disabled);
-            return Ok(Vec::new());
-        }
-        self.update(name, |state| state.status = Status::Connecting);
 
         let retries: &[Duration] = match entry.config.url() {
             Some(_) => &CONNECT_RETRY_DELAYS,
@@ -276,48 +315,130 @@ impl Servers {
             }
         };
 
+        let mut states = self.lock();
+        let state = states
+            .get_mut(name)
+            .filter(|state| state.connection_attempt == attempt_id)
+            .ok_or_else(|| McpError::Closed {
+                server: name.to_string(),
+            })?;
         match tools {
-            Ok((client, tools)) => {
+            Ok(ConnectedTools {
+                client,
+                tools,
+                changes,
+            }) => {
                 let tools: Vec<Arc<dyn micro_tools::Tool>> = tools
                     .into_iter()
                     .filter(|tool| self.offers(&tool.definition().name))
                     .collect();
-                let names = tools.iter().map(|tool| tool.definition().name).collect();
-                self.update(name, |state| {
-                    state.status = Status::Connected { tools: tools.len() };
-                    state.client = Some(client);
-                    state.tools = names;
-                });
+                let namespace = names::namespace(name);
+                if client.has_tool_list_notifications() {
+                    self.inner.arrivals.announce(&namespace);
+                }
+                if self.inner.arrivals.manages_namespace(&namespace) {
+                    self.inner
+                        .arrivals
+                        .replace_namespace(namespace, tools.clone());
+                } else if publish {
+                    self.inner.arrivals.add(tools.clone());
+                }
+                state.status = Status::Connected { tools: tools.len() };
+                state.tools = tools.iter().map(|tool| tool.definition().name).collect();
+                state.monitor = Some(self.monitor(client.clone(), entry, changes));
+                state.client = Some(client);
                 Ok(tools)
             }
             Err(error) => {
-                let status = match &error {
+                state.status = match &error {
                     McpError::AuthRequired { .. } => Status::NeedsSignIn,
                     other => Status::Failed(other.to_string()),
                 };
-                self.update(name, |state| {
-                    state.status = status;
-                    state.client = None;
-                    state.tools.clear();
-                });
+                state.tools.clear();
                 Err(error)
             }
         }
     }
 
-    /// Connect once, and list the server's tools.
-    async fn open_with_tools(
+    fn invalidate_tools(&self, name: &str) {
+        let namespace = names::namespace(name);
+        self.inner.arrivals.replace_namespace(namespace, Vec::new());
+    }
+
+    fn monitor(
         &self,
-        entry: &ServerEntry,
-    ) -> Result<(Arc<Client>, Vec<Arc<dyn micro_tools::Tool>>)> {
+        client: Arc<Client>,
+        entry: ServerEntry,
+        mut changes: tokio::sync::watch::Receiver<()>,
+    ) -> Monitor {
+        let server = Arc::downgrade(&self.inner);
+        Monitor(tokio::spawn(async move {
+            let refresh = async {
+                while changes.changed().await.is_ok() {
+                    let mut pause = Duration::from_secs(1);
+                    loop {
+                        let result = client
+                            .tools(
+                                |tool| entry.config.exposure_of(tool),
+                                entry.config.description.clone(),
+                            )
+                            .await;
+                        let Some(inner) = server.upgrade() else {
+                            return;
+                        };
+                        let servers = Servers { inner };
+                        {
+                            let mut states = servers.lock();
+                            let Some(state) = states.get_mut(&entry.name).filter(|state| {
+                                state
+                                    .client
+                                    .as_ref()
+                                    .is_some_and(|current| Arc::ptr_eq(current, &client))
+                            }) else {
+                                return;
+                            };
+                            if changes.has_changed().unwrap_or(false) {
+                                break;
+                            }
+                            if let Ok(tools) = result {
+                                let tools: Vec<_> = tools
+                                    .into_iter()
+                                    .filter(|tool| servers.offers(&tool.definition().name))
+                                    .collect();
+                                state.status = Status::Connected { tools: tools.len() };
+                                state.tools =
+                                    tools.iter().map(|tool| tool.definition().name).collect();
+                                servers
+                                    .inner
+                                    .arrivals
+                                    .replace_namespace(names::namespace(&entry.name), tools);
+                                break;
+                            }
+                        }
+                        drop(servers);
+                        tokio::time::sleep(pause).await;
+                        pause = (pause * 2).min(Duration::from_secs(30));
+                    }
+                }
+            };
+            tokio::join!(refresh, client.listen_for_tool_changes());
+        }))
+    }
+
+    async fn open_with_tools(&self, entry: &ServerEntry) -> Result<ConnectedTools> {
         let client = self.open(entry).await?;
+        let changes = client.tool_changes();
         let tools = client
             .tools(
                 |tool| entry.config.exposure_of(tool),
                 entry.config.description.clone(),
             )
             .await?;
-        Ok((client, tools))
+        Ok(ConnectedTools {
+            client,
+            tools,
+            changes,
+        })
     }
 
     fn offers(&self, tool: &str) -> bool {
@@ -381,6 +502,9 @@ impl Servers {
                 true => Status::Connecting,
                 false => Status::Disabled,
             };
+            if states.contains_key(&entry.name) {
+                self.invalidate_tools(&entry.name);
+            }
             states.insert(
                 entry.name.clone(),
                 State {
@@ -388,13 +512,12 @@ impl Servers {
                     status,
                     client: None,
                     tools: Vec::new(),
+                    connection_attempt: 0,
+                    monitor: None,
                     challenge: Arc::default(),
                 },
             );
         }
-        self.inner
-            .arrivals
-            .remove_prefixed(&format!("{}__", names::namespace(&entry.name)));
         if entry.config.enabled && entry.config.is_reachable() {
             self.connect_in_background(&entry.name);
         }
@@ -403,19 +526,13 @@ impl Servers {
 
     /// Take away a server an extension registered, and its tools with it.
     pub fn unregister(&self, name: &str) {
-        let removed = {
-            let mut states = self.lock();
-            match states.get(name) {
-                Some(state) if state.entry.scope == config::Scope::Extension => {
-                    states.remove(name).is_some()
-                }
-                _ => false,
-            }
-        };
-        if removed {
-            self.inner
-                .arrivals
-                .remove_prefixed(&format!("{}__", names::namespace(name)));
+        let mut states = self.lock();
+        if states
+            .get(name)
+            .is_some_and(|state| state.entry.scope == config::Scope::Extension)
+        {
+            states.remove(name);
+            self.invalidate_tools(name);
         }
     }
 
@@ -426,12 +543,7 @@ impl Servers {
         let servers = self.clone();
         let name = name.to_string();
         tokio::spawn(async move {
-            if let Ok(tools) = servers.connect(&name).await {
-                // A server taken away while it connected offers nothing.
-                if servers.entry(&name).is_some() {
-                    servers.inner.arrivals.add(tools);
-                }
-            }
+            let _ = servers.connect_inner(&name, true).await;
             drop(expected);
         });
     }
@@ -440,15 +552,9 @@ impl Servers {
     /// arrivals. Says how many tools it offers.
     pub async fn reconnect(&self, name: &str) -> Result<usize> {
         let expected = self.inner.arrivals.expect(names::namespace(name));
-        self.inner
-            .arrivals
-            .remove_prefixed(&format!("{}__", names::namespace(name)));
-        let connected = self.connect(name).await;
+        let connected = self.connect_inner(name, true).await;
         drop(expected);
-        let tools = connected?;
-        let count = tools.len();
-        self.inner.arrivals.add(tools);
-        Ok(count)
+        connected.map(|tools| tools.len())
     }
 
     async fn open(&self, entry: &ServerEntry) -> Result<Arc<Client>> {
@@ -466,11 +572,14 @@ impl Servers {
                 env,
                 cwd,
             } => {
-                let env = env
-                    .iter()
-                    .map(|(key, value)| Ok((key.clone(), config::resolve_value(value)?)))
-                    .collect::<std::result::Result<BTreeMap<_, _>, String>>()
-                    .map_err(config_error)?;
+                let mut resolved_env = BTreeMap::new();
+                for (key, value) in env {
+                    let resolved = config::resolve_value_async(value)
+                        .await
+                        .map_err(config_error)?;
+                    resolved_env.insert(key.clone(), resolved);
+                }
+                let env = resolved_env;
                 let command = expand_home(command);
                 let args: Vec<String> = args.iter().map(|arg| expand_home(arg)).collect();
                 let cwd = cwd
@@ -498,11 +607,14 @@ impl Servers {
             } => {
                 let parsed = reqwest::Url::parse(url)
                     .map_err(|_| config_error(format!("invalid url {url}")))?;
-                let headers = headers
-                    .iter()
-                    .map(|(key, value)| Ok((key.clone(), config::resolve_value(value)?)))
-                    .collect::<std::result::Result<Vec<_>, String>>()
-                    .map_err(config_error)?;
+                let mut resolved_headers = Vec::with_capacity(headers.len());
+                for (key, value) in headers {
+                    let resolved = config::resolve_value_async(value)
+                        .await
+                        .map_err(config_error)?;
+                    resolved_headers.push((key.clone(), resolved));
+                }
+                let headers = resolved_headers;
                 let authorizer: Option<Arc<dyn Authorizer>> = match provider {
                     Some(provider) => {
                         let store = match &self.inner.providers {
@@ -538,6 +650,7 @@ impl Servers {
             transport,
             incoming,
             entry.config.timeout,
+            entry.config.stateless,
             self.inner.log.clone(),
         )
         .await
@@ -623,11 +736,11 @@ impl Servers {
             .server(name, url)
             .remove()
             .map_err(|error| error.to_string())?;
-        self.inner
-            .arrivals
-            .remove_prefixed(&format!("{}__", names::namespace(name)));
         self.update(name, |state| {
+            self.invalidate_tools(name);
             state.status = Status::SignedOut;
+            state.connection_attempt = 0;
+            state.monitor = None;
             state.client = None;
             state.tools.clear();
         });

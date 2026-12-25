@@ -45,10 +45,29 @@ pub async fn auth_status() -> Result<()> {
         };
         println!("{:<width$}  {:<14} {source}", status.provider, state);
     }
+    let plugin_providers = discover_plugin_providers();
+    if !plugin_providers.is_empty()
+        && let Ok(pstore) = micro_plugin::PluginAuth::open()
+    {
+        println!();
+        for p in plugin_providers {
+            let st = pstore.status(&p);
+            let label = format!("{}:{}", p.plugin, p.id);
+            let state = if st.connected {
+                "ready"
+            } else {
+                "not configured"
+            };
+            println!("{:<width$}  {:<14} {}", label, state, p.name);
+        }
+    }
     Ok(())
 }
 
 pub async fn auth_login(provider: &str, method: Option<&str>) -> Result<()> {
+    if let Some(descriptor) = find_plugin_provider(provider) {
+        return plugin_auth_login(&descriptor, method).await;
+    }
     let store = AuthStore::open()?;
     let mut method = method.map(str::to_string);
     loop {
@@ -109,19 +128,7 @@ pub async fn auth_login(provider: &str, method: Option<&str>) -> Result<()> {
     }
 }
 
-/// Sign in with ChatGPT registers this installation, so it is the one login that needs its id.
-fn login_options(provider: &str, method: Option<&str>) -> Result<micro_auth::LoginOptions> {
-    let wants_device_id = micro_auth::canonical_provider(provider) == micro_auth::OPENAI
-        && method.is_some_and(|method| method != micro_auth::METHOD_API_KEY);
-    if !wants_device_id {
-        return Ok(micro_auth::LoginOptions::default());
-    }
-    let device_id = micro_config::Config::device_id(micro_auth::oauth::random_uuid)
-        .context("could not record this installation's device id")?;
-    Ok(micro_auth::LoginOptions {
-        device_id: Some(device_id),
-    })
-}
+pub use micro_runtime::login_options;
 
 /// Ask which option to take, by number; an empty answer takes the first.
 fn choose(title: &str, options: &[micro_auth::LoginOption]) -> Result<String> {
@@ -429,8 +436,116 @@ fn parse_duration_ms(text: &str) -> Option<i64> {
 }
 
 pub async fn auth_logout(provider: &str) -> Result<()> {
+    if let Some(descriptor) = find_plugin_provider(provider) {
+        micro_plugin::PluginAuth::open()
+            .map_err(|e| anyhow::anyhow!(e))?
+            .logout(&descriptor)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        println!(
+            "Removed the stored credential for {}:{}.",
+            descriptor.plugin, descriptor.id
+        );
+        return Ok(());
+    }
     AuthStore::open()?.remove(provider)?;
     println!("Removed the stored credential for {provider}.");
+    Ok(())
+}
+
+fn discover_plugin_providers() -> Vec<micro_plugin::ProviderDescriptor> {
+    let mut providers = Vec::new();
+    let Some(home) = micro_dirs::data_dir() else {
+        return providers;
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let global = micro_config::default_path()
+        .ok()
+        .and_then(|p| micro_config::Config::load_from(p).ok())
+        .and_then(|c| c.extensions)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| (s, false));
+    let local = micro_config::ProjectConfig::load(&cwd, true)
+        .ok()
+        .map(|c| c.extensions)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| (s, true));
+    for (source, is_local) in global.chain(local) {
+        if let Ok(pkg) = micro_extensions::Source::parse(&source) {
+            let dir = pkg.install_path(&home, &cwd, is_local);
+            if let Some(manifest) = micro_plugin::PluginManifest::read(&dir) {
+                providers.extend(manifest.auth_providers);
+            }
+        }
+    }
+    providers
+}
+
+fn find_plugin_provider(query: &str) -> Option<micro_plugin::ProviderDescriptor> {
+    let all = discover_plugin_providers();
+    if let Some((plugin, id)) = query.split_once(':') {
+        return all.into_iter().find(|p| p.plugin == plugin && p.id == id);
+    }
+    let mut matches: Vec<_> = all.into_iter().filter(|p| p.id == query).collect();
+    if matches.len() == 1 {
+        matches.pop()
+    } else {
+        None
+    }
+}
+
+async fn plugin_auth_login(
+    provider: &micro_plugin::ProviderDescriptor,
+    method: Option<&str>,
+) -> Result<()> {
+    let store = micro_plugin::PluginAuth::open().map_err(|e| anyhow::anyhow!(e))?;
+    let chosen = method
+        .and_then(|m| provider.methods.iter().find(|d| d.id() == m))
+        .or_else(|| provider.methods.first())
+        .ok_or_else(|| anyhow::anyhow!("no auth methods declared for {}", provider.name))?;
+    match chosen {
+        micro_plugin::MethodDescriptor::ApiKey { .. } => {
+            print!("Paste your {} API key: ", provider.name);
+            std::io::stdout().flush()?;
+            let mut key = String::new();
+            std::io::stdin().lock().read_line(&mut key)?;
+            let key = key.trim();
+            if key.is_empty() {
+                bail!("no key entered");
+            }
+            store
+                .store_api_key(provider, key)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("Stored credential for {}:{}.", provider.plugin, provider.id);
+        }
+        micro_plugin::MethodDescriptor::OAuthDevice { .. } => {
+            let pending = store
+                .begin_device(chosen)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("Open {}", pending.verification_uri);
+            println!("Enter code: {}", pending.user_code);
+            println!("Waiting for authorization…");
+            store
+                .complete_device(provider, &pending)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("Signed in to {}:{}.", provider.plugin, provider.id);
+        }
+        micro_plugin::MethodDescriptor::OAuthPkce { .. } => {
+            let pending = store
+                .begin_browser(provider, chosen)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("Open {} in your browser…", pending.url);
+            store
+                .complete_browser(provider, &pending)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("Signed in to {}:{}.", provider.plugin, provider.id);
+        }
+    }
     Ok(())
 }
 
@@ -440,10 +555,13 @@ pub async fn models(query: Option<&str>, live: bool, kind: &str) -> Result<()> {
     };
     let mut catalog = Catalog::load().unwrap_or_else(|_| Catalog::bundled());
     let store = AuthStore::open()?;
-    if live {
-        crate::runtime::merge_live_listings(&mut catalog, &store).await;
+    if live
+        && let Err(error) = micro_runtime::runtime::merge_live_listings(&mut catalog, &store).await
+    {
+        catalog.apply_codex_listing(&[]);
+        eprintln!("note: could not refresh Codex models: {error}");
     }
-    crate::runtime::merge_llama_cpp(&mut catalog, &store).await;
+    micro_runtime::runtime::merge_llama_cpp(&mut catalog, &store).await;
 
     let models = match (query, kind) {
         (Some(query), micro_models::ModelType::Chat) => catalog.resolve(query).candidates(),
@@ -762,8 +880,7 @@ pub async fn sessions_delete(id: &str) -> Result<()> {
 }
 
 /// The id of the most recent session for this workspace, for `--continue`.
-pub async fn latest_session(workspace: &std::path::Path) -> Result<String> {
-    let store = SessionStore::from_env()?;
+pub async fn latest_session(store: &SessionStore, workspace: &std::path::Path) -> Result<String> {
     store
         .list_in(workspace)
         .await?
@@ -788,20 +905,26 @@ pub async fn install(source: &str, local: bool, workspace: &Path) -> Result<()> 
         .await
         .map_err(anyhow::Error::msg)?;
 
-    remember(&installed.source, true)?;
+    if local {
+        remember_local(&installed.source, true, workspace)?;
+    } else {
+        remember(&installed.source, true)?;
+    }
     println!(
         "Installed {} to {}",
         installed.source,
         installed.path.display()
     );
 
-    let workspace = std::env::current_dir().unwrap_or_default();
     let entries = match installed.path.is_dir() {
         true => micro_extensions::entries_of(&installed.path)
             .unwrap_or_else(|| micro_extensions::in_directory(&installed.path)),
         false => vec![installed.path.clone()],
     };
-    match micro_extensions::Host::start(&home, &entries, &workspace, false, false, "print").await {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    match micro_extensions::Host::start(&home, &entries, workspace, false, false, "print").await {
         Ok(host) => {
             for extension in &host.loaded().extensions {
                 for tool in &extension.tools {
@@ -835,7 +958,11 @@ pub async fn remove(source: &str, local: bool, workspace: &Path) -> Result<()> {
     )
     .await;
     micro_extensions::remove(&parsed, &home, workspace, local).map_err(anyhow::Error::msg)?;
-    let forgotten = remember(&parsed.canonical(), false)?;
+    let forgotten = if local {
+        remember_local(&parsed.canonical(), false, workspace)?
+    } else {
+        remember(&parsed.canonical(), false)?
+    };
 
     match forgotten {
         true => println!("Removed {}.", parsed.canonical()),
@@ -873,30 +1000,27 @@ async fn deactivate(path: &Path, home: &Path, workspace: &Path) {
     host.shutdown("quit").await;
 }
 
-pub async fn list_packages() -> Result<()> {
+pub async fn list_packages(workspace: &Path) -> Result<()> {
     let path = micro_config::default_path()?;
     let config = micro_config::Config::load_from(&path)?;
-    let sources = config.extensions.clone().unwrap_or_default();
+    let sources = config.extensions.unwrap_or_default();
+    let local = micro_config::ProjectConfig::load(workspace, true)?.extensions;
 
-    if sources.is_empty() {
+    if sources.is_empty() && local.is_empty() {
         println!("No extension packages installed.");
         return Ok(());
     }
 
     let home = install_root()?;
-    let workspace = std::env::current_dir().unwrap_or_default();
 
     let installed: Vec<(String, PathBuf)> = sources
         .iter()
         .map(|source| {
             let parsed = micro_extensions::Source::parse(source).map_err(anyhow::Error::msg)?;
-            Ok((
-                source.clone(),
-                parsed.install_path(&home, &workspace, false),
-            ))
+            Ok((source.clone(), parsed.install_path(&home, workspace, false)))
         })
         .collect::<Result<_>>()?;
-    let capabilities = capabilities_of(&home, &workspace, &installed).await;
+    let capabilities = capabilities_of(&home, workspace, &installed).await;
 
     for (source, path) in installed {
         let state = match path.exists() {
@@ -909,6 +1033,16 @@ pub async fn list_packages() -> Result<()> {
                 println!("{:<40} {line}", "");
             }
         }
+    }
+    for source in local {
+        let parsed = micro_extensions::Source::parse(&source).map_err(anyhow::Error::msg)?;
+        let path = parsed.install_path(&home, workspace, true);
+        let state = if path.exists() {
+            "installed"
+        } else {
+            "missing"
+        };
+        println!("{source:<40} {state:<10} {} (project)", path.display());
     }
     Ok(())
 }
@@ -952,7 +1086,7 @@ async fn capabilities_of(
             micro_extensions::package_name(path).map(|named| (path.clone(), named))
         })
         .collect();
-    let resolved = crate::capabilities::resolve(&loaded, &roots, true, false).await;
+    let resolved = micro_runtime::capabilities::resolve(&loaded, &roots, true, false).await;
 
     let mut described: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for grant in resolved.grants.all() {
@@ -965,10 +1099,47 @@ async fn capabilities_of(
         described.entry(source.clone()).or_default().push(format!(
             "{}  {}",
             grant.name,
-            crate::capabilities::describe(grant)
+            micro_runtime::capabilities::describe(grant)
         ));
     }
     described
+}
+
+fn remember_local(source: &str, keep: bool, workspace: &Path) -> Result<bool> {
+    let path = micro_config::ProjectConfig::path(workspace);
+    let mut document = match std::fs::read_to_string(&path) {
+        Ok(raw) if raw.trim().is_empty() => serde_json::json!({}),
+        Ok(raw) => serde_json::from_str(&raw)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(error) => return Err(error.into()),
+    };
+    let object = document
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("project settings must be an object"))?;
+    let mut sources: Vec<String> = match object.get("extensions") {
+        Some(value) => serde_json::from_value(value.clone())?,
+        None => Vec::new(),
+    };
+    if !update_sources(&mut sources, source, keep) {
+        return Ok(false);
+    }
+    object.insert("extensions".to_string(), serde_json::to_value(sources)?);
+    let parent = path.parent().expect("project settings live in a directory");
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(&mut temp, &document)?;
+    temp.persist(&path)?;
+    Ok(true)
+}
+
+fn update_sources(sources: &mut Vec<String>, source: &str, keep: bool) -> bool {
+    let held = sources.iter().any(|held| held == source);
+    match (keep, held) {
+        (true, true) | (false, false) => return false,
+        (true, false) => sources.push(source.to_string()),
+        (false, true) => sources.retain(|held| held != source),
+    }
+    true
 }
 
 /// Add a source to the settings, or take it out.
@@ -977,13 +1148,9 @@ fn remember(source: &str, keep: bool) -> Result<bool> {
     let mut config = micro_config::Config::load_from(&path)?;
     let mut sources = config.extensions.clone().unwrap_or_default();
 
-    let held = sources.iter().any(|held| held == source);
-    match (keep, held) {
-        (true, true) | (false, false) => return Ok(false),
-        (true, false) => sources.push(source.to_string()),
-        (false, true) => sources.retain(|held| held != source),
+    if !update_sources(&mut sources, source, keep) {
+        return Ok(false);
     }
-
     config.extensions = Some(sources);
     config.save_to(&path)?;
     Ok(true)

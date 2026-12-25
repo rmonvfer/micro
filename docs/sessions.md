@@ -148,6 +148,8 @@ micro sessions delete <SESSION_ID>
 
 This removes the content-addressed blob directory and metadata before removing the log. Cleanup errors are reported, and the log remains available so deletion can be retried.
 
+Run with `--no-session` to keep the transcript and ledger in memory. Use `--session-dir <directory>` to store and find sessions in a specific directory. Both options also work with `micro app`. Use `/export conversation.html` or `/export conversation.jsonl` in the terminal or desktop interface to export the current conversation.
+
 ## Storage
 
 Sessions are stored below micro's data directory:

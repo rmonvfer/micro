@@ -121,16 +121,26 @@ pub fn file_url(path: &str, workspace: &std::path::Path) -> String {
     url
 }
 
-/// Links are numbered from a base far above any palette index a theme would use.
-const BASE: u8 = 16;
+/// Maximum number of distinct links encodable in a 24-bit RGB sentinel (reserving 0 for none).
+const MAX_LINKS: usize = 0xFF_FFFE;
 
+/// Encode a link index into a 24-bit RGB sentinel on `underline_color` (1-based so `(0, 0, 0)` is
+/// never mistaken for a link).
 fn sentinel(index: usize) -> Color {
-    Color::Indexed(BASE.saturating_add(index.min(u8::MAX as usize - BASE as usize) as u8))
+    let id = (index.min(MAX_LINKS) + 1) as u32;
+    Color::Rgb(
+        ((id >> 16) & 0xFF) as u8,
+        ((id >> 8) & 0xFF) as u8,
+        (id & 0xFF) as u8,
+    )
 }
 
 fn marked_index(buffer: &Buffer, x: u16, y: u16) -> Option<usize> {
     match buffer[(x, y)].underline_color {
-        Color::Indexed(value) if value >= BASE => Some((value - BASE) as usize),
+        Color::Rgb(r, g, b) => {
+            let id = ((r as usize) << 16) | ((g as usize) << 8) | (b as usize);
+            id.checked_sub(1)
+        }
         _ => None,
     }
 }
@@ -346,6 +356,30 @@ mod tests {
             file_url("my notes#1?.md", workspace),
             "file:///work/my%20notes%231%3F.md"
         );
+    }
+
+    #[test]
+    fn more_than_239_distinct_links_work_in_one_frame() {
+        let mut links = Links::new();
+        let count = 300u16;
+        let area = Rect::new(0, 0, count, 1);
+        let mut buffer = Buffer::empty(area);
+        let mut spans = Vec::new();
+        for i in 0..count {
+            let style = links.mark(Style::new(), format!("https://example.com/{i}"));
+            spans.push(Span::styled("x", style));
+        }
+        buffer.set_line(0, 0, &Line::from(spans), count);
+
+        links.apply(&mut buffer, area);
+
+        for i in [0u16, 238, 239, 240, 299] {
+            assert_eq!(
+                buffer[(i, 0)].symbol(),
+                format!("\x1b]8;;https://example.com/{i}\x07x\x1b]8;;\x07")
+            );
+            assert_eq!(buffer[(i, 0)].underline_color, Color::Reset);
+        }
     }
 
     #[test]

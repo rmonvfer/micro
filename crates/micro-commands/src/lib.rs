@@ -3,23 +3,38 @@
 mod auth;
 mod bill;
 mod bug;
+pub mod host;
 mod model;
 mod outcome;
 mod parse;
 mod request;
 mod session;
+pub mod settings;
+pub mod ui;
 mod why_miss;
 
+pub use settings::SettingSpec;
+pub use settings::SETTINGS;
+
 pub use bill::bill;
+pub use bill::bill_with_activity;
 pub use bill::Bill;
+pub use bill::BillActivity;
 pub use bill::BillLine;
 pub use bill::CompactionBill;
+pub use bill::DetailedBill;
 pub use bill::ModelCallBill;
 pub use bill::Side;
 pub use bill::ToolCostBill;
 pub use bill::TurnBill;
 pub use bill::UnknownAttempt;
 pub use bug::ISSUES_URL;
+pub use host::Applied;
+pub use host::BashRun;
+pub use host::Commands;
+pub use host::ConversationState;
+pub use host::Listings;
+pub use host::MenuItem;
 pub use outcome::BugReportAction;
 pub use outcome::CommandOutcome;
 pub use outcome::ForkPoint;
@@ -34,6 +49,20 @@ pub use outcome::ThemeChoice;
 pub use parse::parse;
 pub use parse::suggest;
 pub use parse::Input;
+pub use ui::host_ask_channel;
+pub use ui::terminal_input_channel;
+pub use ui::ui_channel;
+pub use ui::HostAsk;
+pub use ui::HostAsker;
+pub use ui::HostAsks;
+pub use ui::QuestionOption;
+pub use ui::QuestionSpec;
+pub use ui::TerminalInputAsk;
+pub use ui::TerminalInputAsker;
+pub use ui::TerminalInputAsks;
+pub use ui::UiAsker;
+pub use ui::UiRequest;
+pub use ui::UiRequests;
 pub use why_miss::why_miss;
 
 use micro_auth::AuthStore;
@@ -241,7 +270,7 @@ static COMMANDS: &[Command] = &[
     },
     Command {
         name: "compact",
-        argument: None,
+        argument: Some("[instructions]"),
         description: "summarize the conversation to reclaim context",
     },
     Command {
@@ -362,7 +391,7 @@ pub async fn run(
         "tree" => session::tree(argument, context).await,
         "name" => session::name(argument, context).await,
         "skills" => skills(context).await,
-        "settings" => settings(context),
+        "settings" => settings_menu(context),
         "mcp" => CommandOutcome::Mcp {
             argument: argument.unwrap_or_default().trim().to_string(),
         },
@@ -401,7 +430,7 @@ pub async fn run(
         "request" => request::command(argument, context).await,
         "thinking" => thinking(argument, context.model),
         "theme" => theme(argument),
-        "compact" => compact(context),
+        "compact" => compact(context, argument),
         "clear" => CommandOutcome::Clear,
         "cwd" => CommandOutcome::info(context.workspace.display().to_string()),
         "quit" => CommandOutcome::Quit,
@@ -472,7 +501,7 @@ pub(crate) fn as_default(argument: Option<&str>) -> (bool, Option<&str>) {
 fn thinking(argument: Option<&str>, model: Option<&ModelDef>) -> CommandOutcome {
     let offered = model
         .map(ModelDef::thinking_levels)
-        .unwrap_or_else(|| ThinkingLevel::ALL.to_vec());
+        .unwrap_or_else(ThinkingLevel::without_model);
     let (save, argument) = as_default(argument);
     let Some(argument) = argument else {
         return CommandOutcome::Choose(Picker::new(
@@ -509,7 +538,8 @@ const LEVELS: &[(&str, &str)] = &[
     ("medium", "a moderate amount"),
     ("high", "a lot of reasoning"),
     ("xhigh", "extra reasoning"),
-    ("max", "as much as the model will do"),
+    ("max", "maximum reasoning"),
+    ("ultra", "ultra reasoning"),
 ];
 
 fn level_named(name: &str) -> Option<ThinkingLevel> {
@@ -521,6 +551,7 @@ fn level_named(name: &str) -> Option<ThinkingLevel> {
         "high" => Some(ThinkingLevel::High),
         "xhigh" => Some(ThinkingLevel::XHigh),
         "max" => Some(ThinkingLevel::Max),
+        "ultra" => Some(ThinkingLevel::Ultra),
         _ => None,
     }
 }
@@ -555,9 +586,9 @@ fn theme(argument: Option<&str>) -> CommandOutcome {
         "system" => CommandOutcome::SetTheme {
             theme: ThemeChoice::System,
         },
-        other => CommandOutcome::error(format!(
-            "unknown theme `{other}`: expected system, dark, light or auto"
-        )),
+        _ => CommandOutcome::SetTheme {
+            theme: ThemeChoice::Named(argument.trim().to_string()),
+        },
     }
 }
 
@@ -603,30 +634,14 @@ async fn skills(context: &CommandContext<'_>) -> CommandOutcome {
 }
 
 /// Where every setting comes from, so a surprising one can be traced to its file.
-fn kebab(name: &str) -> String {
-    let mut out = String::new();
-    for (index, character) in name.chars().enumerate() {
-        if character.is_uppercase() && index > 0 {
-            out.push('-');
-        }
-        out.extend(character.to_lowercase());
-    }
-    out
-}
-
-fn settings(context: &CommandContext<'_>) -> CommandOutcome {
+fn settings_menu(context: &CommandContext<'_>) -> CommandOutcome {
     let file = micro_config::default_path().unwrap_or_default();
     let saved = micro_config::Config::load_from(&file).unwrap_or_default();
     let now = saved
         .resolve(&micro_config::Overrides::default(), |_| None)
         .unwrap_or_default();
 
-    let on_off = |value: bool| match value {
-        true => "on",
-        false => "off",
-    };
-
-    let items = vec![
+    let mut items = vec![
         PickerItem::new("Thinking level", thinking_label(context), "/thinking"),
         PickerItem::new("Theme", now.theme.clone(), "/theme"),
         PickerItem::new(
@@ -637,165 +652,13 @@ fn settings(context: &CommandContext<'_>) -> CommandOutcome {
             },
             "/model",
         ),
-        PickerItem::new(
-            "Default project trust",
-            format!("{:?}", now.default_project_trust).to_lowercase(),
-            "/set default_project_trust",
-        ),
-        PickerItem::new(
-            "Auto-compact",
-            on_off(now.auto_compact),
-            "/set auto_compact",
-        ),
-        PickerItem::new(
-            "Hide thinking",
-            on_off(now.hide_thinking),
-            "/set hide_thinking",
-        ),
-        PickerItem::new("Show images", on_off(now.show_images), "/set show_images"),
-        PickerItem::new(
-            "Image width",
-            format!("{} cells", now.image_width_cells),
-            "/set image_width_cells",
-        ),
-        PickerItem::new(
-            "Auto-resize images",
-            on_off(now.auto_resize_images),
-            "/set auto_resize_images",
-        ),
-        PickerItem::new(
-            "Block images",
-            on_off(now.block_images),
-            "/set block_images",
-        ),
-        PickerItem::new(
-            "Skill commands",
-            on_off(now.skill_commands),
-            "/set skill_commands",
-        ),
-        PickerItem::new(
-            "Content padding",
-            now.content_padding.to_string(),
-            "/set content_padding",
-        ),
-        PickerItem::new(
-            "Transcript padding",
-            now.output_pad.to_string(),
-            "/set output_pad",
-        ),
-        PickerItem::new(
-            "Autocomplete max items",
-            now.autocomplete_max_items.to_string(),
-            "/set autocomplete_max_items",
-        ),
-        PickerItem::new(
-            "Show hardware cursor",
-            on_off(now.show_hardware_cursor),
-            "/set show_hardware_cursor",
-        ),
-        PickerItem::new(
-            "Terminal progress",
-            on_off(now.terminal_progress),
-            "/set terminal_progress",
-        ),
-        PickerItem::new(
-            "Copy on select",
-            on_off(now.copy_on_select),
-            "/set copy_on_select",
-        ),
-        PickerItem::new(
-            "Half-page scrolling",
-            on_off(now.half_page_scroll),
-            "/set half_page_scroll",
-        ),
-        PickerItem::new(
-            "Quiet startup",
-            now.quiet_startup.to_string(),
-            "/set quiet_startup",
-        ),
-        PickerItem::new(
-            "Collapse changelog",
-            on_off(now.collapse_changelog),
-            "/set collapse_changelog",
-        ),
-        PickerItem::new("Warnings", on_off(now.warnings), "/set warnings"),
-        PickerItem::new(
-            "Cache miss notices",
-            on_off(now.cache_miss_notices),
-            "/set cache_miss_notices",
-        ),
-        PickerItem::new(
-            "Double-escape action",
-            format!("{:?}", now.double_escape).to_lowercase(),
-            "/set double_escape",
-        ),
-        PickerItem::new(
-            "Follow-up mode",
-            format!("{:?}", now.follow_up_mode).to_lowercase(),
-            "/set follow_up_mode",
-        ),
-        PickerItem::new(
-            "HTTP idle timeout",
-            format!("{} seconds", now.http_idle_timeout),
-            "/set http_idle_timeout",
-        ),
-        PickerItem::new(
-            "Scoped models",
-            match now.scoped_models.is_empty() {
-                true => "the whole catalog".to_string(),
-                false => now.scoped_models.join(", "),
-            },
-            "/set scoped_models",
-        ),
-        PickerItem::new(
-            "Transport",
-            format!("{} (ChatGPT Codex)", now.transport),
-            "/set transport",
-        ),
-        PickerItem::new(
-            "Anthropic extra usage",
-            on_off(now.anthropic_extra_usage),
-            "/set anthropic_extra_usage",
-        ),
-        PickerItem::new(
-            "TUI mode",
-            format!("{:?}", now.tui_mode).to_lowercase(),
-            "/set tui_mode",
-        ),
-        PickerItem::new(
-            "Steering mode",
-            kebab(&format!("{:?}", now.steering_mode)),
-            "/set steering_mode",
-        ),
-        PickerItem::new(
-            "Tree filter mode",
-            kebab(&format!("{:?}", now.tree_filter_mode)),
-            "/set tree_filter_mode",
-        ),
-        PickerItem::new(
-            "Mermaid diagrams",
-            kebab(&format!("{:?}", now.mermaid)),
-            "/set mermaid",
-        ),
-        PickerItem::new(
-            "Fullscreen exit output",
-            kebab(&format!("{:?}", now.fullscreen_exit_output)),
-            "/set fullscreen_exit_output",
-        ),
-        PickerItem::new(
-            "Fullscreen scrollbar",
-            kebab(&format!("{:?}", now.fullscreen_scrollbar)),
-            "/set fullscreen_scrollbar",
-        ),
-        PickerItem::new(
-            "Clear on shrink",
-            on_off(now.clear_on_shrink),
-            "/set clear_on_shrink",
-        ),
-        PickerItem::new("Sandbox", policy_name(&now), "/set sandbox"),
-        PickerItem::new("Budget", spending_limit(now.budget), "/set budget"),
-        PickerItem::new("Where everything is kept", kept_in(), "/debug"),
     ];
+    items.extend(settings::menu_items(&now));
+    items.push(PickerItem::new(
+        "Where everything is kept",
+        kept_in(),
+        "/debug",
+    ));
     CommandOutcome::Choose(Picker::new("Settings", items))
 }
 
@@ -806,25 +669,6 @@ fn kept_in() -> String {
     match config == data {
         true => config.display().to_string(),
         false => format!("{} and {}", config.display(), data.display()),
-    }
-}
-
-/// The sandbox policy in force, as a name to show.
-fn policy_name(settings: &micro_config::Settings) -> &str {
-    let Some(written) = &settings.sandbox else {
-        return "workspace-write";
-    };
-    written
-        .as_str()
-        .or_else(|| written.get("mode").and_then(serde_json::Value::as_str))
-        .unwrap_or("workspace-write")
-}
-
-/// What a session may spend, as an amount to show.
-fn spending_limit(budget: f64) -> String {
-    match budget > 0.0 {
-        true => format!("${budget:.2}"),
-        false => "no ceiling".to_string(),
     }
 }
 
@@ -848,16 +692,16 @@ fn set(argument: Option<&str>) -> CommandOutcome {
     };
 
     let Some(value) = value else {
-        if let Some(choices) = settable(&config, name) {
+        if let Some(choices) = settings::settable(&config, name) {
             return CommandOutcome::Choose(Picker::new(name.to_string(), choices).titled());
         }
-        return match describe(&config, name) {
+        return match settings::describe(&config, name) {
             Some(text) => CommandOutcome::info(text),
             None => CommandOutcome::error(format!("There is no setting called `{name}`.")),
         };
     };
 
-    if let Err(message) = assign(&mut config, name, value) {
+    if let Err(message) = settings::assign(&mut config, name, value) {
         return CommandOutcome::error(message);
     }
     match config.save_to(&path) {
@@ -869,497 +713,10 @@ fn set(argument: Option<&str>) -> CommandOutcome {
     }
 }
 
-/// One setting as it stands, and what it will take.
-fn settable(config: &micro_config::Config, name: &str) -> Option<Vec<PickerItem>> {
-    let now = config
-        .resolve(&micro_config::Overrides::default(), |_| None)
-        .ok()?;
-
-    let on_off = |value: bool| match value {
-        true => "on",
-        false => "off",
-    };
-    let switch = |current: bool| vec![("on", "", current), ("off", "", !current)];
-
-    let described: Vec<(&str, &str, bool)> = match name {
-        "auto_compact" => switch(now.auto_compact),
-        "hide_thinking" => switch(now.hide_thinking),
-        "show_images" => switch(now.show_images),
-        "auto_resize_images" => switch(now.auto_resize_images),
-        "block_images" => switch(now.block_images),
-        "skill_commands" => switch(now.skill_commands),
-        "show_hardware_cursor" => switch(now.show_hardware_cursor),
-        "terminal_progress" => switch(now.terminal_progress),
-        "quiet_startup" => {
-            let now = now.quiet_startup;
-            vec![
-                (
-                    "off",
-                    "the header and what was loaded",
-                    now == micro_config::QuietStartup::Off,
-                ),
-                (
-                    "header",
-                    "the header alone",
-                    now == micro_config::QuietStartup::Header,
-                ),
-                ("on", "nothing", now == micro_config::QuietStartup::On),
-            ]
-        }
-        "collapse_changelog" => switch(now.collapse_changelog),
-        "warnings" => switch(now.warnings),
-        "cache_miss_notices" => switch(now.cache_miss_notices),
-        "anthropic_extra_usage" => switch(now.anthropic_extra_usage),
-        "double_escape" => {
-            let now = format!("{:?}", now.double_escape).to_lowercase();
-            vec![
-                ("tree", "show the conversation's branches", now == "tree"),
-                ("fork", "branch from a message", now == "fork"),
-                ("none", "do nothing", now == "none"),
-            ]
-        }
-        "follow_up_mode" => {
-            let now = format!("{:?}", now.follow_up_mode).to_lowercase();
-            vec![
-                ("queue", "wait for the turn to finish", now == "queue"),
-                ("interrupt", "stop the turn and send", now == "interrupt"),
-            ]
-        }
-        "default_project_trust" => {
-            let now = format!("{:?}", now.default_project_trust).to_lowercase();
-            vec![
-                ("ask", "ask about each project", now == "ask"),
-                ("always", "trust every project", now == "always"),
-                ("never", "trust no project", now == "never"),
-            ]
-        }
-        "tui_mode" => {
-            let now = format!("{:?}", now.tui_mode).to_lowercase();
-            vec![
-                (
-                    "regular",
-                    "draw inline, leaving the scrollback",
-                    now == "regular",
-                ),
-                ("fullscreen", "take the whole terminal", now == "fullscreen"),
-            ]
-        }
-        "clear_on_shrink" => switch(now.clear_on_shrink),
-        "copy_on_select" => switch(now.copy_on_select),
-        "half_page_scroll" => switch(now.half_page_scroll),
-        "steering_mode" => {
-            let now = kebab(&format!("{:?}", now.steering_mode));
-            vec![
-                (
-                    "one-at-a-time",
-                    "the oldest, and the rest after it",
-                    now == "one-at-a-time",
-                ),
-                ("all", "every one of them, as one message", now == "all"),
-            ]
-        }
-        "tree_filter_mode" => {
-            let now = kebab(&format!("{:?}", now.tree_filter_mode));
-            vec![
-                ("default", "prompts and answers", now == "default"),
-                ("no-tools", "without what the tools did", now == "no-tools"),
-                ("user-only", "only what was written", now == "user-only"),
-                (
-                    "labeled-only",
-                    "only what has a name",
-                    now == "labeled-only",
-                ),
-                ("all", "everything there is", now == "all"),
-            ]
-        }
-        "fullscreen_exit_output" => {
-            let now = kebab(&format!("{:?}", now.fullscreen_exit_output));
-            vec![
-                (
-                    "transcript",
-                    "leave the conversation on screen",
-                    now == "transcript",
-                ),
-                (
-                    "resume-hint",
-                    "leave only the line that brings it back",
-                    now == "resume-hint",
-                ),
-            ]
-        }
-        "fullscreen_scrollbar" => {
-            let now = kebab(&format!("{:?}", now.fullscreen_scrollbar));
-            vec![
-                ("auto", "when there is more than fits", now == "auto"),
-                ("always", "whether or not there is", now == "always"),
-                ("hidden", "never", now == "hidden"),
-            ]
-        }
-        "mermaid" => {
-            let now = kebab(&format!("{:?}", now.mermaid));
-            vec![
-                (
-                    "off",
-                    "leave it as the code it was written as",
-                    now == "off",
-                ),
-                (
-                    "final",
-                    "draw it once the answer is complete",
-                    now == "final",
-                ),
-                ("streaming", "draw it as it arrives", now == "streaming"),
-            ]
-        }
-        "transport" => vec![("sse", "how the Codex backend answers", true)],
-        "budget" => vec![
-            ("0", "no ceiling", now.budget <= 0.0),
-            ("1", "dollars a session", now.budget == 1.0),
-            ("5", "dollars a session", now.budget == 5.0),
-            ("10", "dollars a session", now.budget == 10.0),
-            ("25", "dollars a session", now.budget == 25.0),
-            ("100", "dollars a session", now.budget == 100.0),
-        ],
-        "sandbox" => {
-            let now = policy_name(&now).to_string();
-            vec![
-                (
-                    "read-only",
-                    "read anything, write nothing",
-                    now == "read-only",
-                ),
-                (
-                    "workspace-write",
-                    "write inside this workspace only",
-                    now == "workspace-write",
-                ),
-                ("full", "no confinement at all", now == "full"),
-            ]
-        }
-        _ => return numbered(name, &now),
-    };
-
-    let _ = on_off;
-    Some(
-        described
-            .into_iter()
-            .map(|(value, detail, current)| {
-                PickerItem::new(value, detail, format!("/set {name} {value}")).current(current)
-            })
-            .collect(),
-    )
-}
-
-/// A setting counted in columns, rows, cells or seconds, offered over the range it takes.
-fn numbered(name: &str, now: &micro_config::Settings) -> Option<Vec<PickerItem>> {
-    let (range, unit, current): (Vec<u64>, &str, u64) = match name {
-        "content_padding" => ((0..=3).collect(), "columns", now.content_padding as u64),
-        "output_pad" => ((0..=1).collect(), "columns", now.output_pad as u64),
-        "interface_padding" => (
-            (0..=3).collect(),
-            "columns and rows",
-            now.interface_padding as u64,
-        ),
-        "autocomplete_max_items" => (
-            (3..=20).collect(),
-            "rows",
-            now.autocomplete_max_items as u64,
-        ),
-        "image_width_cells" => (
-            (10..=100).step_by(10).collect(),
-            "cells",
-            now.image_width_cells as u64,
-        ),
-        "http_idle_timeout" => (
-            vec![30, 60, 120, 300, 600, 1200, 3600],
-            "seconds",
-            now.http_idle_timeout,
-        ),
-        _ => return None,
-    };
-    Some(
-        range
-            .into_iter()
-            .map(|value| {
-                PickerItem::new(value.to_string(), unit, format!("/set {name} {value}"))
-                    .current(value == current)
-            })
-            .collect(),
-    )
-}
-
-fn describe(config: &micro_config::Config, name: &str) -> Option<String> {
-    let now = config
-        .resolve(&micro_config::Overrides::default(), |_| None)
-        .ok()?;
-    let text = match name {
-        "auto_compact" => format!("auto_compact is {} (on or off)", now.auto_compact),
-        "hide_thinking" => format!("hide_thinking is {} (on or off)", now.hide_thinking),
-        "show_images" => format!("show_images is {} (on or off)", now.show_images),
-        "image_width_cells" => format!("image_width_cells is {} (cells)", now.image_width_cells),
-        "auto_resize_images" => {
-            format!(
-                "auto_resize_images is {} (on or off)",
-                now.auto_resize_images
-            )
-        }
-        "block_images" => format!("block_images is {} (on or off)", now.block_images),
-        "skill_commands" => format!("skill_commands is {} (on or off)", now.skill_commands),
-        "content_padding" => format!("content_padding is {} (columns)", now.content_padding),
-        "output_pad" => format!(
-            "output_pad is {} (columns beside the transcript, 0 or 1)",
-            now.output_pad
-        ),
-        "interface_padding" => format!(
-            "interface_padding is {} (columns and rows around the interface)",
-            now.interface_padding
-        ),
-        "autocomplete_max_items" => format!(
-            "autocomplete_max_items is {} (rows)",
-            now.autocomplete_max_items
-        ),
-        "show_hardware_cursor" => format!(
-            "show_hardware_cursor is {} (on or off)",
-            now.show_hardware_cursor
-        ),
-        "terminal_progress" => {
-            format!("terminal_progress is {} (on or off)", now.terminal_progress)
-        }
-        "copy_on_select" => format!("copy_on_select is {} (on or off)", now.copy_on_select),
-        "half_page_scroll" => format!("half_page_scroll is {} (on or off)", now.half_page_scroll),
-        "quiet_startup" => format!(
-            "quiet_startup is {} (on, off, or header)",
-            now.quiet_startup
-        ),
-        "collapse_changelog" => {
-            format!(
-                "collapse_changelog is {} (on or off)",
-                now.collapse_changelog
-            )
-        }
-        "warnings" => format!("warnings is {} (on or off)", now.warnings),
-        "cache_miss_notices" => {
-            format!(
-                "cache_miss_notices is {} (on or off)",
-                now.cache_miss_notices
-            )
-        }
-        "double_escape" => format!(
-            "double_escape is {} (tree, fork or none)",
-            format!("{:?}", now.double_escape).to_lowercase()
-        ),
-        "follow_up_mode" => format!(
-            "follow_up_mode is {} (queue or interrupt)",
-            format!("{:?}", now.follow_up_mode).to_lowercase()
-        ),
-        "default_project_trust" => format!(
-            "default_project_trust is {} (ask, always or never)",
-            format!("{:?}", now.default_project_trust).to_lowercase()
-        ),
-        "http_idle_timeout" => {
-            format!("http_idle_timeout is {} (seconds)", now.http_idle_timeout)
-        }
-        "transport" => format!(
-            "transport is {} (sse or auto; the ChatGPT Codex backend)",
-            now.transport
-        ),
-        "anthropic_extra_usage" => format!(
-            "anthropic_extra_usage is {} (on or off)",
-            now.anthropic_extra_usage
-        ),
-        "sandbox" => format!(
-            "sandbox is {} (read-only, workspace-write or full)",
-            policy_name(&now)
-        ),
-        "budget" => format!(
-            "budget is {} (US dollars one session may spend; 0 is no ceiling)",
-            spending_limit(now.budget)
-        ),
-        "scoped_models" => format!(
-            "scoped_models is {} (a comma-separated list, or `all`)",
-            match now.scoped_models.is_empty() {
-                true => "all".to_string(),
-                false => now.scoped_models.join(","),
-            }
-        ),
-        _ => return None,
-    };
-    Some(text)
-}
-
-fn assign(config: &mut micro_config::Config, name: &str, value: &str) -> Result<(), String> {
-    let flag = || match value.to_ascii_lowercase().as_str() {
-        "on" | "true" | "yes" | "1" => Ok(true),
-        "off" | "false" | "no" | "0" => Ok(false),
-        other => Err(format!("`{other}` is not on or off")),
-    };
-    let number = |limit: u64| -> Result<u64, String> {
-        let parsed: u64 = value
-            .parse()
-            .map_err(|_| format!("`{value}` is not a number"))?;
-        match parsed >= 1 && parsed <= limit {
-            true => Ok(parsed),
-            false => Err(format!("{value} is outside 1 to {limit}")),
-        }
-    };
-
-    match name {
-        "auto_compact" => config.auto_compact = Some(flag()?),
-        "hide_thinking" => config.hide_thinking = Some(flag()?),
-        "show_images" => config.show_images = Some(flag()?),
-        "image_width_cells" => config.image_width_cells = Some(number(500)? as u16),
-        "auto_resize_images" => config.auto_resize_images = Some(flag()?),
-        "block_images" => config.block_images = Some(flag()?),
-        "skill_commands" => config.skill_commands = Some(flag()?),
-        "content_padding" => {
-            config.content_padding = Some(
-                value
-                    .parse::<u16>()
-                    .map_err(|_| format!("`{value}` is not a number"))?
-                    .min(20),
-            )
-        }
-        "output_pad" => {
-            config.output_pad = Some(match value {
-                "0" => 0,
-                "1" => 1,
-                other => return Err(format!("`{other}` is not 0 or 1")),
-            })
-        }
-        "interface_padding" => {
-            config.interface_padding = Some(
-                value
-                    .parse::<u16>()
-                    .map_err(|_| format!("`{value}` is not a number"))?
-                    .min(20),
-            )
-        }
-        "autocomplete_max_items" => config.autocomplete_max_items = Some(number(50)? as usize),
-        "show_hardware_cursor" => config.show_hardware_cursor = Some(flag()?),
-        "terminal_progress" => config.terminal_progress = Some(flag()?),
-        "quiet_startup" => config.quiet_startup = Some(value.parse()?),
-        "copy_on_select" => config.copy_on_select = Some(flag()?),
-        "half_page_scroll" => config.half_page_scroll = Some(flag()?),
-        "collapse_changelog" => config.collapse_changelog = Some(flag()?),
-        "warnings" => config.warnings = Some(flag()?),
-        "cache_miss_notices" => config.cache_miss_notices = Some(flag()?),
-        "double_escape" => {
-            config.double_escape = Some(match value.to_ascii_lowercase().as_str() {
-                "tree" => micro_config::DoubleEscape::Tree,
-                "fork" => micro_config::DoubleEscape::Fork,
-                "none" => micro_config::DoubleEscape::None,
-                other => return Err(format!("`{other}` is not tree, fork or none")),
-            })
-        }
-        "follow_up_mode" => {
-            config.follow_up_mode = Some(match value.to_ascii_lowercase().as_str() {
-                "queue" => micro_config::FollowUpMode::Queue,
-                "interrupt" => micro_config::FollowUpMode::Interrupt,
-                other => return Err(format!("`{other}` is not queue or interrupt")),
-            })
-        }
-        "default_project_trust" => {
-            config.default_project_trust = Some(match value.to_ascii_lowercase().as_str() {
-                "ask" => micro_config::ProjectTrust::Ask,
-                "always" => micro_config::ProjectTrust::Always,
-                "never" => micro_config::ProjectTrust::Never,
-                other => return Err(format!("`{other}` is not ask, always or never")),
-            })
-        }
-        "http_idle_timeout" => config.http_idle_timeout = Some(number(3600)?),
-        "sandbox" => {
-            let policy = value.to_ascii_lowercase();
-            if !["read-only", "workspace-write", "full"].contains(&policy.as_str()) {
-                return Err(format!(
-                    "`{value}` is not read-only, workspace-write or full"
-                ));
-            }
-            config.sandbox = Some(policy.into())
-        }
-        "budget" => {
-            let amount: f64 = value
-                .trim_start_matches('$')
-                .parse()
-                .map_err(|_| format!("`{value}` is not an amount"))?;
-            if !amount.is_finite() || amount < 0.0 {
-                return Err(format!("`{value}` is not an amount a session could spend"));
-            }
-            config.budget = Some(amount)
-        }
-        "steering_mode" => {
-            config.steering_mode = Some(match value.to_ascii_lowercase().as_str() {
-                "one-at-a-time" => micro_config::SteeringMode::OneAtATime,
-                "all" => micro_config::SteeringMode::All,
-                other => return Err(format!("`{other}` is not one-at-a-time or all")),
-            })
-        }
-        "tree_filter_mode" => {
-            config.tree_filter_mode = Some(match value.to_ascii_lowercase().as_str() {
-                "default" => micro_config::TreeFilter::Default,
-                "no-tools" => micro_config::TreeFilter::NoTools,
-                "user-only" => micro_config::TreeFilter::UserOnly,
-                "labeled-only" => micro_config::TreeFilter::LabeledOnly,
-                "all" => micro_config::TreeFilter::All,
-                other => {
-                    return Err(format!(
-                        "`{other}` is not default, no-tools, user-only, labeled-only or all"
-                    ))
-                }
-            })
-        }
-        "fullscreen_exit_output" => {
-            config.fullscreen_exit_output = Some(match value.to_ascii_lowercase().as_str() {
-                "transcript" => micro_config::ExitOutput::Transcript,
-                "resume-hint" => micro_config::ExitOutput::ResumeHint,
-                other => return Err(format!("`{other}` is not transcript or resume-hint")),
-            })
-        }
-        "fullscreen_scrollbar" => {
-            config.fullscreen_scrollbar = Some(match value.to_ascii_lowercase().as_str() {
-                "auto" => micro_config::Scrollbar::Auto,
-                "always" => micro_config::Scrollbar::Always,
-                "hidden" => micro_config::Scrollbar::Hidden,
-                other => return Err(format!("`{other}` is not auto, always or hidden")),
-            })
-        }
-        "clear_on_shrink" => config.clear_on_shrink = Some(flag()?),
-        "mermaid" => {
-            config.mermaid = Some(match value.to_ascii_lowercase().as_str() {
-                "off" => micro_config::Mermaid::Off,
-                "final" => micro_config::Mermaid::Final,
-                "streaming" => micro_config::Mermaid::Streaming,
-                other => return Err(format!("`{other}` is not off, final or streaming")),
-            })
-        }
-        "tui_mode" => {
-            config.tui_mode = Some(match value.to_ascii_lowercase().as_str() {
-                "regular" => micro_config::TuiMode::Regular,
-                "fullscreen" => micro_config::TuiMode::Fullscreen,
-                other => return Err(format!("`{other}` is not regular or fullscreen")),
-            })
-        }
-        "anthropic_extra_usage" => config.anthropic_extra_usage = Some(flag()?),
-        "transport" => {
-            let chosen = micro_provider::Transport::named(value).ok_or_else(|| {
-                format!("micro speaks sse, not `{value}`; the Codex backend is reached over SSE")
-            })?;
-            config.transport = Some(chosen.name().to_string());
-        }
-        "scoped_models" => {
-            config.scoped_models = Some(match value.eq_ignore_ascii_case("all") {
-                true => Vec::new(),
-                false => value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-            })
-        }
-        other => return Err(format!("There is no setting called `{other}`.")),
-    }
-    Ok(())
-}
+#[cfg(test)]
+use settings::assign;
+#[cfg(test)]
+use settings::describe;
 
 /// The reasoning effort in force, as a user reads it.
 fn thinking_label(context: &CommandContext<'_>) -> String {
@@ -1489,11 +846,16 @@ fn capitalize_part(part: &str) -> String {
     }
 }
 
-fn compact(context: &CommandContext<'_>) -> CommandOutcome {
+fn compact(context: &CommandContext<'_>, argument: Option<&str>) -> CommandOutcome {
     if context.message_count == 0 {
         return CommandOutcome::error("nothing to compact yet");
     }
-    CommandOutcome::Compact
+    CommandOutcome::Compact {
+        instructions: argument
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string),
+    }
 }
 
 fn help_text() -> String {
@@ -1613,18 +975,18 @@ mod tests {
     #[test]
     fn only_the_levels_the_model_offers_are_listed_and_accepted() {
         let catalog = Catalog::bundled();
-        let sonnet = catalog.get("anthropic", "claude-sonnet-4-5").unwrap();
+        let sonnet = catalog.get("anthropic", "claude-sonnet-4-6").unwrap();
         let listed: Vec<String> = picker(&thinking(None, Some(sonnet)))
             .items
             .iter()
             .map(|item| item.label.clone())
             .collect();
-        assert_eq!(listed, ["off", "minimal", "low", "medium", "high"]);
+        assert_eq!(listed, ["off", "minimal", "low", "medium", "high", "max"]);
 
         let refused = thinking(Some("xhigh"), Some(sonnet));
         assert_eq!(
             text(&refused),
-            "unknown thinking level `xhigh`: available levels are off, minimal, low, medium, high"
+            "unknown thinking level `xhigh`: available levels are off, minimal, low, medium, high, max"
         );
 
         let opus = catalog.get("anthropic", "claude-opus-4-7").unwrap();
@@ -1849,7 +1211,7 @@ mod tests {
             cache_warming: None,
         };
 
-        let CommandOutcome::Choose(picker) = settings(&context) else {
+        let CommandOutcome::Choose(picker) = settings_menu(&context) else {
             panic!("settings offers a choice");
         };
         assert!(picker.items.len() >= 20, "{}", picker.items.len());
@@ -2007,7 +1369,7 @@ mod tests {
         };
         assert!(matches!(
             dispatch("/compact", &context).await,
-            Some(CommandOutcome::Compact)
+            Some(CommandOutcome::Compact { instructions: None })
         ));
     }
 }

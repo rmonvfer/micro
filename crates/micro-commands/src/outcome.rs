@@ -34,7 +34,7 @@ pub enum BugReportAction {
     OpenIssue,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThemeChoice {
     Dark,
     Light,
@@ -42,6 +42,7 @@ pub enum ThemeChoice {
     Auto,
     /// Built from the terminal's own colors, the way an unconfigured launch does.
     System,
+    Named(String),
 }
 
 /// A prompt the conversation can be branched from: forking there starts a session that holds
@@ -189,7 +190,9 @@ pub enum CommandOutcome {
         whole: bool,
     },
     /// Summarize the conversation so far and continue from the summary.
-    Compact,
+    Compact {
+        instructions: Option<String>,
+    },
     /// Drop the conversation and start over.
     Clear,
     Quit,
@@ -535,7 +538,7 @@ impl fmt::Debug for CommandOutcome {
                 write!(formatter, "RemoteControl {{ action: {action:?} }}")
             }
             CommandOutcome::Send { .. } => formatter.write_str("Send"),
-            CommandOutcome::Compact => formatter.write_str("Compact"),
+            CommandOutcome::Compact { .. } => formatter.write_str("Compact"),
             CommandOutcome::Clear => formatter.write_str("Clear"),
             CommandOutcome::Quit => formatter.write_str("Quit"),
         }

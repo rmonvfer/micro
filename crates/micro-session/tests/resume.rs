@@ -41,7 +41,7 @@ async fn a_compacted_session_reopens_on_its_summary() {
     let conversation = reopened.messages.clone();
 
     assert!(
-        micro_context::is_summary(&conversation[0]),
+        micro_session::is_summary(&conversation[0]),
         "it opens on the summary: {conversation:?}",
     );
     assert!(text(&conversation[0]).contains("what came before"));

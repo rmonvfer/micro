@@ -1,11 +1,9 @@
 //! Deciding whether the terminal is light or dark.
 
-/// A terminal background, once something has been learned about it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminalTheme {
-    Dark,
-    Light,
-}
+pub use micro_theme::ansi256_to_rgb;
+pub use micro_theme::rgb_to_ansi256;
+pub use micro_theme::theme_for_rgb;
+pub use micro_theme::TerminalTheme;
 
 /// Where a verdict came from, and how much it is worth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,84 +41,6 @@ pub fn from_colorfgbg(colorfgbg: Option<&str>) -> Detection {
             theme: TerminalTheme::Dark,
             confidence: Confidence::Low,
         },
-    }
-}
-
-pub fn theme_for_rgb((r, g, b): (u8, u8, u8)) -> TerminalTheme {
-    if relative_luminance(r, g, b) >= 0.5 {
-        TerminalTheme::Light
-    } else {
-        TerminalTheme::Dark
-    }
-}
-
-/// Relative luminance, sRGB gamma undone first, per the WCAG definition.
-fn relative_luminance(r: u8, g: u8, b: u8) -> f64 {
-    let linear = |channel: u8| {
-        let value = channel as f64 / 255.0;
-        if value <= 0.03928 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-}
-
-/// A 256-color palette index as RGB.
-pub fn ansi256_to_rgb(index: u8) -> (u8, u8, u8) {
-    const BASIC: [(u8, u8, u8); 16] = [
-        (0x00, 0x00, 0x00),
-        (0x80, 0x00, 0x00),
-        (0x00, 0x80, 0x00),
-        (0x80, 0x80, 0x00),
-        (0x00, 0x00, 0x80),
-        (0x80, 0x00, 0x80),
-        (0x00, 0x80, 0x80),
-        (0xc0, 0xc0, 0xc0),
-        (0x80, 0x80, 0x80),
-        (0xff, 0x00, 0x00),
-        (0x00, 0xff, 0x00),
-        (0xff, 0xff, 0x00),
-        (0x00, 0x00, 0xff),
-        (0xff, 0x00, 0xff),
-        (0x00, 0xff, 0xff),
-        (0xff, 0xff, 0xff),
-    ];
-
-    if index < 16 {
-        return BASIC[index as usize];
-    }
-    if index < 232 {
-        let cube = index as u16 - 16;
-        let step = |n: u16| if n == 0 { 0 } else { (55 + n * 40) as u8 };
-        return (step(cube / 36), step((cube % 36) / 6), step(cube % 6));
-    }
-    let gray = 8 + (index as u16 - 232) * 10;
-    (gray as u8, gray as u8, gray as u8)
-}
-
-/// The 256-color palette index nearest an RGB color, from the color cube and the gray ramp, whose
-/// values are fixed, rather than the first sixteen, which each terminal sets for itself.
-pub fn rgb_to_ansi256((r, g, b): (u8, u8, u8)) -> u8 {
-    let distance = |index: u8| {
-        let (x, y, z) = ansi256_to_rgb(index);
-        let delta = |a: u8, b: u8| (a as i32 - b as i32).pow(2);
-        delta(r, x) + delta(g, y) + delta(b, z)
-    };
-    let level = |channel: u8| match channel {
-        0..=47 => 0,
-        48..=114 => 1,
-        value => (value as u16 - 35) / 40,
-    } as u8;
-    let cube = 16 + 36 * level(r) + 6 * level(g) + level(b);
-
-    let average = (r as u16 + g as u16 + b as u16) / 3;
-    let gray = 232 + (average.saturating_sub(3) / 10).min(23) as u8;
-
-    match distance(gray) < distance(cube) {
-        true => gray,
-        false => cube,
     }
 }
 

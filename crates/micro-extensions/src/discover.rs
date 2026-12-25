@@ -16,22 +16,207 @@ struct Manifest {
     pi: Option<ManifestSection>,
 }
 
-impl Manifest {
-    /// The entries it declares, under whichever name it declared them.
-    fn extensions(self) -> Vec<String> {
-        for section in [self.micro, self.pi].into_iter().flatten() {
-            if !section.extensions.is_empty() {
-                return section.extensions;
-            }
-        }
-        Vec::new()
+#[derive(Debug, Clone, Default, Deserialize)]
+struct ManifestSection {
+    #[serde(default, deserialize_with = "one_or_many")]
+    extensions: Option<Vec<String>>,
+    /// Entry points loaded only by the terminal interface.
+    #[serde(default, deserialize_with = "one_or_many")]
+    tui: Option<Vec<String>>,
+    /// Entry points loaded only by the desktop app.
+    #[serde(default, deserialize_with = "one_or_many")]
+    gui: Option<Vec<String>>,
+    skills: Option<Vec<String>>,
+    prompts: Option<Vec<String>>,
+    themes: Option<Vec<String>>,
+}
+
+fn one_or_many<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(
+        Option::<OneOrMany>::deserialize(deserializer)?.map(|v| match v {
+            OneOrMany::One(s) => vec![s],
+            OneOrMany::Many(v) => v,
+        }),
+    )
+}
+
+#[derive(Default)]
+pub struct PackageResources {
+    pub skills: Vec<PathBuf>,
+    pub prompts: Vec<PathBuf>,
+    pub themes: Vec<PathBuf>,
+}
+
+pub fn package_resources(directory: &Path) -> PackageResources {
+    let Some((root, manifest)) = package_manifest(directory) else {
+        return PackageResources::default();
+    };
+    PackageResources {
+        skills: select_files(
+            &root,
+            manifest
+                .skills
+                .as_deref()
+                .unwrap_or(&["skills".to_string()]),
+            |path| path.file_name().is_some_and(|name| name == "SKILL.md"),
+        ),
+        prompts: select_files(
+            &root,
+            manifest
+                .prompts
+                .as_deref()
+                .unwrap_or(&["prompts".to_string()]),
+            |path| path.extension().is_some_and(|extension| extension == "md"),
+        ),
+        themes: select_files(
+            &root,
+            manifest
+                .themes
+                .as_deref()
+                .unwrap_or(&["themes".to_string()]),
+            |path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            },
+        ),
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-struct ManifestSection {
-    #[serde(default)]
-    extensions: Vec<String>,
+fn package_manifest(directory: &Path) -> Option<(PathBuf, ManifestSection)> {
+    let root = directory.canonicalize().ok()?;
+    let raw = std::fs::read_to_string(root.join("package.json")).ok()?;
+    let manifest: Manifest = serde_json::from_str(&raw).ok()?;
+    Some((root, manifest.micro.or(manifest.pi).unwrap_or_default()))
+}
+
+fn select_files(
+    root: &Path,
+    patterns: &[impl AsRef<str>],
+    accepts: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let patterns: Vec<_> = patterns
+        .iter()
+        .filter_map(|raw| {
+            let raw = raw.as_ref();
+            let (include, pattern) = match raw.strip_prefix('!') {
+                Some(pattern) => (false, pattern),
+                None => (true, raw),
+            };
+            let pattern = pattern
+                .strip_prefix("./")
+                .unwrap_or(pattern)
+                .trim_end_matches('/');
+            let relative = Path::new(pattern);
+            if pattern.is_empty()
+                || relative
+                    .components()
+                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
+            {
+                return None;
+            }
+            let glob = globset::GlobBuilder::new(pattern)
+                .literal_separator(true)
+                .build()
+                .ok()?
+                .compile_matcher();
+            Some((include, relative, glob))
+        })
+        .collect();
+    if !patterns.iter().any(|(include, _, _)| *include) {
+        return Vec::new();
+    }
+
+    let mut found = Vec::new();
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if matches!(entry.file_name().to_str(), Some("node_modules" | ".git")) {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                directories.push(path);
+            } else if kind.is_file() && accepts(&path) {
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("package file is inside its root");
+                let mut selected = false;
+                for (include, prefix, matcher) in &patterns {
+                    if relative.starts_with(prefix) || matcher.is_match(relative) {
+                        selected = *include;
+                    }
+                }
+                if selected {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The interface-specific entry point list a run mode loads, when it has one.
+///
+/// `gui` (and its older name `harness`) loads a manifest's `gui` entries and `tui` loads its `tui`
+/// entries. Print and RPC runs have no interface, so they load only the shared `extensions`.
+pub fn surface_of(mode: &str) -> Option<&'static str> {
+    match mode {
+        "gui" | "harness" => Some("gui"),
+        "tui" => Some("tui"),
+        _ => None,
+    }
+}
+
+/// The entry points a package lists for one interface, beyond its shared `extensions`.
+fn surface_entries(directory: &Path, surface: &str) -> Vec<PathBuf> {
+    let Some((root, manifest)) = package_manifest(directory) else {
+        return Vec::new();
+    };
+    let patterns = match surface {
+        "gui" => manifest.gui,
+        "tui" => manifest.tui,
+        _ => None,
+    };
+    select_files(&root, &patterns.unwrap_or_default(), is_extension_file)
+}
+
+/// A package's shared entry points followed by the ones for `surface`.
+///
+/// A package that lists only entries for another interface has nothing to load here, and says so
+/// with an empty list rather than `None`, so callers do not go looking for loose files in it.
+fn entries_for(directory: &Path, surface: Option<&str>) -> Option<Vec<PathBuf>> {
+    let extra = surface
+        .map(|surface| surface_entries(directory, surface))
+        .unwrap_or_default();
+    let listed_surface = package_manifest(directory)
+        .map(|(_, manifest)| manifest.gui.is_some() || manifest.tui.is_some())
+        .unwrap_or(false);
+    let shared = entries_of(directory);
+    match (shared, extra.is_empty(), listed_surface) {
+        (Some(mut shared), _, _) => {
+            shared.extend(extra);
+            Some(shared)
+        }
+        (None, false, _) => Some(extra),
+        (None, true, true) => Some(Vec::new()),
+        (None, true, false) => None,
+    }
 }
 
 /// Every extension to load, in the order they should be loaded.
@@ -41,6 +226,18 @@ pub fn discover(
     configured: &[String],
     trusted: bool,
 ) -> Vec<PathBuf> {
+    discover_for(workspace, home, configured, trusted, "print")
+}
+
+/// Every extension to load for a run `mode`, in the order they should be loaded.
+pub fn discover_for(
+    workspace: &Path,
+    home: &Path,
+    configured: &[String],
+    trusted: bool,
+    mode: &str,
+) -> Vec<PathBuf> {
+    let surface = surface_of(mode);
     let mut found = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
 
@@ -54,27 +251,50 @@ pub fn discover(
     };
 
     if trusted {
-        add(in_directory(&workspace.join(PROJECT_DIR)), &mut found);
+        add(
+            in_directory_for(&workspace.join(PROJECT_DIR), surface),
+            &mut found,
+        );
     }
-    add(in_directory(&home.join("extensions")), &mut found);
+    add(
+        in_directory_for(&home.join("extensions"), surface),
+        &mut found,
+    );
 
-    for path in configured {
-        let path = expand(path, workspace);
-        if path.is_dir() {
-            match entries_of(&path) {
-                Some(entries) => add(entries, &mut found),
-                None => add(in_directory(&path), &mut found),
-            }
-            continue;
-        }
-        add(vec![path], &mut found);
-    }
-
+    add(
+        configured_entries_for(workspace, configured, mode),
+        &mut found,
+    );
     found
+}
+
+pub fn configured_entries(workspace: &Path, configured: &[String]) -> Vec<PathBuf> {
+    configured_entries_for(workspace, configured, "print")
+}
+
+/// The configured extensions for a run `mode`.
+pub fn configured_entries_for(workspace: &Path, configured: &[String], mode: &str) -> Vec<PathBuf> {
+    let surface = surface_of(mode);
+    configured
+        .iter()
+        .flat_map(|path| {
+            let path = expand(path, workspace);
+            if path.is_dir() {
+                entries_for(&path, surface).unwrap_or_else(|| in_directory_for(&path, surface))
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
 }
 
 /// The extensions in one directory, by the rules this module describes.
 pub fn in_directory(directory: &Path) -> Vec<PathBuf> {
+    in_directory_for(directory, None)
+}
+
+/// The extensions in one directory that suit `surface`, when it names one.
+fn in_directory_for(directory: &Path, surface: Option<&str>) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return Vec::new();
     };
@@ -92,7 +312,7 @@ pub fn in_directory(directory: &Path) -> Vec<PathBuf> {
             continue;
         }
         if path.is_dir() {
-            if let Some(entries) = entries_of(&path) {
+            if let Some(entries) = entries_for(&path, surface) {
                 found.extend(entries);
             }
         }
@@ -104,7 +324,7 @@ pub fn in_directory(directory: &Path) -> Vec<PathBuf> {
 fn is_extension_file(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|extension| extension.to_str()),
-        Some("ts") | Some("js")
+        Some("ts") | Some("tsx") | Some("js")
     )
 }
 
@@ -120,22 +340,17 @@ pub fn package_name(directory: &Path) -> Option<String> {
 }
 
 pub fn entries_of(directory: &Path) -> Option<Vec<PathBuf>> {
-    let manifest_path = directory.join("package.json");
-    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-        if let Ok(manifest) = serde_json::from_str::<Manifest>(&raw) {
-            let declared: Vec<PathBuf> = manifest
-                .extensions()
-                .iter()
-                .map(|entry| directory.join(entry))
-                .filter(|path| path.exists())
-                .collect();
-            if !declared.is_empty() {
-                return Some(declared);
-            }
+    if let Some((root, manifest)) = package_manifest(directory) {
+        if let Some(patterns) = manifest.extensions {
+            return Some(select_files(&root, &patterns, is_extension_file));
+        }
+        let found = in_directory(&root.join("extensions"));
+        if !found.is_empty() {
+            return Some(found);
         }
     }
 
-    for name in ["index.ts", "index.js"] {
+    for name in ["index.ts", "index.tsx", "index.js"] {
         let candidate = directory.join(name);
         if candidate.exists() {
             return Some(vec![candidate]);
@@ -180,6 +395,40 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn package_globs_load_skills_and_prompts_without_enabling_excluded_files() {
+        let root = scratch("package-resources");
+        write(
+            &root.join("package.json"),
+            r#"{"pi":{
+            "extensions": [],
+            "skills": ["skills/**/SKILL.md", "!skills/private/**"],
+            "prompts": ["prompts/**/*.md"]
+        }}"#,
+        );
+        write(&root.join("index.ts"), "");
+        write(&root.join("skills/public/SKILL.md"), "");
+        write(&root.join("skills/private/SKILL.md"), "");
+        write(&root.join("prompts/nested/hello.md"), "");
+        let package = package_resources(&root);
+        assert!(entries_of(&root).unwrap().is_empty());
+        assert_eq!(package.skills.len(), 1);
+        assert!(package.skills[0].ends_with("skills/public/SKILL.md"));
+        assert_eq!(package.prompts.len(), 1);
+        assert!(package.prompts[0].ends_with("prompts/nested/hello.md"));
+    }
+
+    #[test]
+    fn a_loose_tsx_file_is_an_extension() {
+        let root = scratch("loose-tsx");
+        write(&root.join("view.tsx"), "export default () => {}");
+        write(&root.join("notes.md"), "not an extension");
+
+        let found = in_directory(&root);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].ends_with("view.tsx"));
     }
 
     #[test]
@@ -244,6 +493,95 @@ mod tests {
         let found = in_directory(&root);
         assert_eq!(found.len(), 1);
         assert!(found[0].ends_with("index.ts"));
+    }
+
+    fn surface_package(root: &Path) {
+        write(
+            &root.join("both/package.json"),
+            r#"{ "name": "both", "micro": {
+                "extensions": ["shared.ts"], "tui": ["tui.ts"], "gui": ["gui.tsx.ts"] } }"#,
+        );
+        for file in ["shared.ts", "tui.ts", "gui.tsx.ts"] {
+            write(&root.join("both").join(file), "export default () => {}");
+        }
+    }
+
+    fn names(found: &[PathBuf]) -> Vec<String> {
+        found
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_package_loads_the_entries_for_the_interface_that_runs_it() {
+        let root = scratch("surfaces");
+        surface_package(&root);
+
+        assert_eq!(
+            names(&in_directory_for(&root, surface_of("gui"))),
+            ["shared.ts", "gui.tsx.ts"]
+        );
+        assert_eq!(
+            names(&in_directory_for(&root, surface_of("harness"))),
+            ["shared.ts", "gui.tsx.ts"]
+        );
+        assert_eq!(
+            names(&in_directory_for(&root, surface_of("tui"))),
+            ["shared.ts", "tui.ts"]
+        );
+        assert_eq!(
+            names(&in_directory_for(&root, surface_of("print"))),
+            ["shared.ts"]
+        );
+        assert_eq!(names(&in_directory(&root)), ["shared.ts"]);
+    }
+
+    #[test]
+    fn a_package_for_one_interface_loads_nothing_in_the_other() {
+        let root = scratch("surface-only");
+        write(
+            &root.join("panel/package.json"),
+            r#"{ "name": "panel", "micro": { "gui": ["panel.ts"] } }"#,
+        );
+        write(&root.join("panel/panel.ts"), "export default () => {}");
+        write(&root.join("panel/index.ts"), "export default () => {}");
+
+        assert_eq!(
+            names(&in_directory_for(&root, surface_of("gui"))),
+            ["index.ts", "panel.ts"]
+        );
+
+        let only = scratch("surface-only-no-index");
+        write(
+            &only.join("panel/package.json"),
+            r#"{ "name": "panel", "micro": { "gui": ["panel.ts"] } }"#,
+        );
+        write(&only.join("panel/panel.ts"), "export default () => {}");
+        assert_eq!(
+            names(&in_directory_for(&only, surface_of("gui"))),
+            ["panel.ts"]
+        );
+        assert!(in_directory_for(&only, surface_of("tui")).is_empty());
+        assert!(in_directory(&only).is_empty());
+    }
+
+    #[test]
+    fn discovery_for_a_mode_reaches_packages_in_the_user_directory() {
+        let root = scratch("surface-discover");
+        let home = root.join("home");
+        surface_package(&home.join("extensions"));
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+
+        let gui = discover_for(&workspace, &home, &[], true, "gui");
+        assert_eq!(names(&gui), ["shared.ts", "gui.tsx.ts"]);
+        let tui = discover_for(&workspace, &home, &[], true, "tui");
+        assert_eq!(names(&tui), ["shared.ts", "tui.ts"]);
+        assert_eq!(
+            names(&discover(&workspace, &home, &[], true)),
+            ["shared.ts"]
+        );
     }
 
     #[test]

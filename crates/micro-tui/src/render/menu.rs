@@ -136,7 +136,7 @@ mod tests {
             text_width(&line[..byte])
         };
         assert_eq!(
-            column_of(&out[3], "summarize the conversation"),
+            column_of(&out[3], "[instructions]"),
             column_of(&out[4], "start a fresh conversation"),
             "descriptions share a column"
         );

@@ -1,12 +1,14 @@
-//! Image generation over OpenRouter's chat completions endpoint.
+//! Image generation over OpenRouter.
 
 use crate::typed::AssistantImages;
 use crate::typed::ImagesContent;
 use crate::typed::ImagesContext;
 use crate::typed::PricedUsage;
+use micro_models::token_usage;
 use micro_models::Modality;
 use micro_models::ModelDef;
 use micro_models::TokenUsage;
+use micro_models::TokenUsageExt;
 use micro_models::WireApi;
 use serde_json::json;
 use serde_json::Value;
@@ -20,22 +22,105 @@ pub async fn generate_images(
     api_key: &str,
 ) -> AssistantImages {
     let answer = AssistantImages::empty(model);
-    if model.api != WireApi::OpenrouterImages {
-        return answer.failed(format!("{} is not an image model", model.qualified_id()));
-    }
     if api_key.trim().is_empty() {
         return answer.failed(format!("No API key for provider: {}", model.provider));
     }
 
-    let url = format!("{}/chat/completions", model.base_url.trim_end_matches('/'));
-    let body =
-        match crate::request::post_json(http, model, &url, Some(api_key), &payload(model, context))
-            .await
+    let (endpoint, request) = match model.api {
+        WireApi::OpenrouterImages => ("chat/completions", payload(model, context)),
+        WireApi::OpenrouterImageGenerations => match generation_payload(model, context) {
+            Some(request) => ("images", request),
+            None => return answer.failed("Image generation requires a text prompt".to_string()),
+        },
+        _ => return answer.failed(format!("{} is not an image model", model.qualified_id())),
+    };
+    let url = format!("{}/{endpoint}", model.base_url.trim_end_matches('/'));
+    let body = match crate::request::post_json(http, model, &url, Some(api_key), &request).await {
+        Ok(body) => body,
+        Err(error) => return answer.failed(error),
+    };
+    match model.api {
+        WireApi::OpenrouterImageGenerations => read_generation(answer, model, &body),
+        _ => read_answer(answer, model, &body),
+    }
+}
+
+fn generation_payload(model: &ModelDef, context: &ImagesContext) -> Option<Value> {
+    let mut text = Vec::new();
+    let mut references = Vec::new();
+    for item in &context.input {
+        match item {
+            ImagesContent::Text { text: part } => text.push(part.as_str()),
+            ImagesContent::Image { data, mime_type } => references.push(json!({
+                "type": "image_url",
+                "image_url": { "url": format!("data:{mime_type};base64,{data}") },
+            })),
+        }
+    }
+    let prompt = text.join("\n\n");
+    if prompt.trim().is_empty() {
+        return None;
+    }
+    let mut request = json!({
+        "model": model.id,
+        "prompt": prompt.trim(),
+        "response_format": "b64_json",
+    });
+    if !references.is_empty() {
+        request["input_references"] = json!(references);
+    }
+    Some(request)
+}
+
+fn read_generation(mut answer: AssistantImages, model: &ModelDef, body: &Value) -> AssistantImages {
+    answer.response_id = body.get("id").and_then(Value::as_str).map(str::to_string);
+    if let Some(usage) = body.get("usage").filter(|usage| usage.is_object()) {
+        let mut priced = PricedUsage::priced(model, completion_tokens(usage));
+        if let Some(cost) = usage
+            .get("cost")
+            .and_then(Value::as_f64)
+            .filter(|cost| *cost >= 0.0)
         {
-            Ok(body) => body,
-            Err(error) => return answer.failed(error),
+            priced.cost.total = cost;
+        }
+        answer.usage = Some(priced);
+    }
+
+    if let Some(message) = body.pointer("/error/message").and_then(Value::as_str) {
+        return answer.failed(message.to_string());
+    }
+    for item in body
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(data) = item
+            .get("b64_json")
+            .and_then(Value::as_str)
+            .filter(|data| !data.is_empty())
+        else {
+            continue;
         };
-    read_answer(answer, model, &body)
+        let Some((mime_type, data)) = data_url(data).or_else(|| {
+            item.get("media_type")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|mime| !mime.is_empty())
+                .map(|mime| (mime, data))
+        }) else {
+            return answer.failed("Provider returned an image without a media type".to_string());
+        };
+        answer.output.push(ImagesContent::Image {
+            mime_type: mime_type.to_string(),
+            data: data.to_string(),
+        });
+    }
+
+    if answer.output.is_empty() {
+        return answer.failed("Provider returned no inline image data".to_string());
+    }
+    answer
 }
 
 /// The request: one user message carrying the prompt and any input images.
@@ -118,7 +203,7 @@ pub(crate) fn completion_tokens(usage: &Value) -> TokenUsage {
         false => reported_cached,
     };
     let input = prompt.saturating_sub(cache_read + cache_write);
-    TokenUsage::new(input, count("/completion_tokens")).with_cache(cache_read, cache_write)
+    token_usage(input, count("/completion_tokens")).with_cache(cache_read, cache_write)
 }
 
 #[cfg(test)]
@@ -206,6 +291,42 @@ mod tests {
         assert_eq!(usage.input, 10);
         assert_eq!(usage.output, 1000);
         assert!((usage.cost.total - (10.0 * 1.0 + 1000.0 * 30.0) / 1e6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn generation_endpoint_accepts_references_and_returns_inline_images() {
+        let mut model = painter(vec![Modality::Image]);
+        model.api = WireApi::OpenrouterImageGenerations;
+        let context = ImagesContext {
+            input: vec![
+                ImagesContent::Text {
+                    text: " a fox ".into(),
+                },
+                ImagesContent::Image {
+                    data: "AAAA".into(),
+                    mime_type: "image/png".into(),
+                },
+            ],
+        };
+        let request = generation_payload(&model, &context).unwrap();
+        assert_eq!(request["prompt"], "a fox");
+        assert_eq!(
+            request["input_references"][0]["image_url"]["url"],
+            "data:image/png;base64,AAAA"
+        );
+        let body = json!({
+            "data": [{"b64_json": "BBBB", "media_type": "image/png"}],
+            "usage": {"cost": 0.02}
+        });
+        let result = read_generation(AssistantImages::empty(&model), &model, &body);
+        assert_eq!(
+            result.output,
+            vec![ImagesContent::Image {
+                data: "BBBB".into(),
+                mime_type: "image/png".into(),
+            }]
+        );
+        assert_eq!(result.usage.unwrap().cost.total, 0.02);
     }
 
     #[test]

@@ -2,20 +2,17 @@
 //! one goes through the same checks as a call the model made, is reported with the id of the call
 //! that made it, and is recorded on that call's result.
 
+use crate::events::Fan;
+use crate::tools::run_tool_with_progress;
+use crate::tools::EvaluatedDecision;
 use crate::Agent;
-use crate::Fan;
-use crate::ToolDecision;
 use async_trait::async_trait;
 use micro_tools::CallableTool;
 use micro_tools::NestedOutcome;
 use micro_tools::Tool;
 use micro_tools::ToolCaller;
-use micro_tools::ToolContext;
 use micro_tools::ToolOutput;
 use micro_types::AgentEvent;
-use micro_types::ContentBlock;
-use micro_types::EventSource;
-use micro_types::LedgerEvent;
 use micro_types::NestedCallStatus;
 use micro_types::NestedToolCall;
 use micro_types::NestedToolCalls;
@@ -66,25 +63,37 @@ impl Recorder {
             self.complete = false;
             return None;
         }
+        self.calls.push(NestedToolCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            status: NestedCallStatus::Unfinished,
+            arguments: None,
+            arguments_bytes: None,
+            duration_ms: None,
+            error: None,
+        });
+        self.started.push(Instant::now());
+        let index = Some(self.calls.len() - 1);
+        self.set_arguments(index, arguments);
+        index
+    }
+
+    fn set_arguments(&mut self, index: Option<usize>, arguments: &Value) {
+        let Some(index) = index else {
+            return;
+        };
+        let call = &mut self.calls[index];
+        if let Some(previous) = &call.arguments {
+            self.argument_bytes -= previous.to_string().len();
+        }
         let bytes = arguments.to_string().len();
         let keep = bytes <= MAX_ARGUMENT_BYTES_PER_CALL
             && self.argument_bytes + bytes <= MAX_ARGUMENT_BYTES_TOTAL;
         if keep {
             self.argument_bytes += bytes;
-        } else {
-            self.complete = false;
         }
-        self.calls.push(NestedToolCall {
-            id: id.to_string(),
-            name: name.to_string(),
-            status: NestedCallStatus::Unfinished,
-            arguments: keep.then(|| arguments.clone()),
-            arguments_bytes: (!keep).then_some(bytes),
-            duration_ms: None,
-            error: None,
-        });
-        self.started.push(Instant::now());
-        Some(self.calls.len() - 1)
+        call.arguments = keep.then(|| arguments.clone());
+        call.arguments_bytes = (!keep).then_some(bytes);
     }
 
     fn finish(&mut self, index: Option<usize>, output: &ToolOutput) {
@@ -126,9 +135,9 @@ impl Recorder {
         }
         let calls = std::mem::take(&mut self.calls);
         let complete = self.complete
-            && calls
-                .iter()
-                .all(|call| call.status != NestedCallStatus::Unfinished);
+            && calls.iter().all(|call| {
+                call.status != NestedCallStatus::Unfinished && call.arguments.is_some()
+            });
         (Some(NestedToolCalls { calls, complete }), usage)
     }
 }
@@ -184,24 +193,6 @@ impl<'a> NestedScope<'a> {
             false => None,
         };
 
-        let (reporting, mut reported) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let forwarding = {
-            let events = self.events.clone_for_updates();
-            let parent_id = self.parent_id.clone();
-            let id = id.to_string();
-            let name = name.to_string();
-            tokio::spawn(async move {
-                while let Some(output) = reported.recv().await {
-                    events.send(AgentEvent::NestedToolUpdate {
-                        parent_id: parent_id.clone(),
-                        id: id.clone(),
-                        name: name.clone(),
-                        output,
-                    });
-                }
-            })
-        };
-
         let below = NestedScope {
             agent: self.agent,
             events: self.events,
@@ -210,17 +201,27 @@ impl<'a> NestedScope<'a> {
             next_id: AtomicUsize::new(1),
             holds_queue: self.holds_queue || exclusive,
         };
-        let context =
-            ToolContext::new(id, micro_tools::Progress::new(reporting)).with_tools(&below);
-        let output = tool.call(arguments, &context).await;
-        drop(context);
-        let _ = forwarding.await;
-        output
+        let parent_id = self.parent_id.clone();
+        let event_id = id.to_string();
+        let event_name = name.to_string();
+        run_tool_with_progress(tool, id, arguments, self.events, &below, move |output| {
+            AgentEvent::NestedToolUpdate {
+                parent_id: parent_id.clone(),
+                id: event_id.clone(),
+                name: event_name.clone(),
+                output,
+            }
+        })
+        .await
     }
 }
 
 #[async_trait]
 impl ToolCaller for NestedScope<'_> {
+    async fn delegate(&self, call_id: &str, task: &str) -> ToolOutput {
+        self.agent.delegate(call_id, task, self.events).await
+    }
+
     fn callable(&self) -> Vec<CallableTool> {
         self.agent
             .callable_tools()
@@ -249,19 +250,29 @@ impl ToolCaller for NestedScope<'_> {
             arguments: arguments.clone(),
         });
 
-        let output = match self.agent.decide(&id, name, &arguments).await {
-            ToolDecision::Refuse(reason) => {
-                self.agent.record_event(LedgerEvent::ToolDenied {
-                    tool: name.to_string(),
-                    reason: reason.clone(),
-                    source: EventSource::Extension(String::new()),
-                });
+        let raw_output = match self
+            .agent
+            .evaluate_tool_decision(&id, name, &arguments)
+            .await
+        {
+            EvaluatedDecision::Denied { reason, .. } => {
+                self.agent.decline_tool(
+                    micro_types::ToolDecline {
+                        id: id.clone(),
+                        parent_id: Some(self.parent_id.clone()),
+                        reason: reason.clone(),
+                    },
+                    self.events,
+                );
                 ToolOutput::error(reason)
             }
-            decision => {
-                let arguments = match decision {
-                    ToolDecision::Rewrite(replacement) => replacement,
-                    _ => arguments,
+            EvaluatedDecision::Allowed { rewritten } => {
+                let arguments = match rewritten {
+                    Some(replacement) => {
+                        self.recorder().set_arguments(recorded, &replacement);
+                        replacement
+                    }
+                    None => arguments,
                 };
                 match self.agent.find_callable(name) {
                     Some(tool) => self.run(tool, &id, name, &arguments).await,
@@ -273,21 +284,8 @@ impl ToolCaller for NestedScope<'_> {
             }
         };
 
-        let said = output.text_content();
-        let (rewritten, is_error) = self
-            .agent
-            .rewritten(&id, name, said.clone(), output.is_error)
-            .await;
-        let output = match rewritten == said {
-            true => ToolOutput { is_error, ..output },
-            false => ToolOutput {
-                content: vec![ContentBlock::text(rewritten.clone())],
-                structured: None,
-                is_error,
-                usage: output.usage,
-                cost: output.cost,
-            },
-        };
+        let (output, rewritten) = self.agent.apply_after_tool(&id, name, raw_output).await;
+        let is_error = output.is_error;
 
         self.recorder().finish(recorded, &output);
         self.events.send(AgentEvent::NestedToolEnd {
@@ -346,6 +344,21 @@ mod tests {
         let record = record.unwrap();
         assert!(!record.complete);
         assert_eq!(record.calls[0].status, NestedCallStatus::Unfinished);
+    }
+
+    #[test]
+    fn rewritten_arguments_replace_the_original_record() {
+        let mut recorder = Recorder::new();
+        let original = json!({"path": "x".repeat(MAX_ARGUMENT_BYTES_PER_CALL)});
+        let index = recorder.start("a/1", "read", &original);
+        let replacement = json!({"path": "README.md"});
+        recorder.set_arguments(index, &replacement);
+        recorder.finish(index, &ToolOutput::text("ok"));
+
+        let record = recorder.take().0.unwrap();
+        assert!(record.complete);
+        assert_eq!(record.calls[0].arguments, Some(replacement));
+        assert_eq!(record.calls[0].arguments_bytes, None);
     }
 
     #[test]

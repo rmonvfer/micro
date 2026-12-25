@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -18,19 +19,25 @@ pub const LOG_FILE_NAME: &str = "mcp.log";
 /// Past this size the log is moved aside and started again.
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
-/// One file servers' messages are appended to. A failure to write is ignored: logging never
-/// gets in the way of a server's tools.
-pub struct ServerLog {
+struct ServerLogInner {
     path: PathBuf,
     /// The file's size as last seen, once it has been looked at.
     size: Mutex<Option<u64>>,
 }
 
+/// One file servers' messages are appended to. A failure to write is ignored: logging never
+/// gets in the way of a server's tools.
+pub struct ServerLog {
+    inner: Arc<ServerLogInner>,
+}
+
 impl ServerLog {
     pub fn new(path: impl Into<PathBuf>) -> ServerLog {
         ServerLog {
-            path: path.into(),
-            size: Mutex::new(None),
+            inner: Arc::new(ServerLogInner {
+                path: path.into(),
+                size: Mutex::new(None),
+            }),
         }
     }
 
@@ -40,12 +47,20 @@ impl ServerLog {
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.inner.path
     }
 
     /// Append one `notifications/message` from `server`.
     pub fn message(&self, server: &str, params: &Value) {
-        self.append(&message_line(server, params, SystemTime::now()));
+        self.inner
+            .append(&message_line(server, params, SystemTime::now()));
+    }
+
+    /// Append one `notifications/message` from `server` off the Tokio async worker threads.
+    pub async fn message_async(&self, server: &str, params: &Value) {
+        let line = message_line(server, params, SystemTime::now());
+        let inner = Arc::clone(&self.inner);
+        let _ = tokio::task::spawn_blocking(move || inner.append(&line)).await;
     }
 
     /// Append one line `server` wrote to its standard error.
@@ -55,9 +70,22 @@ impl ServerLog {
             timestamp(SystemTime::now()),
             line.trim_end()
         );
-        self.append(&line);
+        self.inner.append(&line);
     }
 
+    /// Append one stderr line from `server` off the Tokio async worker threads.
+    pub async fn stderr_async(&self, server: &str, line: &str) {
+        let line = format!(
+            "{} [{server}] stderr {}\n",
+            timestamp(SystemTime::now()),
+            line.trim_end()
+        );
+        let inner = Arc::clone(&self.inner);
+        let _ = tokio::task::spawn_blocking(move || inner.append(&line)).await;
+    }
+}
+
+impl ServerLogInner {
     fn append(&self, line: &str) {
         let mut size = self
             .size

@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait = { workspace = true }
 micro-agent = { workspace = true }
 micro-auth = { workspace = true }
 micro-commands = { workspace = true }
@@ -22,5 +23,4 @@ tokio = { workspace = true }
 micro-sandbox = { workspace = true }
 micro-testkit = { workspace = true }
 micro-tools = { workspace = true }
-async-trait = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util"] }

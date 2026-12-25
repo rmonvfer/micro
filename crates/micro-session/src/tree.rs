@@ -6,7 +6,33 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
-/// One entry in the log: a message, and where it sits in the tree.
+const SUMMARY_OPEN: &str = "<compaction-summary>";
+const SUMMARY_CLOSE: &str = "</compaction-summary>";
+
+/// Builds the message that stands in for everything a compaction replaced.
+fn summary_message(summary: &str) -> Message {
+    Message::User {
+        content: vec![micro_types::ContentBlock::text(format!(
+            "{SUMMARY_OPEN}\n{}\n{SUMMARY_CLOSE}",
+            summary.trim()
+        ))],
+        timestamp: micro_types::now_ms(),
+    }
+}
+
+/// Whether a message is a compaction summary message.
+pub fn is_summary(message: &Message) -> bool {
+    let Message::User { content, .. } = message else {
+        return false;
+    };
+    let Some(micro_types::ContentBlock::Text { text }) = content.first() else {
+        return false;
+    };
+    let Some(body) = text.trim().strip_prefix(SUMMARY_OPEN) else {
+        return false;
+    };
+    body.strip_suffix(SUMMARY_CLOSE).is_some()
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
@@ -86,21 +112,51 @@ pub enum Line {
     Bare(Message),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AnnotationIndex {
+    Custom(usize),
+    Compaction(usize),
+}
+
+/// Metadata stored beside the conversation at a specific point on its branch.
+pub enum Annotation<'a> {
+    Custom(&'a CustomEntry),
+    Compaction(&'a Compaction),
+}
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Tree {
     entries: Vec<Entry>,
+    /// Fast `entry.id -> index in entries` lookup to avoid O(N²) scans.
+    index: HashMap<String, usize>,
     /// Everything recorded beside the conversation, in the order it was written.
     customs: Vec<CustomEntry>,
     /// What each entry has been named, by entry id.
     labels: std::collections::BTreeMap<String, String>,
     /// Every compaction recorded, oldest first.
     compactions: Vec<Compaction>,
+    annotations: Vec<AnnotationIndex>,
     /// Every fact recorded beside the conversation, in the order it happened.
     ledger: Vec<LedgerLine>,
     head: Option<String>,
 }
 
 impl Tree {
+    /// Lifecycle of the delegated agent that owns this session.
+    pub fn child_activity(&self, session_id: &str) -> Option<micro_types::ChildAgentActivity> {
+        self.customs().iter().rev().find_map(|item| {
+            if item.custom_type != micro_types::ChildAgentActivity::CHILD_RECORD {
+                return None;
+            }
+            serde_json::from_value::<micro_types::ChildAgentActivity>(item.data.clone())
+                .ok()
+                .filter(|activity| activity.session_id == session_id)
+        })
+    }
+
     pub fn new() -> Self {
         Tree::default()
     }
@@ -125,10 +181,20 @@ impl Tree {
             }
             Line::Entry(entry) => {
                 self.head = Some(entry.id.clone());
+                let idx = self.entries.len();
+                self.index.insert(entry.id.clone(), idx);
                 self.entries.push(entry);
             }
-            Line::Compaction(compaction) => self.compactions.push(compaction),
-            Line::Custom(custom) => self.customs.push(custom),
+            Line::Compaction(compaction) => {
+                self.annotations
+                    .push(AnnotationIndex::Compaction(self.compactions.len()));
+                self.compactions.push(compaction);
+            }
+            Line::Custom(custom) => {
+                self.annotations
+                    .push(AnnotationIndex::Custom(self.customs.len()));
+                self.customs.push(custom);
+            }
             Line::Label(label) => match label.label {
                 Some(name) => {
                     self.labels.insert(label.entry_id, name);
@@ -150,6 +216,14 @@ impl Tree {
     /// Everything recorded beside the conversation.
     pub fn customs(&self) -> &[CustomEntry] {
         &self.customs
+    }
+
+    /// Session annotations in log order, including records sharing a millisecond.
+    pub fn annotations(&self) -> impl Iterator<Item = Annotation<'_>> {
+        self.annotations.iter().map(|index| match index {
+            AnnotationIndex::Custom(i) => Annotation::Custom(&self.customs[*i]),
+            AnnotationIndex::Compaction(i) => Annotation::Compaction(&self.compactions[*i]),
+        })
     }
 
     /// What was recorded beside the conversation along the current branch, oldest first: entries
@@ -192,13 +266,13 @@ impl Tree {
             custom_type: custom_type.into(),
             data,
         };
-        self.customs.push(custom.clone());
+        self.apply(Line::Custom(custom.clone()));
         custom
     }
 
     /// Name an entry, or take its name away.
     pub fn set_label(&mut self, entry_id: &str, label: Option<String>) -> bool {
-        if !self.entries.iter().any(|entry| entry.id == entry_id) {
+        if !self.index.contains_key(entry_id) {
             return false;
         }
         match label {
@@ -223,20 +297,13 @@ impl Tree {
     /// Verify that every conversation entry has one unique id, a known parent, and an acyclic
     /// route to a root entry.
     pub(crate) fn validate(&self) -> std::result::Result<(), String> {
-        use std::collections::HashMap;
-
-        let entries: HashMap<&str, &Entry> = self
-            .entries
-            .iter()
-            .map(|entry| (entry.id.as_str(), entry))
-            .collect();
-        if entries.len() != self.entries.len() {
+        if self.index.len() != self.entries.len() {
             return Err("duplicate entry id".into());
         }
 
         for entry in &self.entries {
             if let Some(parent_id) = entry.parent_id.as_deref() {
-                if !entries.contains_key(parent_id) {
+                if !self.index.contains_key(parent_id) {
                     return Err(format!(
                         "entry {} references missing parent {parent_id}",
                         entry.id
@@ -245,7 +312,7 @@ impl Tree {
             }
         }
 
-        let mut states = HashMap::new();
+        let mut states: HashMap<&str, u8> = HashMap::with_capacity(self.entries.len());
         for entry in &self.entries {
             let mut cursor = Some(entry.id.as_str());
             let mut walked = Vec::new();
@@ -256,8 +323,8 @@ impl Tree {
                     _ => {
                         states.insert(id, 1);
                         walked.push(id);
-                        cursor = entries
-                            .get(id)
+                        cursor = self
+                            .entry(id)
                             .and_then(|current| current.parent_id.as_deref());
                     }
                 }
@@ -274,14 +341,20 @@ impl Tree {
     pub fn push(&mut self, message: Message) -> Entry {
         let id = format!("{}", self.entries.len() + 1);
         let entry = Entry::new(id.clone(), self.head.clone(), message);
+        let idx = self.entries.len();
+        self.index.insert(id.clone(), idx);
         self.head = Some(id);
         self.entries.push(entry.clone());
         entry
     }
 
-    /// Continue the conversation from `id` instead of from where it left off.
+    /// Continue the conversation from `id`, or before the first entry if it is empty.
     pub fn branch_from(&mut self, id: &str) -> bool {
-        if !self.entries.iter().any(|entry| entry.id == id) {
+        if id.is_empty() {
+            self.head = None;
+            return true;
+        }
+        if !self.index.contains_key(id) {
             return false;
         }
         self.head = Some(id.to_string());
@@ -301,51 +374,57 @@ impl Tree {
             summary: summary.into(),
             timestamp: micro_types::now_ms(),
         };
-        self.compactions.push(compaction.clone());
+        self.apply(Line::Compaction(compaction.clone()));
         compaction
     }
 
     /// The compaction the conversation is currently read through, if any.
     fn active_compaction(&self) -> Option<&Compaction> {
         let ids = self.path_ids();
-        self.compactions
-            .iter()
-            .rev()
-            .find(|compaction| match &compaction.first_kept {
-                Some(kept) => ids.iter().any(|id| id == kept),
-                None => false,
-            })
+        let on_path: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        self.compactions.iter().rev().find(|compaction| {
+            on_path.contains(compaction.entry_id.as_str())
+                && compaction
+                    .first_kept
+                    .as_deref()
+                    .is_some_and(|kept| on_path.contains(kept))
+        })
     }
 
     pub fn path(&self) -> Vec<Message> {
-        use std::collections::HashSet;
-
         let mut path = Vec::new();
-        let mut cursor = self.head.clone();
+        let mut cursor = self.head.as_deref();
         let mut visited = HashSet::new();
         while let Some(id) = cursor {
-            if !visited.insert(id.clone()) {
+            if !visited.insert(id) {
                 break;
             }
-            let Some(entry) = self.entries.iter().find(|entry| entry.id == id) else {
+            let Some(entry) = self.entry(id) else {
                 break;
             };
-            path.push((entry.id.clone(), entry.message.clone()));
-            cursor = entry.parent_id.clone();
+            path.push((entry.id.as_str(), &entry.message));
+            cursor = entry.parent_id.as_deref();
         }
         path.reverse();
 
         let Some(compaction) = self.active_compaction() else {
-            return path.into_iter().map(|(_, message)| message).collect();
+            return path
+                .into_iter()
+                .map(|(_, message)| message.clone())
+                .collect();
         };
 
         let from = compaction
             .first_kept
-            .as_ref()
-            .and_then(|kept| path.iter().position(|(id, _)| id == kept))
+            .as_deref()
+            .and_then(|kept| path.iter().position(|(id, _)| *id == kept))
             .unwrap_or(0);
-        let mut read = vec![micro_context::summary_message(&compaction.summary)];
-        read.extend(path.into_iter().skip(from).map(|(_, message)| message));
+        let mut read = vec![summary_message(&compaction.summary)];
+        read.extend(
+            path.into_iter()
+                .skip(from)
+                .map(|(_, message)| message.clone()),
+        );
         read
     }
 
@@ -366,18 +445,16 @@ impl Tree {
     /// The entries from the root down to `leaf`, oldest first, or nothing when there is no such
     /// entry.
     pub fn path_to(&self, leaf: &str) -> Option<Vec<&Entry>> {
-        use std::collections::HashSet;
-
         let mut path = Vec::new();
-        let mut cursor = Some(leaf.to_string());
+        let mut cursor = Some(leaf);
         let mut visited = HashSet::new();
         while let Some(id) = cursor {
-            if !visited.insert(id.clone()) {
+            if !visited.insert(id) {
                 break;
             }
-            let entry = self.entries.iter().find(|entry| entry.id == id)?;
+            let entry = self.entry(id)?;
             path.push(entry);
-            cursor = entry.parent_id.clone();
+            cursor = entry.parent_id.as_deref();
         }
         path.reverse();
         Some(path)
@@ -385,7 +462,7 @@ impl Tree {
 
     /// The entry with this id.
     pub fn entry(&self, id: &str) -> Option<&Entry> {
-        self.entries.iter().find(|entry| entry.id == id)
+        self.index.get(id).and_then(|&idx| self.entries.get(idx))
     }
 
     /// Where an entry sits along the path from the root to the head, counting from zero.
@@ -408,28 +485,35 @@ impl Tree {
     /// The tree flattened for display: each entry with how deep it sits and whether the
     /// conversation currently runs through it.
     pub fn outline(&self) -> Vec<Row<'_>> {
-        let mut rows = Vec::new();
-        let on_path: Vec<String> = self.path_ids();
-        self.walk(None, 0, &on_path, &mut rows);
+        let mut children_by_parent: HashMap<Option<&str>, Vec<&Entry>> =
+            HashMap::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            children_by_parent
+                .entry(entry.parent_id.as_deref())
+                .or_default()
+                .push(entry);
+        }
+        let path_ids = self.path_ids();
+        let on_path: HashSet<&str> = path_ids.iter().map(String::as_str).collect();
+        let mut rows = Vec::with_capacity(self.entries.len());
+        self.walk(None, 0, &children_by_parent, &on_path, &mut rows);
         rows
     }
 
     /// The ids along the path from the root to the head, oldest first.
     fn path_ids(&self) -> Vec<String> {
-        use std::collections::HashSet;
-
         let mut ids = Vec::new();
-        let mut cursor = self.head.clone();
+        let mut cursor = self.head.as_deref();
         let mut visited = HashSet::new();
         while let Some(id) = cursor {
-            if !visited.insert(id.clone()) {
+            if !visited.insert(id) {
                 break;
             }
-            let Some(entry) = self.entries.iter().find(|entry| entry.id == id) else {
+            let Some(entry) = self.entry(id) else {
                 break;
             };
             ids.push(entry.id.clone());
-            cursor = entry.parent_id.clone();
+            cursor = entry.parent_id.as_deref();
         }
         ids.reverse();
         ids
@@ -439,18 +523,28 @@ impl Tree {
         &'a self,
         parent: Option<&str>,
         depth: usize,
-        on_path: &[String],
+        children_by_parent: &HashMap<Option<&'a str>, Vec<&'a Entry>>,
+        on_path: &HashSet<&str>,
         rows: &mut Vec<Row<'a>>,
     ) {
-        for child in self.children(parent) {
+        let Some(children) = children_by_parent.get(&parent) else {
+            return;
+        };
+        for child in children {
             rows.push(Row {
                 entry: child,
                 label: self.labels.get(&child.id).map(String::as_str),
                 depth,
-                on_path: on_path.contains(&child.id),
+                on_path: on_path.contains(child.id.as_str()),
                 is_head: self.head.as_deref() == Some(child.id.as_str()),
             });
-            self.walk(Some(&child.id), depth + 1, on_path, rows);
+            self.walk(
+                Some(&child.id),
+                depth + 1,
+                children_by_parent,
+                on_path,
+                rows,
+            );
         }
     }
 }
@@ -751,7 +845,7 @@ mod compaction {
 
         let path = tree.path();
         assert_eq!(path.len(), 3, "the summary and the two kept messages");
-        assert!(micro_context::is_summary(&path[0]));
+        assert!(is_summary(&path[0]));
         assert!(text(&path[0]).contains("what happened before"));
         assert_eq!(text(&path[1]), "message 4");
         assert_eq!(text(&path[2]), "message 5");
@@ -773,7 +867,7 @@ mod compaction {
 
         let path = tree.path();
         assert_eq!(text(path.last().unwrap()), "after");
-        assert!(micro_context::is_summary(&path[0]));
+        assert!(is_summary(&path[0]));
         assert_eq!(path.len(), 4);
     }
 
@@ -804,10 +898,22 @@ mod compaction {
 
         let path = tree.path();
         assert!(
-            !micro_context::is_summary(&path[0]),
+            !is_summary(&path[0]),
             "the conversation reads plainly again: {path:?}",
         );
         assert_eq!(path.len(), 2);
+    }
+
+    #[test]
+    fn rewinding_inside_a_kept_window_does_not_read_through_a_later_summary() {
+        let mut tree = conversation();
+        tree.push_compaction("on the abandoned branch", 4);
+
+        assert!(tree.branch_from("4"));
+
+        let path = tree.path();
+        assert_eq!(path.len(), 4);
+        assert!(path.iter().all(|message| !is_summary(message)));
     }
 
     /// A session that never compacted reads exactly as it always did.

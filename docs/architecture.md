@@ -1,51 +1,86 @@
 # Architecture
 
-micro is a Rust workspace split by runtime responsibility. Provider translation, agent control flow, tools, persistence, extensions, and the terminal interface are separate crates.
+micro is a 30-crate Rust workspace organized as a 6-layer acyclic DAG. Leaf vocabulary, core configuration and models, protocol subsystems, the agent loop, the shared headless runtime, and the terminal, CLI, and desktop frontends are separated into distinct layers.
 
 ## Main request path
 
 ```text
-micro-cli
-  -> micro-agent
-    -> micro-provider
-      -> model API
+micro-cli / micro-app
+  -> micro-runtime
+    -> micro-agent
+      -> micro-provider
+        -> model API
 ```
 
-`micro-cli` resolves the workspace, model, credential, settings, trust decision, sandbox policy, tools, and session. It then builds the runtime used by interactive, print, or RPC mode.
+`micro-runtime` resolves the workspace, model, credential, settings, trust decision, sandbox policy, tools, extensions, MCP servers, and session for both `micro-cli` (interactive TUI, print, and RPC modes) and `micro-app` (the native macOS desktop app).
 
 `micro-agent` owns the model/tool loop. It builds a provider-neutral `Context`, records request metadata, streams a response, executes requested tools, appends tool results, and repeats until the model returns a response with no more tool calls.
 
 `micro-provider` translates the shared context into the selected provider protocol and translates the streamed response back into `StreamEvent` values.
 
-## Core crates
+## Layered workspace crates
 
-| Crate              | Responsibility                                                                   |
-| ------------------ | -------------------------------------------------------------------------------- |
-| `micro-types`      | Messages, content blocks, usage, stream events, agent events, and ledger events. |
-| `micro-dirs`       | Configuration and data-path resolution.                                          |
-| `micro-config`     | Settings, project trust, and persisted configuration.                            |
-| `micro-auth`       | Stored credentials and environment fallback.                                     |
-| `micro-models`     | Bundled, user, and live model catalogs.                                          |
-| `micro-context`    | System prompt, project instructions, skills, and compaction.                     |
-| `micro-provider`   | Provider request formats and streaming parsers.                                  |
-| `micro-tools`      | Model-callable tools.                                                            |
-| `micro-sandbox`    | Command wrapping and file-policy checks.                                         |
-| `micro-agent`      | Provider-neutral agent loop.                                                     |
-| `micro-session`    | Append-only conversations, ledger events, metadata, and blobs.                   |
-| `micro-commands`   | Slash-command parsing and outcomes.                                              |
-| `micro-extensions` | Bun extension host and capability broker.                                        |
-| `micro-mcp`        | MCP servers over stdio and streamable HTTP, OAuth sign-in, and their tools.      |
-| `micro-codemode`   | The `codemode` tool's QuickJS sandbox, script globals, and tool bridge.          |
-| `micro-skills`     | Skill discovery and loading.                                                     |
-| `micro-prompts`    | Prompt-template discovery and argument expansion.                                |
-| `micro-mermaid`    | Mermaid diagram rendering requested by a response.                               |
-| `micro-remote`     | Phone pairing, encryption, relay protocol, and session mirroring.                |
-| `micro-rpc`        | JSON-line control protocol.                                                      |
-| `micro-tui`        | Terminal rendering and input.                                                    |
-| `micro-cli`        | Startup, subcommands, runtime assembly, and print mode.                          |
-| `micro-testkit`    | Scripted providers, fake tools, and session fixtures.                            |
+The workspace is structured into six acyclic layers. Lower-level crates never depend on higher layers, `micro-runtime` has zero `clap`, `ratatui`, or `gpui` dependencies, and the Layer 5 frontends (`micro-tui`, `micro-cli`, and `micro-app`) are sibling leaves—`micro-app` has zero dependency on `micro-cli` or `micro-tui`.
 
-Lower-level crates do not depend on the UI or CLI.
+### Layer 0 — Leaf primitives and vocabulary
+
+| Crate           | Responsibility                                                                               |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| `micro-types`   | Messages, content blocks, `Usage` (`u64`), `ThinkingLevel`, `ModelPricing`, compaction budgets, frontmatter, and stream/agent/ledger events. |
+| `micro-dirs`    | Configuration, data-path, and project-directory (`.micro`) resolution.                       |
+| `micro-sandbox` | Command wrapping (Seatbelt on macOS, Landlock + seccomp on Linux) and file-policy checks.    |
+| `micro-skills`  | Skill discovery and loading.                                                                 |
+| `micro-mermaid` | Mermaid diagram parsing, layout, and rendering.                                              |
+| `micro-remote`  | Phone pairing, encryption, relay protocol, and session mirroring.                            |
+| `micro-theme`   | Pure RGB/Oklab palette, theme token names, and JSON theme parsing (zero TUI/GPUI deps).      |
+| `micro-text`    | Presentation-neutral Myers diff, fuzzy matching, text formatting, and fence normalization.   |
+
+### Layer 1 — Core foundation and UI-neutral contracts
+
+| Crate           | Responsibility                                                                               |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| `micro-ui-core` | UI-neutral interaction contracts (`UiAsker`, questionnaires, `MenuItem`, browser/task types). |
+| `micro-config`  | Settings, project trust, and persisted configuration.                                        |
+| `micro-auth`    | Stored credentials, OAuth state, and environment fallback.                                   |
+| `micro-prompts` | Prompt-template discovery and argument expansion.                                            |
+| `micro-models`  | Bundled, user, and live model catalogs.                                                      |
+| `micro-context` | System prompt, project instructions, skills, and compaction.                                 |
+| `micro-tools`   | Model-callable built-in tools and presentation descriptors (`describe_call`).                |
+
+### Layer 2 — Domain and protocol subsystems
+
+| Crate              | Responsibility                                                                            |
+| ------------------ | ----------------------------------------------------------------------------------------- |
+| `micro-session`    | Append-only conversations, ledger events, `.meta.json` sidecars, and blobs.               |
+| `micro-provider`   | Provider request formats, SSE/stream parsers, and retry handling.                         |
+| `micro-mcp`        | MCP servers over stdio and streamable HTTP, OAuth sign-in, and their tools.               |
+| `micro-codemode`   | The `codemode` tool's QuickJS sandbox, script globals, and tool bridge.                   |
+| `micro-extensions` | Unified Bun extension host, capability broker, and plugin manifest/storage/fetch/auth platform. |
+| `micro-plugin`     | Thin compatibility re-export facade over `micro-extensions::plugin`.                      |
+| `micro-device`     | iOS simulator and Android device discovery, streaming, pointer control, and `device` tool. |
+
+### Layer 3 — Headless orchestration, commands, and testkit
+
+| Crate            | Responsibility                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------ |
+| `micro-agent`    | Provider-neutral agent loop, child-agent delegation, and nested tool scopes.               |
+| `micro-commands` | Slash-command parsing, outcomes, billing, and inspection views.                            |
+| `micro-rpc`      | JSON-line control protocol.                                                                |
+| `micro-testkit`  | Scripted providers, fake tools, and session fixtures.                                      |
+
+### Layer 4 — Shared headless application runtime
+
+| Crate           | Responsibility                                                                               |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| `micro-runtime` | Headless session/runtime assembly, `SessionController`, `HostPool`, dependency-injected `SurfaceCapabilities`, `GuiSink`/`HarnessBackend` bridges, sandbox/MCP/attachment wiring. |
+
+### Layer 5 — Frontends and binary assemblers
+
+| Crate       | Responsibility                                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------------ |
+| `micro-tui` | Terminal rendering and input (`ratatui`/`crossterm`).                                            |
+| `micro-cli` | CLI binary, `clap` argument parsing, subcommands, print/RPC/TUI entrypoints.                     |
+| `micro-app` | Native macOS GPUI desktop application (depends on `micro-runtime`/`micro-device`/`micro-theme`/`micro-text`/`micro-ui-core`, with zero dependency on `micro-cli` or `micro-tui`). |
 
 ## Provider boundary
 
@@ -74,6 +109,13 @@ Transient provider failures may be retried before any output is shown. Once cont
 
 A transient failure is a 408, 409, 425, 429, 500, 502, 503, or 504 response, retried up to five attempts. micro waits as long as the provider asks through `retry-after-ms` or `Retry-After` (seconds or an HTTP date); when the header is absent or unreadable it backs off exponentially from one second up to thirty. A provider that asks for more than sixty seconds is not waited out, and the failure is reported with the wait it asked for.
 
+### Delegation and nested scopes
+
+`micro-agent` also supports child-agent delegation (`delegation.rs`) and nested tool scopes (`nested.rs`):
+
+- **Delegation (`subagent`)**: when enabled for persistent sessions, the parent agent can delegate a bounded task to a child `Agent` instance with its own conversation history while sharing the parent's cost budget, cancellation signal, and progress reporting.
+- **Nested scopes**: tools such as `codemode` can invoke other session tools inside a nested execution scope that applies the same tool hooks and progress forwarding before returning results to the outer turn.
+
 ## Streaming
 
 `StreamEvent` carries deltas rather than rebuilt partial messages. Consumers that need the response-so-far use `PartialResponse` to accumulate them.
@@ -96,7 +138,7 @@ See [Ledger format](ledger.md).
 
 ## Project startup
 
-The CLI decides project trust before loading `.micro/` resources. It then resolves the sandbox and builds tools around that policy.
+`micro-runtime` decides project trust before loading `.micro/` resources. It then resolves the sandbox and builds tools around that policy for whichever frontend (`micro-cli`, `micro-tui`, RPC, or `micro-app`) launched the session.
 
 This keeps untrusted extensions, settings, prompts, and skills out of the runtime rather than adding checks at each later use.
 

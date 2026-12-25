@@ -110,6 +110,11 @@ impl<'a> ToolContext<'a> {
 /// calls, and are recorded on the calling tool's result.
 #[async_trait]
 pub trait ToolCaller: Send + Sync {
+    /// Run a separate agent session using this call's effective model and tools.
+    async fn delegate(&self, _call_id: &str, _task: &str) -> ToolOutput {
+        ToolOutput::error("Delegated sessions are unavailable in this run.")
+    }
+
     /// The tools a running tool may call.
     fn callable(&self) -> Vec<CallableTool>;
 

@@ -41,8 +41,11 @@ pub use registry::ProviderInfo;
 pub use registry::ResolveError;
 pub use registry::ResolvedProvider;
 pub use retry::affordable_output_tokens;
+pub use retry::classify_error;
 pub use retry::requested_retry_delay;
 pub use retry::retry_after;
+pub use retry::ProviderErrorInfo;
+pub use retry::ProviderRefusal;
 pub use runtime::model_call_event;
 pub use runtime::ModelRuntime;
 pub use sse::SseEvent;
@@ -112,6 +115,36 @@ pub(crate) fn error_stream(message: String) -> UnboundedReceiver<StreamEvent> {
     receiver
 }
 
+/// Shared `Provider::stream` implementation: prepare the payload, then delegate to
+/// `stream_prepared` (or return an error stream if payload preparation fails).
+pub(crate) fn stream_with_payload<P: Provider + ?Sized>(
+    provider: &P,
+    model: Model,
+    context: Context,
+    api_key: String,
+) -> UnboundedReceiver<StreamEvent> {
+    let payload = match provider.request_payload(&model, &context, &api_key) {
+        Ok(payload) => payload,
+        Err(error) => return error_stream(error),
+    };
+    provider.stream_prepared(model, context, api_key, payload)
+}
+
+/// Spawn a streaming provider task, forwarding any `Err` as [`StreamEvent::Error`].
+pub(crate) fn spawn_stream<F, Fut>(work: F) -> UnboundedReceiver<StreamEvent>
+where
+    F: FnOnce(tokio::sync::mpsc::UnboundedSender<StreamEvent>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+{
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        if let Err(message) = work(sender.clone()).await {
+            let _ = sender.send(StreamEvent::Error { message });
+        }
+    });
+    receiver
+}
+
 /// How long a request may go without producing anything before it is given up on.
 static IDLE_TIMEOUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(120);
 
@@ -124,12 +157,76 @@ pub fn idle_timeout() -> std::time::Duration {
     std::time::Duration::from_secs(IDLE_TIMEOUT.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-/// An HTTP client that gives up on a connection that has gone quiet.
+/// An HTTP client that gives up on a connection that has gone quiet, pooled per timeout setting.
 pub fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .read_timeout(idle_timeout())
+    static POOL: std::sync::Mutex<Option<(u64, reqwest::Client)>> = std::sync::Mutex::new(None);
+    let timeout_secs = IDLE_TIMEOUT.load(std::sync::atomic::Ordering::Relaxed);
+    let mut guard = POOL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached_secs, client)) = guard.as_ref() {
+        if *cached_secs == timeout_secs {
+            return client.clone();
+        }
+    }
+    let client = reqwest::Client::builder()
+        .read_timeout(std::time::Duration::from_secs(timeout_secs))
         .build()
-        .unwrap_or_default()
+        .unwrap_or_default();
+    *guard = Some((timeout_secs, client.clone()));
+    client
+}
+
+/// Attach a model's declared custom headers onto a request.
+pub(crate) fn with_model_headers(
+    mut request: reqwest::RequestBuilder,
+    model: &Model,
+) -> reqwest::RequestBuilder {
+    for (name, value) in &model.headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    request
+}
+
+/// Whether a provider/base_url pair targets GitHub Copilot.
+pub(crate) fn is_copilot_endpoint(provider: &str, base_url: &str) -> bool {
+    provider == micro_auth::GITHUB_COPILOT || base_url.contains("githubcopilot.com")
+}
+
+/// Who initiated the latest message for GitHub Copilot billing headers.
+pub(crate) fn copilot_initiator(messages: &[micro_types::Message]) -> &'static str {
+    match messages.last() {
+        Some(micro_types::Message::User { .. }) => "user",
+        _ => "agent",
+    }
+}
+
+/// Whether any message in the conversation carries an image block.
+pub(crate) fn carries_images(messages: &[micro_types::Message]) -> bool {
+    messages.iter().any(|message| match message {
+        micro_types::Message::User { content, .. }
+        | micro_types::Message::ToolResult { content, .. } => content
+            .iter()
+            .any(|block| matches!(block, micro_types::ContentBlock::Image { .. })),
+        micro_types::Message::Assistant(_) => false,
+    })
+}
+
+/// Attach GitHub Copilot initiator/intent/vision headers when targeting Copilot.
+pub(crate) fn with_copilot_headers(
+    mut request: reqwest::RequestBuilder,
+    provider: &str,
+    base_url: &str,
+    messages: &[micro_types::Message],
+) -> reqwest::RequestBuilder {
+    if !is_copilot_endpoint(provider, base_url) {
+        return request;
+    }
+    request = request
+        .header("x-initiator", copilot_initiator(messages))
+        .header("openai-intent", "conversation-edits");
+    if carries_images(messages) {
+        request = request.header("copilot-vision-request", "true");
+    }
+    request
 }
 
 /// What micro tells a service about itself.

@@ -10,7 +10,6 @@ use crate::Result;
 use serde_json::json;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 
@@ -266,10 +265,11 @@ impl Federation {
         let expires_in = oauth::positive_number(&body, "expires_in").ok_or_else(|| {
             AuthError::Federation("the token exchange returned no expires_in".into())
         })?;
-        remember_federated(&access);
+        let expires = crate::now_ms() + (expires_in * 1000.0) as i64;
+        remember_federated(&access, expires);
         Ok(FederatedToken {
             access_token: access,
-            expires: crate::now_ms() + (expires_in * 1000.0) as i64,
+            expires,
         })
     }
 }
@@ -288,31 +288,51 @@ impl FederatedToken {
     }
 }
 
-fn federated_tokens() -> &'static Mutex<HashSet<String>> {
-    static TOKENS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+const MAX_FEDERATED_TOKENS: usize = 256;
+const MAX_FEDERATION_CACHE: usize = 64;
+
+fn federated_tokens() -> &'static Mutex<std::collections::HashMap<String, i64>> {
+    static TOKENS: OnceLock<Mutex<std::collections::HashMap<String, i64>>> = OnceLock::new();
     TOKENS.get_or_init(Default::default)
 }
 
-fn remember_federated(token: &str) {
-    federated_tokens()
+fn remember_federated(token: &str, expires: i64) {
+    let now = crate::now_ms();
+    let mut map = federated_tokens()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(token.to_string());
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.retain(|_, exp| *exp > now);
+    while map.len() >= MAX_FEDERATED_TOKENS {
+        let oldest = map
+            .iter()
+            .min_by_key(|(_, exp)| **exp)
+            .map(|(k, _)| k.clone());
+        match oldest {
+            Some(key) => {
+                map.remove(&key);
+            }
+            None => break,
+        }
+    }
+    map.insert(token.to_string(), expires);
 }
 
 /// Whether a token was issued by workload identity federation in this process, which is sent as an
 /// OAuth bearer without Claude Code's identity.
 pub fn is_federated_token(token: &str) -> bool {
-    federated_tokens()
+    let now = crate::now_ms();
+    let mut map = federated_tokens()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(token)
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.retain(|_, exp| *exp > now);
+    map.contains_key(token)
 }
 
 /// Federated tokens already exchanged, by the configuration that produced them.
 #[derive(Default)]
 pub(crate) struct FederationCache {
-    tokens: tokio::sync::Mutex<BTreeMap<String, FederatedToken>>,
+    tokens: Mutex<BTreeMap<String, FederatedToken>>,
+    inflight: Mutex<BTreeMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl FederationCache {
@@ -324,15 +344,56 @@ impl FederationCache {
         base_url: &str,
     ) -> Result<FederatedToken> {
         let key = format!("{federation:?}@{base_url}");
-        let mut tokens = self.tokens.lock().await;
-        if let Some(token) = tokens.get(&key) {
-            if token.is_fresh(crate::now_ms()) {
-                return Ok(token.clone());
+        if let Some(token) = self.fresh_token(&key) {
+            return Ok(token);
+        }
+
+        let gate = {
+            let mut inflight = self
+                .inflight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if inflight.len() >= MAX_FEDERATION_CACHE {
+                inflight.retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
+            }
+            std::sync::Arc::clone(inflight.entry(key.clone()).or_default())
+        };
+        let _guard = gate.lock().await;
+
+        if let Some(token) = self.fresh_token(&key) {
+            return Ok(token);
+        }
+
+        let token = federation.exchange(http, base_url).await?;
+        let now = crate::now_ms();
+        let mut tokens = self
+            .tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tokens.retain(|_, cached| cached.is_fresh(now));
+        while tokens.len() >= MAX_FEDERATION_CACHE {
+            let oldest = tokens
+                .iter()
+                .min_by_key(|(_, cached)| cached.expires)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(evict) => {
+                    tokens.remove(&evict);
+                }
+                None => break,
             }
         }
-        let token = federation.exchange(http, base_url).await?;
         tokens.insert(key, token.clone());
         Ok(token)
+    }
+
+    fn fresh_token(&self, key: &str) -> Option<FederatedToken> {
+        let now = crate::now_ms();
+        let tokens = self
+            .tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tokens.get(key).filter(|token| token.is_fresh(now)).cloned()
     }
 }
 

@@ -211,6 +211,7 @@ const EXAMPLES: &[Example] = &[
         "declares real npm dependencies (ms and typebox)",
     ),
     file_with_note("file-trigger", "watches a file for changes across the run"),
+    file("jev-router"),
 ];
 
 /// Recursively copy a directory-based extension exactly as vendored.

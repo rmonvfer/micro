@@ -1,168 +1,12 @@
-//! Line-based differencing.
+//! Line-based differencing, delegating Myers alignment to `micro-text`.
 
 use crate::theme::Theme;
+pub use micro_text::diff::diff_lines;
+pub use micro_text::diff::Change;
 use ratatui::style::Color;
 use ratatui::style::Modifier;
 use ratatui::style::Style;
 use ratatui::text::Span;
-
-/// Beyond this many lines the alignment is abandoned in favour of a wholesale replacement.
-const MAX_ALIGNED_LINES: usize = 4_000;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Change {
-    Equal(String),
-    Delete(String),
-    Insert(String),
-}
-
-/// Align `old` against `new`, line by line.
-pub fn diff_lines(old: &str, new: &str) -> Vec<Change> {
-    let old_lines = split_lines(old);
-    let new_lines = split_lines(new);
-
-    let mut prefix = 0;
-    while prefix < old_lines.len()
-        && prefix < new_lines.len()
-        && old_lines[prefix] == new_lines[prefix]
-    {
-        prefix += 1;
-    }
-
-    let mut suffix = 0;
-    while suffix < old_lines.len() - prefix
-        && suffix < new_lines.len() - prefix
-        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-
-    let mut changes: Vec<Change> = old_lines[..prefix]
-        .iter()
-        .map(|line| Change::Equal((*line).to_string()))
-        .collect();
-    changes.extend(align(
-        &old_lines[prefix..old_lines.len() - suffix],
-        &new_lines[prefix..new_lines.len() - suffix],
-    ));
-    changes.extend(
-        old_lines[old_lines.len() - suffix..]
-            .iter()
-            .map(|line| Change::Equal((*line).to_string())),
-    );
-    changes
-}
-
-fn split_lines(text: &str) -> Vec<&str> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let text = text.strip_suffix('\n').unwrap_or(text);
-    text.split('\n').collect()
-}
-
-fn align(old: &[&str], new: &[&str]) -> Vec<Change> {
-    if old.is_empty() {
-        return new
-            .iter()
-            .map(|line| Change::Insert((*line).to_string()))
-            .collect();
-    }
-    if new.is_empty() {
-        return old
-            .iter()
-            .map(|line| Change::Delete((*line).to_string()))
-            .collect();
-    }
-    if old.len() + new.len() > MAX_ALIGNED_LINES {
-        let mut changes: Vec<Change> = old
-            .iter()
-            .map(|line| Change::Delete((*line).to_string()))
-            .collect();
-        changes.extend(new.iter().map(|line| Change::Insert((*line).to_string())));
-        return changes;
-    }
-    myers(old, new)
-}
-
-fn myers(old: &[&str], new: &[&str]) -> Vec<Change> {
-    let n = old.len() as isize;
-    let m = new.len() as isize;
-    let max = (old.len() + new.len()) as isize;
-
-    let offset = max + 1;
-    let mut furthest = vec![0isize; (2 * max + 3) as usize];
-    let mut trace: Vec<Vec<isize>> = Vec::new();
-
-    for steps in 0..=max {
-        trace.push(furthest.clone());
-        let mut diagonal = -steps;
-        while diagonal <= steps {
-            let index = (diagonal + offset) as usize;
-            let mut x = if diagonal == -steps
-                || (diagonal != steps && furthest[index - 1] < furthest[index + 1])
-            {
-                furthest[index + 1]
-            } else {
-                furthest[index - 1] + 1
-            };
-            let mut y = x - diagonal;
-
-            while x < n && y < m && old[x as usize] == new[y as usize] {
-                x += 1;
-                y += 1;
-            }
-            furthest[index] = x;
-
-            if x >= n && y >= m {
-                return backtrack(&trace, old, new, offset);
-            }
-            diagonal += 2;
-        }
-    }
-
-    unreachable!("a path of at most old.len() + new.len() steps always exists")
-}
-
-fn backtrack(trace: &[Vec<isize>], old: &[&str], new: &[&str], offset: isize) -> Vec<Change> {
-    let mut changes = Vec::new();
-    let mut x = old.len() as isize;
-    let mut y = new.len() as isize;
-
-    for (steps, furthest) in trace.iter().enumerate().rev() {
-        let steps = steps as isize;
-        let diagonal = x - y;
-        let index = (diagonal + offset) as usize;
-        let previous_diagonal = if diagonal == -steps
-            || (diagonal != steps && furthest[index - 1] < furthest[index + 1])
-        {
-            diagonal + 1
-        } else {
-            diagonal - 1
-        };
-        let previous_x = furthest[(previous_diagonal + offset) as usize];
-        let previous_y = previous_x - previous_diagonal;
-
-        while x > previous_x && y > previous_y {
-            changes.push(Change::Equal(old[(x - 1) as usize].to_string()));
-            x -= 1;
-            y -= 1;
-        }
-
-        if steps > 0 {
-            if x == previous_x {
-                changes.push(Change::Insert(new[(y - 1) as usize].to_string()));
-                y -= 1;
-            } else {
-                changes.push(Change::Delete(old[(x - 1) as usize].to_string()));
-                x -= 1;
-            }
-        }
-    }
-
-    changes.reverse();
-    changes
-}
 
 /// What a rendered diff line is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,9 +303,7 @@ fn push_changed(spans: &mut Vec<Span<'static>>, text: &str, style: Style, first:
 fn diff_words(old: &str, new: &str) -> Vec<Change> {
     let old_tokens = word_tokens(old);
     let new_tokens = word_tokens(new);
-    let old_refs: Vec<&str> = old_tokens.iter().map(String::as_str).collect();
-    let new_refs: Vec<&str> = new_tokens.iter().map(String::as_str).collect();
-    align(&old_refs, &new_refs)
+    diff_lines(&old_tokens.join("\n"), &new_tokens.join("\n"))
 }
 
 pub fn word_tokens(text: &str) -> Vec<String> {
@@ -490,6 +332,14 @@ pub fn word_tokens(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn split_lines(text: &str) -> Vec<&str> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        text.split('\n').collect()
+    }
     use ratatui::style::Modifier;
     use ratatui::text::Span;
 

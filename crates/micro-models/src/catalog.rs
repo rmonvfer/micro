@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cost::{RequestCost, TokenUsage};
+use crate::cost::{ModelCost, ModelPricingExt, RequestCost, TokenUsage};
 use crate::error::{Error, Result};
 
 /// Providers are listed in this order wherever the catalog is presented as a whole.
@@ -28,6 +29,8 @@ pub enum WireApi {
     GoogleVertex,
     /// Image generation over OpenRouter's chat completions endpoint.
     OpenrouterImages,
+    /// Image generation over OpenRouter’s dedicated images endpoint.
+    OpenrouterImageGenerations,
     /// TypeSafe's System One classification protocol, which OpenRouter, Vercel AI Gateway and
     /// OpenCode also serve.
     TypesafeSystemOne,
@@ -43,7 +46,7 @@ impl WireApi {
     /// What a model speaking this protocol is for.
     pub fn model_type(self) -> ModelType {
         match self {
-            WireApi::OpenrouterImages => ModelType::Image,
+            WireApi::OpenrouterImages | WireApi::OpenrouterImageGenerations => ModelType::Image,
             WireApi::TypesafeSystemOne
             | WireApi::CloudflareWorkersAiSystemOne
             | WireApi::LlamaCppClassify => ModelType::Classifier,
@@ -96,130 +99,8 @@ pub enum Modality {
     Pdf,
 }
 
-/// Prices in US dollars per million tokens.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-pub struct Rates {
-    #[serde(default)]
-    pub input: f64,
-    #[serde(default)]
-    pub output: f64,
-    #[serde(default)]
-    pub cache_read: f64,
-    #[serde(default)]
-    pub cache_write: f64,
-}
-
-/// Prices that replace the standard ones once a request is large enough.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct ModelCostTier {
-    /// The tier applies to a request whose input is larger than this.
-    pub input_tokens_above: u64,
-    #[serde(flatten)]
-    pub rates: Rates,
-}
-
-/// Prices in US dollars per million tokens, with whatever tiers the service charges.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ModelCost {
-    #[serde(default)]
-    pub input: f64,
-    #[serde(default)]
-    pub output: f64,
-    #[serde(default)]
-    pub cache_read: f64,
-    #[serde(default)]
-    pub cache_write: f64,
-    /// Prices for a request past a size, largest matching threshold first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tiers: Vec<ModelCostTier>,
-}
-
-impl From<&ModelCost> for micro_types::ModelPricing {
-    fn from(cost: &ModelCost) -> Self {
-        micro_types::ModelPricing {
-            input: cost.input,
-            output: cost.output,
-            cache_read: cost.cache_read,
-            cache_write: cost.cache_write,
-            tiers: cost
-                .tiers
-                .iter()
-                .map(|tier| micro_types::ModelPricingTier {
-                    input_tokens_above: tier.input_tokens_above,
-                    input: tier.rates.input,
-                    output: tier.rates.output,
-                    cache_read: tier.rates.cache_read,
-                    cache_write: tier.rates.cache_write,
-                })
-                .collect(),
-        }
-    }
-}
-
-impl From<&micro_types::ModelPricing> for ModelCost {
-    fn from(pricing: &micro_types::ModelPricing) -> Self {
-        ModelCost {
-            input: pricing.input,
-            output: pricing.output,
-            cache_read: pricing.cache_read,
-            cache_write: pricing.cache_write,
-            tiers: pricing
-                .tiers
-                .iter()
-                .map(|tier| ModelCostTier {
-                    input_tokens_above: tier.input_tokens_above,
-                    rates: Rates {
-                        input: tier.input,
-                        output: tier.output,
-                        cache_read: tier.cache_read,
-                        cache_write: tier.cache_write,
-                    },
-                })
-                .collect(),
-        }
-    }
-}
-
-impl ModelCost {
-    /// The standard rates, before any tier applies.
-    fn rates(&self) -> Rates {
-        Rates {
-            input: self.input,
-            output: self.output,
-            cache_read: self.cache_read,
-            cache_write: self.cache_write,
-        }
-    }
-
-    /// The rates for a request of this size.
-    fn rates_for(&self, usage: TokenUsage) -> Rates {
-        let read = usage.input + usage.cache_read + usage.cache_write;
-        self.tiers
-            .iter()
-            .filter(|tier| read > tier.input_tokens_above)
-            .max_by_key(|tier| tier.input_tokens_above)
-            .map(|tier| tier.rates)
-            .unwrap_or_else(|| self.rates())
-    }
-
-    /// Price a single request.
-    pub fn price(&self, usage: TokenUsage) -> RequestCost {
-        const PER_MILLION: f64 = 1_000_000.0;
-        let rates = self.rates_for(usage);
-        let scale = |tokens: u64, rate: f64| (tokens as f64 / PER_MILLION) * rate;
-        RequestCost {
-            input: scale(usage.input, rates.input),
-            output: scale(usage.output, rates.output),
-            cache_read: scale(usage.cache_read, rates.cache_read),
-            cache_write: scale(usage.cache_write, rates.cache_write),
-        }
-    }
-
-    /// Whether any price is set.
-    pub fn is_free(&self) -> bool {
-        self.input == 0.0 && self.output == 0.0 && self.cache_read == 0.0 && self.cache_write == 0.0
-    }
-}
+#[cfg(test)]
+use crate::cost::ModelCostTier;
 
 /// A model plus everything needed to call it and to price the call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -313,13 +194,17 @@ pub struct Catalog {
     models: Vec<ModelDef>,
     /// Image and classifier models, which only their own operations accept.
     typed: Vec<ModelDef>,
+    /// User-declared Codex choices remain selectable independently of account discovery.
+    configured_codex: BTreeMap<String, ModelDef>,
 }
 
 impl Catalog {
     /// The catalog compiled into the binary.
     pub fn bundled() -> Self {
-        Self::from_json(crate::bundled::CATALOG_JSON)
-            .expect("the bundled catalog is validated by the test suite")
+        let mut catalog = Self::from_json(crate::bundled::CATALOG_JSON)
+            .expect("the bundled catalog is validated by the test suite");
+        catalog.configured_codex.clear();
+        catalog
     }
 
     /// Parse a catalog document.
@@ -333,10 +218,19 @@ impl Catalog {
     /// A catalog holding exactly these models, for a caller that has already decided which ones a
     /// workspace may use.
     pub fn from_models(models: Vec<ModelDef>) -> Self {
-        let (models, typed) = models
+        let (models, typed): (Vec<ModelDef>, _) = models
             .into_iter()
             .partition(|model| model.kind() == ModelType::Chat);
-        Catalog { models, typed }
+        let configured_codex = models
+            .iter()
+            .filter(|m| m.provider == "openai-codex")
+            .map(|m| (m.id.clone(), m.clone()))
+            .collect();
+        Catalog {
+            models,
+            typed,
+            configured_codex,
+        }
     }
 
     /// The chat models.
@@ -459,12 +353,74 @@ impl Catalog {
 
     /// Drop every model whose provider is not in `keep`.
     pub fn retain_providers(&mut self, keep: &[&str]) {
+        if !keep.contains(&"openai-codex") {
+            self.configured_codex.clear();
+        }
         self.models.retain(|m| keep.contains(&m.provider.as_str()));
         self.typed.retain(|m| keep.contains(&m.provider.as_str()));
     }
 
+    /// Reconcile the bundled Codex chat models with the account listing. Explicitly configured
+    /// model IDs stay available; a known model retains its pricing and limits.
+    pub fn apply_codex_listing(&mut self, models: &[ModelDef]) {
+        const PROVIDER: &str = "openai-codex";
+        static BUNDLED: LazyLock<Catalog> = LazyLock::new(Catalog::bundled);
+        let rank: BTreeMap<_, _> = models
+            .iter()
+            .enumerate()
+            .map(|(index, model)| (model.id.as_str(), index))
+            .collect();
+        self.models.retain_mut(|model| {
+            if model.provider != PROVIDER {
+                return true;
+            }
+            if let Some(configured) = self.configured_codex.get(&model.id) {
+                model.clone_from(configured);
+                return true;
+            }
+            rank.contains_key(model.id.as_str())
+        });
+        let mut listing = Vec::with_capacity(models.len());
+        for mut incoming in models.iter().cloned() {
+            if let Some(known) = BUNDLED
+                .get(PROVIDER, &incoming.id)
+                .filter(|_| self.get(PROVIDER, &incoming.id).is_none())
+            {
+                self.models.push(known.clone());
+            }
+            if let Some(known) = self.get(PROVIDER, &incoming.id) {
+                let tool_search = incoming.compat.supports_tool_search;
+                incoming.compat = known.compat.clone();
+                if tool_search.is_some() {
+                    incoming.compat.supports_tool_search = tool_search;
+                }
+                if self.configured_codex.contains_key(&incoming.id) {
+                    incoming.base_url.clone_from(&known.base_url);
+                    incoming.api = known.api;
+                }
+            }
+            listing.push(incoming);
+        }
+        self.merge_listing(listing);
+        if let Some(first) = self
+            .models
+            .iter()
+            .position(|model| model.provider == PROVIDER)
+        {
+            let count = self.models[first..]
+                .iter()
+                .take_while(|model| model.provider == PROVIDER)
+                .count();
+            self.models[first..first + count]
+                .sort_by_key(|model| rank.get(model.id.as_str()).copied().unwrap_or(usize::MAX));
+        }
+    }
+
     /// Drop every model of `provider`, of every type.
     pub fn remove_provider(&mut self, provider: &str) {
+        if provider == "openai-codex" {
+            self.configured_codex.clear();
+        }
         self.models.retain(|m| m.provider != provider);
         self.typed.retain(|m| m.provider != provider);
     }
@@ -472,6 +428,10 @@ impl Catalog {
     /// Insert a model, replacing any existing entry with the same type, `provider` and `id`.
     pub fn upsert(&mut self, model: ModelDef) {
         let kind = model.kind();
+        if model.provider == "openai-codex" && kind == ModelType::Chat {
+            self.configured_codex
+                .insert(model.id.clone(), model.clone());
+        }
         match self.position_of(kind, &model.provider, &model.id) {
             Some(index) => self.shelf(kind)[index] = model,
             None => self.shelf(kind).push(model),
@@ -552,7 +512,11 @@ impl Catalog {
 
         let defaults = self.provider_defaults(provider, &entry);
         for model in entry.models {
+            let id = (provider == "openai-codex").then(|| model.id.clone());
             self.apply_model(provider, &defaults, model)?;
+            if let Some(model) = id.and_then(|id| self.get(provider, &id)).cloned() {
+                self.configured_codex.insert(model.id.clone(), model);
+            }
         }
         Ok(())
     }
@@ -758,7 +722,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_costs_round_trip_through_recorded_pricing() {
+    fn model_costs_are_unified_with_model_pricing() {
         let cost = ModelCost {
             input: 1.25,
             output: 5.0,
@@ -766,18 +730,15 @@ mod tests {
             cache_write: 1.5,
             tiers: vec![ModelCostTier {
                 input_tokens_above: 200_000,
-                rates: Rates {
-                    input: 2.5,
-                    output: 7.5,
-                    cache_read: 0.2,
-                    cache_write: 2.0,
-                },
+                input: 2.5,
+                output: 7.5,
+                cache_read: 0.2,
+                cache_write: 2.0,
             }],
         };
 
-        let recorded = micro_types::ModelPricing::from(&cost);
-
-        assert_eq!(ModelCost::from(&recorded), cost);
+        let recorded: micro_types::ModelPricing = cost.clone();
+        assert_eq!(recorded, cost);
     }
 
     #[test]
@@ -843,9 +804,9 @@ mod tests {
     #[test]
     fn copilot_serves_claude_over_the_anthropic_wire_shape() {
         let catalog = Catalog::bundled();
-        let opus = catalog.get("github-copilot", "claude-opus-5").unwrap();
+        let opus = catalog.get("github-copilot", "claude-opus-5.5").unwrap();
         assert_eq!(opus.api, WireApi::AnthropicMessages);
-        let gpt = catalog.get("github-copilot", "gpt-5.6-terra").unwrap();
+        let gpt = catalog.get("github-copilot", "gpt-5.3-codex").unwrap();
         assert_eq!(gpt.api, WireApi::OpenaiResponses);
     }
 
@@ -881,7 +842,7 @@ mod tests {
         let assumed = catalog
             .assume("github-copilot", "gemini-3.7-flash")
             .expect("the provider is known even when the model is not");
-        let known = catalog.get("github-copilot", "gemini-3.5-flash").unwrap();
+        let known = catalog.get("github-copilot", "gemini-3.8-flash").unwrap();
 
         assert_eq!(assumed.qualified_id(), "github-copilot/gemini-3.7-flash");
         assert_eq!(assumed.base_url, known.base_url);
@@ -1071,8 +1032,8 @@ mod tests {
     fn merging_a_listing_keeps_local_headers_and_aliases() {
         let mut catalog = Catalog::bundled();
         let fresh = ModelDef {
-            id: "claude-opus-5".into(),
-            name: "Claude Opus 5".into(),
+            id: "claude-opus-5.5".into(),
+            name: "Claude Opus 5.5".into(),
             provider: "github-copilot".into(),
             api: WireApi::AnthropicMessages,
             base_url: "https://api.individual.githubcopilot.com".into(),
@@ -1090,7 +1051,7 @@ mod tests {
 
         catalog.merge_listing([fresh]);
 
-        let merged = catalog.get("github-copilot", "claude-opus-5").unwrap();
+        let merged = catalog.get("github-copilot", "claude-opus-5.5").unwrap();
         assert_eq!(merged.context_window, 2_000_000);
         assert!(merged.headers.contains_key("Copilot-Integration-Id"));
     }
@@ -1146,7 +1107,7 @@ mod tests {
     #[test]
     fn a_runtime_model_reasons_only_at_a_level_it_offers() {
         let catalog = Catalog::bundled();
-        let sonnet = catalog.get("anthropic", "claude-sonnet-4-5").unwrap();
+        let sonnet = catalog.get("anthropic", "claude-opus-4-5").unwrap();
         assert_eq!(
             sonnet
                 .to_runtime(micro_types::ThinkingLevel::XHigh)
@@ -1188,7 +1149,7 @@ mod tests {
     #[test]
     fn model_defs_round_trip_through_json() {
         let catalog = Catalog::bundled();
-        let def = catalog.get("github-copilot", "claude-opus-5").unwrap();
+        let def = catalog.get("github-copilot", "claude-opus-5.5").unwrap();
         let json = serde_json::to_string(def).unwrap();
         let back: ModelDef = serde_json::from_str(&json).unwrap();
         assert_eq!(&back, def);

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Build the app and wrap it in a macOS .app bundle. Running from the bundle
+# is what lets macOS deliver the app's notifications.
+#
+#   scripts/bundle-mac            release build → target/release/Harness.app
+#   scripts/bundle-mac --debug    debug build   → target/debug/Harness.app
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+profile=release
+cargo_flags=(--release)
+if [[ "${1:-}" == "--debug" ]]; then
+  profile=debug
+  cargo_flags=()
+fi
+
+cargo build -p micro-app "${cargo_flags[@]+"${cargo_flags[@]}"}"
+
+name="Harness"
+identifier="es.ai-labs.harness"
+executable="micro-app"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+bundle="target/$profile/$name.app"
+
+rm -rf "$bundle"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+cp "target/$profile/micro-app" "$bundle/Contents/MacOS/$executable"
+mkdir -p "$bundle/Contents/Resources/ThirdPartyNotices"
+cp crates/micro-app/assets/app/device-viewer/LICENSE-T3 "$bundle/Contents/Resources/ThirdPartyNotices/T3Devices.txt"
+cp crates/micro-cli/assets/app/device-tools/{NOTICE,LICENSE}-serve-sim "$bundle/Contents/Resources/ThirdPartyNotices/"
+
+models="${MICRO_DEVICE_MODELS_DIR:-target/device-models}"
+if [[ -d "$models" ]]; then
+  for model in iphone-18-pro iphone-18-pro-max iphone-duo ipad-pro-13-m5 ipad-pro-13-m5-magic-keyboard; do
+    if [[ -f "$models/$model.usdz" ]]; then
+      mkdir -p "$bundle/Contents/Resources/DeviceModels"
+      cp "$models/$model.usdz" "$bundle/Contents/Resources/DeviceModels/"
+    fi
+  done
+  if [[ -d "$bundle/Contents/Resources/DeviceModels" && -f "$models/sources.json" ]]; then
+    cp "$models/sources.json" "$bundle/Contents/Resources/DeviceModels/"
+  fi
+fi
+
+cat > "$bundle/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>$name</string>
+  <key>CFBundleDisplayName</key><string>$name</string>
+  <key>CFBundleIdentifier</key><string>$identifier</string>
+  <key>CFBundleExecutable</key><string>$executable</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+
+# Ad-hoc signature so macOS treats the bundle as one app across launches.
+codesign --force --deep --sign - "$bundle" >/dev/null
+echo "$bundle"

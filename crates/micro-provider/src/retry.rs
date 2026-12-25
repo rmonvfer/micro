@@ -44,17 +44,65 @@ fn non_negative(value: &str) -> Option<f64> {
         .filter(|number| number.is_finite() && *number >= 0.0)
 }
 
-/// The error an unsuccessful response is reported as: who refused, with what status and what it
-/// said, and how long it asked to be left alone when it said.
-pub(crate) async fn refusal(label: &str, response: reqwest::Response) -> String {
+/// Structured retry and affordability metadata extracted from a provider failure.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProviderErrorInfo {
+    /// HTTP status code returned by the provider, if any.
+    pub status: Option<u16>,
+    /// Delay requested by the provider via `retry-after` / `retry-after-ms`, if any.
+    pub retry_after: Option<Duration>,
+    /// Maximum output tokens the account can still afford, when refused for credits.
+    pub affordable_output_tokens: Option<u32>,
+}
+
+/// Structured HTTP refusal from a provider.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{label} returned {status}: {message}{}", format_retry_after(*.retry_after))]
+pub struct ProviderRefusal {
+    pub label: String,
+    pub status: u16,
+    pub message: String,
+    pub retry_after: Option<Duration>,
+    pub affordable_output_tokens: Option<u32>,
+}
+
+impl ProviderRefusal {
+    pub fn info(&self) -> ProviderErrorInfo {
+        ProviderErrorInfo {
+            status: Some(self.status),
+            retry_after: self.retry_after,
+            affordable_output_tokens: self.affordable_output_tokens,
+        }
+    }
+}
+
+fn format_retry_after(wait: Option<Duration>) -> String {
+    match wait {
+        Some(wait) => format!(" {RETRY_AFTER_MARKER}{}ms]", wait.as_millis()),
+        None => String::new(),
+    }
+}
+
+/// Build a structured [`ProviderRefusal`] from an unsuccessful HTTP response.
+pub(crate) async fn refusal_details(label: &str, response: reqwest::Response) -> ProviderRefusal {
     let status = response.status().as_u16();
     let wait = retry_after(response.headers(), SystemTime::now());
     let body = response.text().await.unwrap_or_default();
-    let mut error = format!("{label} returned {status}: {}", said(&body));
-    if let Some(wait) = wait {
-        error.push_str(&format!(" {RETRY_AFTER_MARKER}{}ms]", wait.as_millis()));
+    let message = said(&body);
+    let affordable = affordable_output_tokens(&message);
+    ProviderRefusal {
+        label: label.to_string(),
+        status,
+        message,
+        retry_after: wait,
+        affordable_output_tokens: affordable,
     }
-    error
+}
+
+/// The error an unsuccessful response is reported as: who refused, with what status and what it
+/// said, and how long it asked to be left alone when it said.
+pub(crate) async fn refusal(label: &str, response: reqwest::Response) -> String {
+    refusal_details(label, response).await.to_string()
 }
 
 /// What a refusal's body says, read from the error message services wrap in JSON, with the
@@ -90,11 +138,32 @@ pub fn affordable_output_tokens(error: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// The wait a provider asked for, as [`refusal`] recorded it in an error.
+/// The wait a provider asked for, as `refusal` recorded it in an error.
 pub fn requested_retry_delay(error: &str) -> Option<Duration> {
     let start = error.rfind(RETRY_AFTER_MARKER)? + RETRY_AFTER_MARKER.len();
     let milliseconds = error[start..].strip_suffix("ms]")?.parse::<u64>().ok()?;
     Some(Duration::from_millis(milliseconds))
+}
+
+/// Extract structured retry/affordability metadata from a provider error string.
+///
+/// Centralizes fallback parsing of formatted [`ProviderRefusal`] messages so downstream
+/// crates (such as `micro-agent`) never scrape wire error strings directly.
+pub fn classify_error(error: &str) -> ProviderErrorInfo {
+    let status = error
+        .split("returned ")
+        .nth(1)
+        .map(|rest| {
+            rest.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .and_then(|digits| digits.parse::<u16>().ok());
+    ProviderErrorInfo {
+        status,
+        retry_after: requested_retry_delay(error),
+        affordable_output_tokens: affordable_output_tokens(error),
+    }
 }
 
 #[cfg(test)]

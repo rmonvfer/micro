@@ -1,0 +1,217 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["numpy>=2", "pillow>=12", "usd-core>=25.5"]
+# ///
+"""Convert local T3 device models to SceneKit-readable USDZ resources."""
+
+import argparse
+import hashlib
+import io
+import json
+import shutil
+import struct
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdShade, Vt
+
+MODELS = {
+    "iphone-18-pro": "0e06364b768a9c2b779cc4dc1b0836ec6b8011de390d72e87d756ec9c0a99f9b",
+    "iphone-18-pro-max": "6a38c29b92d47e79cdc99bd193d4ee15e7a52961d0335c4321940ebfe774780d",
+    "ipad-pro-13-m5": "d50acb02311bdb5b29acdfe20bb07aff733cf2f806b86ac13a161d54a532b9ce",
+    "ipad-pro-13-m5-magic-keyboard": "0c6b6babf2fb2666509fca283241cee786a5529464f82a0bc39ddacd45a849a0",
+    "iphone-duo": "a5bc9383d7d3ca33f740b6bc2f777cb7b3d88efc6332d4fc21ddf0d6010f0c1c",
+}
+TYPES = Sdf.ValueTypeNames
+
+
+class Model:
+    def __init__(self, path):
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != MODELS[path.stem]:
+            raise ValueError(f"{path.name} does not match the supported model")
+        json_size = struct.unpack_from("<I", data, 12)[0]
+        self.scene = json.loads(data[20 : 20 + json_size])
+        self.binary = memoryview(data)[28 + json_size :]
+
+    def array(self, index):
+        accessor = self.scene["accessors"][index]
+        view = self.scene["bufferViews"][accessor["bufferView"]]
+        dtype = np.dtype({5121: "u1", 5123: "<u2", 5126: "<f4"}[accessor["componentType"]])
+        width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[accessor["type"]]
+        array = np.ndarray(
+            (accessor["count"], width),
+            dtype=dtype,
+            buffer=self.binary,
+            offset=view.get("byteOffset", 0) + accessor.get("byteOffset", 0),
+            strides=(view.get("byteStride", width * dtype.itemsize), dtype.itemsize),
+        )
+        return (
+            array.astype(np.float32) / np.iinfo(dtype).max if accessor.get("normalized") else array
+        )
+
+    def write_images(self, directory):
+        for index, image in enumerate(self.scene.get("images", [])):
+            view = self.scene["bufferViews"][image["bufferView"]]
+            start = view.get("byteOffset", 0)
+            with Image.open(io.BytesIO(self.binary[start : start + view["byteLength"]])) as source:
+                source.save(directory / f"texture_{index}.png")
+
+
+def material(stage, index, info, textures):
+    path = f"/Device/Materials/Material_{index}"
+    result = UsdShade.Material.Define(stage, path)
+    shader = UsdShade.Shader.Define(stage, f"{path}/Surface")
+    shader.CreateIdAttr("UsdPreviewSurface")
+    result.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+    pbr = info.get("pbrMetallicRoughness", {})
+    color = pbr.get("baseColorFactor", [1, 1, 1, 1])
+    shader.CreateInput("diffuseColor", TYPES.Color3f).Set(Gf.Vec3f(*color[:3]))
+    shader.CreateInput("metallic", TYPES.Float).Set(pbr.get("metallicFactor", 1))
+    shader.CreateInput("roughness", TYPES.Float).Set(pbr.get("roughnessFactor", 1))
+    if info.get("alphaMode") in {"MASK", "BLEND"}:
+        shader.CreateInput("opacity", TYPES.Float).Set(color[3])
+    clearcoat = info.get("extensions", {}).get("KHR_materials_clearcoat", {})
+    shader.CreateInput("clearcoat", TYPES.Float).Set(clearcoat.get("clearcoatFactor", 0))
+    shader.CreateInput("clearcoatRoughness", TYPES.Float).Set(
+        clearcoat.get("clearcoatRoughnessFactor", 0)
+    )
+    if "emissiveFactor" in info:
+        shader.CreateInput("emissiveColor", TYPES.Color3f).Set(Gf.Vec3f(*info["emissiveFactor"]))
+
+    def connect(source, channel, dest, kind, color_space):
+        if source is None:
+            return
+        texture = textures[source["index"]]
+        image = texture.get("extensions", {}).get("EXT_texture_webp", texture)["source"]
+        tex = UsdShade.Shader.Define(stage, f"{path}/Texture_{source['index']}_{color_space}")
+        tex.CreateIdAttr("UsdUVTexture")
+        tex.CreateInput("file", TYPES.Asset).Set(Sdf.AssetPath(f"texture_{image}.png"))
+        tex.CreateInput("sourceColorSpace", TYPES.Token).Set(color_space)
+        if dest == "normal":
+            tex.CreateInput("scale", TYPES.Float4).Set(Gf.Vec4f(2, 2, 2, 1))
+            tex.CreateInput("bias", TYPES.Float4).Set(Gf.Vec4f(-1, -1, -1, 0))
+        elif dest == "diffuseColor":
+            tex.CreateInput("scale", TYPES.Float4).Set(Gf.Vec4f(*color))
+        uv = UsdShade.Shader.Define(stage, f"{path}/Coordinates")
+        uv.CreateIdAttr("UsdPrimvarReader_float2")
+        uv.CreateInput("varname", TYPES.Token).Set("st")
+        tex.CreateInput("st", TYPES.Float2).ConnectToSource(uv.CreateOutput("result", TYPES.Float2))
+        shader.CreateInput(dest, kind).ConnectToSource(
+            tex.CreateOutput(channel, TYPES.Float3 if channel == "rgb" else TYPES.Float)
+        )
+
+    connect(pbr.get("baseColorTexture"), "rgb", "diffuseColor", TYPES.Color3f, "sRGB")
+    if info.get("alphaMode") in {"MASK", "BLEND"}:
+        connect(pbr.get("baseColorTexture"), "a", "opacity", TYPES.Float, "sRGB")
+    connect(pbr.get("metallicRoughnessTexture"), "b", "metallic", TYPES.Float, "raw")
+    connect(pbr.get("metallicRoughnessTexture"), "g", "roughness", TYPES.Float, "raw")
+    connect(info.get("normalTexture"), "rgb", "normal", TYPES.Normal3f, "raw")
+    return result
+
+
+def display_coordinates(name, xy, inner_bounds):
+    low, high = (
+        inner_bounds if name.startswith("inner-display-") else (xy.min(axis=0), xy.max(axis=0))
+    )
+    uv = (xy - low) / (high - low)
+    if name == "cover-display":
+        uv[:, 0] = 1 - uv[:, 0]
+    return uv
+
+
+def convert(source, output, directory):
+    model = Model(source)
+    model.write_images(directory)
+    g = model.scene
+    layer = directory / "device.usdc"
+    stage = Usd.Stage.CreateNew(str(layer))
+    root = UsdGeom.Xform.Define(stage, "/Device")
+    stage.SetDefaultPrim(root.GetPrim())
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1)
+    UsdGeom.Scope.Define(stage, "/Device/Materials")
+    materials = [material(stage, i, m, g.get("textures", [])) for i, m in enumerate(g["materials"])]
+    inner = [
+        model.array(p["attributes"]["POSITION"])[:, :2]
+        for n in g["nodes"]
+        if n.get("name", "").startswith("inner-display-")
+        for p in g["meshes"][n["mesh"]]["primitives"]
+    ]
+    inner_bounds = None
+    scale = 1
+    if inner:
+        points = np.concatenate(inner)
+        inner_bounds = points.min(axis=0), points.max(axis=0)
+        scale = 2.2 / (inner_bounds[1][1] - inner_bounds[0][1])
+
+    def node(index, parent):
+        entry = g["nodes"][index]
+        name = entry["name"]
+        path = f"{parent}/{Tf.MakeValidIdentifier(name)}"
+        UsdGeom.Xform.Define(stage, path)
+        for part, primitive in enumerate(
+            g["meshes"][entry["mesh"]]["primitives"] if "mesh" in entry else []
+        ):
+            mesh = UsdGeom.Mesh.Define(stage, f"{path}/Mesh_{part}")
+            attrs = primitive["attributes"]
+            positions = model.array(attrs["POSITION"])
+            indices = model.array(primitive["indices"]).reshape(-1).astype(np.int32)
+            mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(positions * scale)))
+            mesh.CreateFaceVertexIndicesAttr(Vt.IntArray.FromNumpy(indices))
+            mesh.CreateFaceVertexCountsAttr(Vt.IntArray(len(indices) // 3, 3))
+            mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+            if "NORMAL" in attrs:
+                mesh.CreateNormalsAttr(
+                    Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(model.array(attrs["NORMAL"])))
+                )
+                mesh.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+            uv = None
+            if name in {
+                "device-screen",
+                "cover-display",
+                "inner-display-left",
+                "inner-display-right",
+            }:
+                uv = display_coordinates(name, positions[:, :2], inner_bounds)
+            elif "TEXCOORD_0" in attrs:
+                uv = model.array(attrs["TEXCOORD_0"]).copy()
+                uv[:, 1] = 1 - uv[:, 1]
+            if uv is not None:
+                UsdGeom.PrimvarsAPI(mesh).CreatePrimvar(
+                    "st", TYPES.TexCoord2fArray, UsdGeom.Tokens.vertex
+                ).Set(Vt.Vec2fArray.FromNumpy(np.ascontiguousarray(uv)))
+            UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(materials[primitive["material"]])
+        for child in entry.get("children", []):
+            node(child, path)
+
+    for index in g["scenes"][g.get("scene", 0)]["nodes"]:
+        node(index, "/Device")
+    stage.GetRootLayer().Save()
+    with Sdf.ZipFileWriter.CreateNew(str(output)) as package:
+        package.AddFile(str(layer), layer.name)
+        for texture in sorted(directory.glob("texture_*.png")):
+            package.AddFile(str(texture), texture.name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, help="Local directory containing the five GLB files")
+    parser.add_argument("output", type=Path, help="Native DeviceModels resource directory")
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    for name in MODELS:
+        with tempfile.TemporaryDirectory(dir=args.output) as temp:
+            work = Path(temp).resolve()
+            package = work / f"{name}.usdz"
+            convert(args.source / f"{name}.glb", package, work)
+            package.replace(args.output / package.name)
+    if (args.source / "sources.json").is_file():
+        shutil.copyfile(args.source / "sources.json", args.output / "sources.json")
+
+
+if __name__ == "__main__":
+    main()

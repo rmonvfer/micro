@@ -56,6 +56,7 @@ pub enum Command {
         #[serde(default)]
         id: Option<String>,
         provider: String,
+        #[serde(alias = "modelId")]
         model_id: String,
     },
     CycleModel {
@@ -84,6 +85,8 @@ pub enum Command {
     Compact {
         #[serde(default)]
         id: Option<String>,
+        #[serde(default, alias = "customInstructions")]
+        instructions: Option<String>,
     },
     SetAutoCompaction {
         #[serde(default)]
@@ -111,18 +114,21 @@ pub enum Command {
     SwitchSession {
         #[serde(default)]
         id: Option<String>,
+        #[serde(alias = "sessionPath")]
         session_path: String,
     },
     /// Move the open conversation back to an earlier entry.
     NavigateTree {
         #[serde(default)]
         id: Option<String>,
+        #[serde(alias = "entryId")]
         entry_id: String,
     },
     /// Copy the conversation up to an entry into a session of its own, and carry on in the copy.
     Fork {
         #[serde(default)]
         id: Option<String>,
+        #[serde(alias = "entryId")]
         entry_id: String,
     },
     Clone {
@@ -136,6 +142,16 @@ pub enum Command {
         since: Option<String>,
     },
     GetTree {
+        #[serde(default)]
+        id: Option<String>,
+    },
+    ExportHtml {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default, alias = "outputPath")]
+        output_path: Option<String>,
+    },
+    GetForkMessages {
         #[serde(default)]
         id: Option<String>,
     },
@@ -177,7 +193,7 @@ impl Command {
             | Command::SetThinkingLevel { id, .. }
             | Command::CycleThinkingLevel { id }
             | Command::GetAvailableThinkingLevels { id }
-            | Command::Compact { id }
+            | Command::Compact { id, .. }
             | Command::SetAutoCompaction { id, .. }
             | Command::Bash { id, .. }
             | Command::AbortBash { id }
@@ -188,6 +204,8 @@ impl Command {
             | Command::Clone { id }
             | Command::GetEntries { id, .. }
             | Command::GetTree { id }
+            | Command::ExportHtml { id, .. }
+            | Command::GetForkMessages { id }
             | Command::GetLastAssistantText { id }
             | Command::SetSessionName { id, .. }
             | Command::GetMessages { id }
@@ -222,6 +240,8 @@ impl Command {
             Command::Clone { .. } => "clone",
             Command::GetEntries { .. } => "get_entries",
             Command::GetTree { .. } => "get_tree",
+            Command::ExportHtml { .. } => "export_html",
+            Command::GetForkMessages { .. } => "get_fork_messages",
             Command::GetLastAssistantText { .. } => "get_last_assistant_text",
             Command::SetSessionName { .. } => "set_session_name",
             Command::GetMessages { .. } => "get_messages",
@@ -235,6 +255,7 @@ impl Command {
 pub struct Image {
     /// Base64, which is the shape every provider wants.
     pub data: String,
+    #[serde(alias = "mimeType")]
     pub mime_type: String,
 }
 

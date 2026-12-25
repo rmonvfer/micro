@@ -1,35 +1,119 @@
 
 
 import { modelRegistryFor } from "./host-models.ts";
-import { ask, type Json, wireFor } from "./host-wire.ts";
+import { ask, currentSession, type Json, wireFor } from "./host-wire.ts";
 
-/** Whether a run is in flight, and the controller whose signal is handed out for its duration. */
-const turn = {
-	idle: true,
-	controller: undefined as AbortController | undefined,
-	waiters: [] as Array<() => void>,
-};
+/** What one session is doing, kept apart from every other session this host serves. */
+interface SessionState {
+	/** Whether a run is in flight, and the controller whose signal is handed out for its duration. */
+	turn: { idle: boolean; controller: AbortController | undefined; waiters: Array<() => void> };
+	/** Resolvers waiting for the next `session_start` with a given `reason`. */
+	sessionStarted: Map<string, Array<() => void>>;
+	/** Every tool that exists, as the last snapshot described them. */
+	tools: Json[];
+	/** Every command that can be typed, as the last snapshot described them. */
+	slashCommands: Json[];
+	/** What the last snapshot said the thinking level was. */
+	thinking: string;
+	/** What the last snapshot said the session was called, if anything. */
+	named: string | undefined;
+	/** The tools the model is being offered, as of the last snapshot. */
+	active: string[];
+	/** The real session id, once micro has said which session this attachment is. */
+	sessionId: string | undefined;
+	/** Where this session works. Falls back to where the host was told it runs. */
+	cwd: string | undefined;
+	trusted: boolean | undefined;
+	hasUI: boolean | undefined;
+	worktree: string | undefined;
+}
 
-/** Resolvers waiting for the next `session_start` with a given `reason`. */
-const sessionStarted = new Map<string, Array<() => void>>();
+const states = new Map<string, SessionState>();
+
+function freshState(): SessionState {
+	return {
+		turn: { idle: true, controller: undefined, waiters: [] },
+		sessionStarted: new Map(),
+		tools: [],
+		slashCommands: [],
+		thinking: "off",
+		named: undefined,
+		active: [],
+		sessionId: undefined,
+		cwd: undefined,
+		trusted: undefined,
+		hasUI: undefined,
+		worktree: undefined,
+	};
+}
+
+/** The state of the session the running code is working for. */
+function state(): SessionState {
+	const key = currentSession() ?? "";
+	let found = states.get(key);
+	if (!found) {
+		found = freshState();
+		states.set(key, found);
+	}
+	return found;
+}
+
+/** Start keeping state for a session, with where it works. */
+export function openSession(session: string, message: Json): void {
+	const opened = states.get(session) ?? freshState();
+	opened.cwd = (message.cwd as string | undefined) ?? opened.cwd;
+	opened.trusted = message.trusted === undefined ? opened.trusted : message.trusted === true;
+	opened.hasUI = message.has_ui === undefined ? opened.hasUI : message.has_ui === true;
+	opened.worktree = (message.worktree as string | undefined) ?? opened.worktree;
+	opened.sessionId = (message.session_id as string | undefined) ?? opened.sessionId;
+	states.set(session, opened);
+}
+
+/** Say which real session an attachment is, once micro has made it. */
+export function bindSession(session: string, sessionId: string): void {
+	openSession(session, { session_id: sessionId });
+}
+
+/** Forget a session. */
+export function closeSession(session: string): void {
+	const closed = states.get(session);
+	if (closed) {
+		closed.turn.controller?.abort();
+		for (const resolve of closed.turn.waiters.splice(0)) {
+			resolve();
+		}
+	}
+	states.delete(session);
+}
+
+/** The sessions this host is serving, by the name micro attached them under. */
+export function openSessions(): string[] {
+	return [...states.keys()].filter((key) => key !== "");
+}
+
+/** The real session id of the running code's session, when micro has said. */
+export function sessionIdOf(): string | undefined {
+	return state().sessionId ?? currentSession();
+}
 
 /** Track the run's own state from the lifecycle events micro forwards. */
 export function noted(event: string, payload: Json): void {
+	const mine = state();
 	if (event === "agent_start") {
-		turn.idle = false;
-		turn.controller = new AbortController();
+		mine.turn.idle = false;
+		mine.turn.controller = new AbortController();
 	} else if (event === "agent_settled") {
-		turn.idle = true;
-		turn.controller?.abort();
-		turn.controller = undefined;
-		for (const resolve of turn.waiters.splice(0)) {
+		mine.turn.idle = true;
+		mine.turn.controller?.abort();
+		mine.turn.controller = undefined;
+		for (const resolve of mine.turn.waiters.splice(0)) {
 			resolve();
 		}
 	} else if (event === "session_start") {
 		const reason = payload.reason as string | undefined;
 		if (reason) {
-			const waiting = sessionStarted.get(reason) ?? [];
-			sessionStarted.delete(reason);
+			const waiting = mine.sessionStarted.get(reason) ?? [];
+			mine.sessionStarted.delete(reason);
 			for (const resolve of waiting) {
 				resolve();
 			}
@@ -45,10 +129,11 @@ const SESSION_REPLACEMENT_TIMEOUT_MS = 10_000;
 
 /** Wait for the next `session_start` with this reason, or give up. */
 function waitForSessionStart(reason: string): Promise<boolean> {
+	const mine = state();
 	return new Promise((resolve) => {
-		const waiting = sessionStarted.get(reason) ?? [];
+		const waiting = mine.sessionStarted.get(reason) ?? [];
 		waiting.push(() => resolve(true));
-		sessionStarted.set(reason, waiting);
+		mine.sessionStarted.set(reason, waiting);
 		setTimeout(() => resolve(false), SESSION_REPLACEMENT_TIMEOUT_MS);
 	});
 }
@@ -60,8 +145,23 @@ export const where = { cwd: process.cwd(), hasUI: false, mode: "tui" as string, 
 export function located(message: Json): void {
 	where.cwd = (message.cwd as string) ?? process.cwd();
 	where.hasUI = message.has_ui === true;
-	where.mode = (message.mode as string) ?? "tui";
+	// The desktop app was once called "harness"; extensions see one name for it.
+	const mode = (message.mode as string | undefined) ?? "tui";
+	where.mode = mode === "harness" ? "gui" : mode;
 	where.trusted = message.trusted === true;
+}
+
+/** Where the running code's session works. */
+export function cwd(): string {
+	return state().cwd ?? where.cwd;
+}
+
+export function trusted(): boolean {
+	return state().trusted ?? where.trusted;
+}
+
+export function hasUI(): boolean {
+	return state().hasUI ?? where.hasUI;
 }
 
 /** How long `snapshot` waits for micro before giving a call the empty answer instead. */
@@ -69,69 +169,55 @@ const SNAPSHOT_TIMEOUT_MS = 2_000;
 
 
 export async function snapshot(commandContext: boolean): Promise<Json> {
+	const mine = state();
 	const asked = ask({ type: "request", request: "get_context", commandContext });
 	const gaveUp = new Promise<Json>((resolve) => {
 		setTimeout(() => resolve({}), SNAPSHOT_TIMEOUT_MS);
 	});
 	const answer = await Promise.race([asked, gaveUp]);
 	if (Array.isArray(answer.activeTools)) {
-		active = answer.activeTools as string[];
+		mine.active = answer.activeTools as string[];
 	}
 	if (typeof answer.thinkingLevel === "string") {
-		thinking = answer.thinkingLevel;
+		mine.thinking = answer.thinkingLevel;
 	}
-	
+
 	if ("sessionName" in answer) {
-		named = typeof answer.sessionName === "string" ? answer.sessionName : undefined;
+		mine.named = typeof answer.sessionName === "string" ? answer.sessionName : undefined;
 	}
 	if (Array.isArray(answer.allTools)) {
-		tools = answer.allTools as Json[];
+		mine.tools = answer.allTools as Json[];
 	}
 	if (Array.isArray(answer.commands)) {
-		slashCommands = answer.commands as Json[];
+		mine.slashCommands = answer.commands as Json[];
 	}
 	return answer;
 }
 
-/** Every tool that exists, as the last snapshot described them. */
-let tools: Json[] = [];
-
-/** Every command that can be typed, as the last snapshot described them. */
-let slashCommands: Json[] = [];
-
 export function allTools(): Json[] {
-	return tools;
+	return state().tools;
 }
 
 export function commands(): Json[] {
-	return slashCommands;
+	return state().slashCommands;
 }
 
-/** What the last snapshot said the thinking level was. */
-let thinking = "off";
-
-/** What the last snapshot said the session was called, if anything. */
-let named: string | undefined;
-
 export function thinkingLevel(): string {
-	return thinking;
+	return state().thinking;
 }
 
 export function sessionName(): string | undefined {
-	return named;
+	return state().named;
 }
-
-/** The tools the model is being offered, as of the last snapshot. */
-let active: string[] = [];
 
 /** The tool names the last snapshot reported. */
 export function activeTools(): string[] {
-	return active;
+	return state().active;
 }
 
 
 export function noteActiveTools(names: string[]): void {
-	active = [...names];
+	state().active = [...names];
 }
 
 
@@ -234,21 +320,26 @@ export async function contextFor(ui: Json, extension: string, commandContext = f
 export function contextFrom(now: Json, ui: Json, extension: string, commandContext = false): Json {
 	const { ask, send } = wireFor(extension);
 	const model = now.model as Json | undefined;
+	const mine = state();
 
 	const context: Json = {
 		ui,
 		mode: where.mode,
-		hasUI: where.hasUI,
-		cwd: where.cwd,
+		hasUI: hasUI(),
+		cwd: cwd(),
+		// Which session this is, since one host serves many, and where it works.
+		sessionId: sessionIdOf(),
+		projectRoot: cwd(),
+		worktreePath: mine.worktree,
 		model,
 		thinkingLevel: now.thinkingLevel,
 		modelRegistry: modelRegistryFor(extension),
 
 		scopedModels: (now.scopedModels as Json[] | undefined) ?? [],
 		sessionManager: sessionManagerFor(now.session as Json | undefined),
-		isProjectTrusted: (): boolean => where.trusted,
-		isIdle: (): boolean => turn.idle,
-		signal: turn.controller?.signal,
+		isProjectTrusted: (): boolean => trusted(),
+		isIdle: (): boolean => mine.turn.idle,
+		signal: mine.turn.controller?.signal,
 		
 		abort: (): void => {
 			send({ type: "action", action: "abort" });
@@ -269,20 +360,20 @@ export function contextFrom(now: Json, ui: Json, extension: string, commandConte
 	
 	if (commandContext) {
 		context.waitForIdle = (): Promise<void> => {
-			if (turn.idle) {
+			if (mine.turn.idle) {
 				return Promise.resolve();
 			}
 			return new Promise((resolve) => {
-				turn.waiters.push(resolve);
+				mine.turn.waiters.push(resolve);
 			});
 		};
 		
 		const systemPromptOptions = (now.systemPromptOptions as Json | undefined) ?? {};
-		context.getSystemPromptOptions = (): Json => ({ cwd: where.cwd, ...systemPromptOptions });
+		context.getSystemPromptOptions = (): Json => ({ cwd: cwd(), ...systemPromptOptions });
 		context.newSession = async (options?: Json): Promise<Json> => {
-			
 			return replaceSession(
 				ui,
+				extension,
 				"new",
 				{ type: "request", request: "new_session" },
 				options?.withSession as ((ctx: Json) => Promise<void>) | undefined,

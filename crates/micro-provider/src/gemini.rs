@@ -16,6 +16,7 @@ use serde_json::Value;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+#[cfg(test)]
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
@@ -96,11 +97,7 @@ impl Provider for Gemini {
         context: Context,
         api_key: String,
     ) -> UnboundedReceiver<StreamEvent> {
-        let payload = match self.request_payload(&model, &context, &api_key) {
-            Ok(payload) => payload,
-            Err(error) => return crate::error_stream(error),
-        };
-        self.stream_prepared(model, context, api_key, payload)
+        crate::stream_with_payload(self, model, context, api_key)
     }
 
     fn stream_prepared(
@@ -110,15 +107,14 @@ impl Provider for Gemini {
         api_key: String,
         payload: Value,
     ) -> UnboundedReceiver<StreamEvent> {
-        let (sender, receiver) = mpsc::unbounded_channel();
         let client = self.client.clone();
         let backend = self.backend;
 
         let counter = Arc::clone(&self.next_call);
         counter.fetch_max(tool_calls_so_far(&context.messages), Ordering::Relaxed);
 
-        tokio::spawn(async move {
-            if let Err(message) = run(Run {
+        crate::spawn_stream(move |sender| async move {
+            run(Run {
                 client,
                 backend,
                 model,
@@ -129,12 +125,7 @@ impl Provider for Gemini {
                 sender: &sender,
             })
             .await
-            {
-                let _ = sender.send(StreamEvent::Error { message });
-            }
-        });
-
-        receiver
+        })
     }
 
     fn payload(&self, model: &Model, context: &Context) -> Value {
@@ -219,9 +210,16 @@ async fn run(request: Run<'_>) -> Result<(), String> {
     }
 
     let mut state = Accumulator::new(&model, next_call);
-    read_sse(response, |event| state.handle(event, sender))
-        .await
-        .map_err(|error| format!("gemini stream failed: {error}"))?;
+    read_sse(response, |event| {
+        state.handle(event, sender);
+        if state.finished || sender.is_closed() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    })
+    .await
+    .map_err(|error| format!("gemini stream failed: {error}"))?;
 
     if !state.finished {
         state.finish(sender);
@@ -515,7 +513,7 @@ impl Accumulator {
 
     /// `promptTokenCount` already includes the cached prefix.
     fn read_usage(&mut self, metadata: &Value) {
-        let count = |key: &str| metadata.get(key).and_then(Value::as_u64).unwrap_or(0) as u32;
+        let count = |key: &str| metadata.get(key).and_then(Value::as_u64).unwrap_or(0);
 
         let cached = count("cachedContentTokenCount");
         self.usage.cache_read = cached;
@@ -750,10 +748,7 @@ fn image_parts(blocks: &[ContentBlock]) -> Vec<Value> {
 fn join_text(blocks: &[ContentBlock]) -> String {
     blocks
         .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
+        .filter_map(ContentBlock::provider_text)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -915,7 +910,7 @@ fn level_for(model: &Model) -> String {
         micro_types::ThinkingLevel::Medium => "MEDIUM",
         micro_types::ThinkingLevel::High => "HIGH",
         micro_types::ThinkingLevel::XHigh => "HIGH",
-        micro_types::ThinkingLevel::Max => "HIGH",
+        micro_types::ThinkingLevel::Max | micro_types::ThinkingLevel::Ultra => "HIGH",
     }
     .to_string()
 }

@@ -4,6 +4,7 @@
 
 use crate::oauth::Challenge;
 use async_trait::async_trait;
+use base64::Engine as _;
 use futures::StreamExt as _;
 use serde_json::json;
 use serde_json::Value;
@@ -82,6 +83,18 @@ pub trait Transport: Send + Sync {
     /// Deliver one message. Whatever the server says back arrives on the incoming channel.
     async fn send(&self, message: &Value) -> Result<(), TransportError>;
 
+    /// Deliver a long-lived subscription, ending when the connection closes.
+    async fn listen(&self, message: &Value) -> Result<(), TransportError> {
+        self.send(message).await?;
+        std::future::pending().await
+    }
+
+    async fn cancel_listen(&self, id: u64) {
+        let _ = self.send(&json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id },
+        })).await;
+    }
+
     /// The protocol revision the handshake settled on.
     fn set_protocol_version(&self, version: &str) {
         let _ = version;
@@ -158,7 +171,7 @@ impl StdioTransport {
             let mut lines = tokio::io::BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some((log, server)) = &log {
-                    log.stderr(server, &line);
+                    log.stderr_async(server, &line).await;
                 }
                 let mut tail = writing
                     .lock()
@@ -282,17 +295,49 @@ impl Drop for HttpTransport {
 #[async_trait]
 impl Transport for HttpTransport {
     async fn send(&self, message: &Value) -> Result<(), TransportError> {
+        let stateless = self.shared.is_stateless();
+        let method = message.get("method").and_then(Value::as_str);
         let response = self
             .shared
             .authorized(reqwest::Method::POST, |request| {
-                request
+                let mut request = request
                     .header("Accept", "application/json, text/event-stream")
                     .header("Content-Type", "application/json")
-                    .body(message.to_string())
+                    .body(message.to_string());
+                if stateless {
+                    if let Some(method) = method {
+                        request = request.header("Mcp-Method", method);
+                    }
+                    let name = match method {
+                        Some("tools/call" | "prompts/get") => message.pointer("/params/name"),
+                        Some("resources/read") => message.pointer("/params/uri"),
+                        _ => None,
+                    };
+                    if let Some(name) = name.and_then(Value::as_str) {
+                        request = request.header("Mcp-Name", encode_header_value(name));
+                    }
+                }
+                request
             })
             .await?;
+        if method == Some("initialize")
+            && response.status() == reqwest::StatusCode::BAD_REQUEST
+            && content_type(&response).as_deref() == Some("application/json")
+        {
+            if let Ok(rejection) = response.json::<Value>().await {
+                if rejection.get("id").is_some() && rejection.get("error").is_some() {
+                    let _ = self.shared.incoming.send(rejection);
+                    return Ok(());
+                }
+            }
+            return Err(TransportError::Other(
+                "invalid MCP initialize rejection".to_string(),
+            ));
+        }
         let response = self.shared.checked(response).await?;
-        self.shared.capture_session(&response);
+        if !stateless {
+            self.shared.capture_session(&response);
+        }
 
         let request_id = message
             .get("id")
@@ -342,12 +387,66 @@ impl Transport for HttpTransport {
         }
     }
 
+    async fn listen(&self, message: &Value) -> Result<(), TransportError> {
+        let message_id = &message["id"];
+        let response = self
+            .shared
+            .authorized(reqwest::Method::POST, |request| {
+                request
+                    .header("Accept", "text/event-stream, application/json")
+                    .header("Content-Type", "application/json")
+                    .header("Mcp-Method", "subscriptions/listen")
+                    .body(message.to_string())
+            })
+            .await?;
+        let response = self.shared.checked(response).await?;
+        if content_type(&response).as_deref() != Some("text/event-stream") {
+            return Err(TransportError::Other(
+                "MCP subscription requires an event stream".into(),
+            ));
+        }
+        let ended = self.shared.read_events(response, &mut None, |_| {}).await;
+        let message = ended
+            .err()
+            .unwrap_or_else(|| "MCP subscription stream closed".into());
+        self.shared
+            .incoming
+            .send(json!({
+                "jsonrpc": "2.0", "id": message_id, "error": { "code": -32603, "message": message },
+            }))
+            .map_err(|_| TransportError::Closed)?;
+        // Let the client observe the end after all preceding notifications on the same channel.
+        std::future::pending().await
+    }
+
+    async fn cancel_listen(&self, _: u64) {}
+
     fn set_protocol_version(&self, version: &str) {
         *lock(&self.shared.protocol) = Some(version.to_string());
+        if version == crate::STATELESS_PROTOCOL_VERSION {
+            *lock(&self.shared.session) = None;
+        }
     }
 }
 
+fn encode_header_value(value: &str) -> String {
+    if value.trim() == value
+        && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+        && !(value.starts_with("=?base64?") && value.ends_with("?="))
+    {
+        return value.to_string();
+    }
+    format!(
+        "=?base64?{}?=",
+        base64::engine::general_purpose::STANDARD.encode(value)
+    )
+}
+
 impl HttpShared {
+    fn is_stateless(&self) -> bool {
+        lock(&self.protocol).as_deref() == Some(crate::STATELESS_PROTOCOL_VERSION)
+    }
+
     /// Send a request with the session, protocol and credential headers. A refusal the
     /// authorizer can act on is handed to it once, and the request sent again.
     async fn authorized(
@@ -467,6 +566,9 @@ impl HttpShared {
             };
             if received {
                 attempt = 0;
+            }
+            if self.is_stateless() {
+                break reason;
             }
             let Some(resume_from) = last_event_id.clone() else {
                 break reason;

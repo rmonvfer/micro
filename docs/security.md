@@ -76,6 +76,8 @@ Those processes and actions run with the permissions of the user who started mic
 
 A project's `.micro/mcp.json` cannot send a provider credential to a server with `auth.provider`; only the global `mcp.json` and extensions with the `mcp_servers` capability can. Review that capability in project extensions before trusting the project.
 
+Plugin packages also declare scoped capabilities (`harness_read`, `harness_control`, `storage`, `gui`, `network:<domain>`, and `auth:<provider>`); see [Unified TUI & GUI Plugins](plugins.md#capabilities--sandboxing).
+
 ## Recorded decisions
 
 Sandbox refusals and extension capability crossings are recorded in the session ledger. Export it with:

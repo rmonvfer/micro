@@ -21,6 +21,18 @@ use ratatui::style::Color;
 use ratatui::style::Modifier;
 use ratatui::style::Style;
 
+static PACKAGE_THEMES: std::sync::LazyLock<
+    std::sync::RwLock<std::collections::BTreeMap<String, Theme>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn parsed_color(parsed: &custom::Parsed, token: &str) -> Option<Color> {
+    parsed
+        .colors
+        .iter()
+        .find(|(name, _)| name == token)
+        .map(|(_, color)| *color)
+}
+
 /// Declares the token set once, so the struct fields, the wire names, and the lookup can never
 /// drift apart.
 macro_rules! tokens {
@@ -253,9 +265,16 @@ impl Theme {
     /// A theme the user wrote, read from the themes directory.
     pub fn from_user_file(name: &str) -> Result<Self, String> {
         let path = custom::path_for(name).ok_or_else(|| format!("invalid theme name: {name}"))?;
-        let contents = std::fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        Theme::from_json(&contents)
+        match std::fs::read_to_string(&path) {
+            Ok(contents) => Theme::from_json(&contents),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => PACKAGE_THEMES
+                .read()
+                .unwrap_or_else(|lock| lock.into_inner())
+                .get(name)
+                .copied()
+                .ok_or_else(|| format!("unknown theme: {name}")),
+            Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+        }
     }
 
     /// A theme parsed from the schema's JSON shape. Its appearance is what the file says, or else
@@ -283,11 +302,41 @@ impl Theme {
             TerminalTheme::Light => Theme::light(),
         };
         Ok(Theme {
-            surface: fallback.surface,
-            status: fallback.status,
-            info_bg: fallback.info_bg,
+            surface: parsed_color(&parsed, "cardBg").unwrap_or(fallback.surface),
+            status: parsed_color(&parsed, "pageBg").unwrap_or(fallback.status),
+            info_bg: parsed_color(&parsed, "infoBg").unwrap_or(fallback.info_bg),
             ..Theme::build("custom", appearance, lookup, |_| Color::Reset)
         })
+    }
+
+    pub fn load_package_themes(paths: &[std::path::PathBuf]) {
+        let themes = paths
+            .iter()
+            .filter_map(|path| {
+                let text = std::fs::read_to_string(path).ok()?;
+                Some((
+                    Self::user_theme_name(&text).ok()?,
+                    Self::from_json(&text).ok()?,
+                ))
+            })
+            .collect();
+        *PACKAGE_THEMES
+            .write()
+            .unwrap_or_else(|lock| lock.into_inner()) = themes;
+    }
+
+    pub fn token_rgb(&self, name: &str) -> Option<(u8, u8, u8)> {
+        let color = match name {
+            "cardBg" => self.surface,
+            "pageBg" => self.status,
+            "infoBg" => self.info_bg,
+            _ => self.token(name)?,
+        };
+        match color {
+            Color::Rgb(r, g, b) => Some((r, g, b)),
+            Color::Indexed(index) => Some(ansi256_to_rgb(index)),
+            _ => None,
+        }
     }
 
     /// The name of the theme a file declares, without loading it as a palette.

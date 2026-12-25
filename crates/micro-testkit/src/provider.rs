@@ -23,6 +23,8 @@ pub struct Turn {
     content: Vec<ContentBlock>,
     stop_reason: Option<StopReason>,
     usage: Usage,
+    charged: Option<f64>,
+    pacing: Option<std::time::Duration>,
     /// Set for a turn that terminates with [`StreamEvent::Error`] instead of `Done`.
     failure: Option<String>,
     emit_start: bool,
@@ -176,6 +178,18 @@ impl Turn {
         self
     }
 
+    /// Record the provider-reported dollar charge on this turn's [`AssistantMessage`].
+    pub fn with_charged(mut self, charged: f64) -> Self {
+        self.charged = Some(charged);
+        self
+    }
+
+    /// Pace event delivery asynchronously by sleeping `delay` before each event.
+    pub fn with_pacing(mut self, delay: std::time::Duration) -> Self {
+        self.pacing = Some(delay);
+        self
+    }
+
     fn take_index(&mut self) -> usize {
         let index = self.next_index;
         self.next_index += 1;
@@ -196,7 +210,11 @@ impl Turn {
         })
     }
 
-    fn into_events(self, provider: &str, model: &str) -> Vec<StreamEvent> {
+    fn into_events(
+        self,
+        provider: &str,
+        model: &str,
+    ) -> (Vec<StreamEvent>, Option<std::time::Duration>) {
         let mut events = Vec::with_capacity(self.events.len() + 2);
         if self.emit_start {
             events.push(StreamEvent::Start);
@@ -209,7 +227,7 @@ impl Turn {
             },
             None => StreamEvent::Done {
                 message: AssistantMessage {
-                    charged: None,
+                    charged: self.charged,
                     content: self.content.clone(),
                     provider: provider.to_string(),
                     model: model.to_string(),
@@ -220,7 +238,7 @@ impl Turn {
                 },
             },
         });
-        events
+        (events, self.pacing)
     }
 }
 
@@ -420,16 +438,33 @@ impl Provider for FakeProvider {
             });
 
         let turn = self.inner.turns.lock().expect("turns lock").pop_front();
-        let events = match turn {
+        let (events, pacing) = match turn {
             Some(turn) => turn.into_events(&self.inner.name, &model.id),
-            None => vec![StreamEvent::Error {
-                message: FakeProvider::EXHAUSTED.to_string(),
-            }],
+            None => (
+                vec![StreamEvent::Error {
+                    message: FakeProvider::EXHAUSTED.to_string(),
+                }],
+                None,
+            ),
         };
 
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        for event in events {
-            let _ = sender.send(event);
+        match pacing {
+            Some(delay) => {
+                tokio::spawn(async move {
+                    for event in events {
+                        tokio::time::sleep(delay).await;
+                        if sender.send(event).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            None => {
+                for event in events {
+                    let _ = sender.send(event);
+                }
+            }
         }
         receiver
     }

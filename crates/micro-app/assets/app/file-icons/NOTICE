@@ -1,0 +1,15 @@
+File icon artwork and matching rules are adapted from T3 Code, commit
+d08758f8ebe2ba37a461a9ec578ee4f602f96e41, apps/web/src/pierre-icons.ts
+and apps/web/src/components/chat/PierreEntryIcon.tsx. See LICENSE-t3code.
+
+The complete file tree icon set, disclosure chevron and filename rules are
+from @pierre/trees 1.0.0 by The Pierre Computer Company. See
+LICENSE-pierre-trees and NOTICE-pierre-trees. Pierre VS Code Icons versions
+0.0.9 and 0.0.10 are licensed under MIT. See LICENSE-pierre-icons.
+
+T3's custom file symbols include artwork by Lucide Icons and Contributors
+(see LICENSE-lucide) and language logos from Simple Icons (see
+LICENSE-simple-icons). Logos remain the property of their respective owners.
+
+Micro extracts the sprite symbols into standalone SVG masks and applies
+their light and dark colors in the native renderer.

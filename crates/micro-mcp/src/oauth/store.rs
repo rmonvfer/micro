@@ -116,11 +116,26 @@ impl ServerCredentials {
         self.store.read().remove(&self.key)
     }
 
+    pub async fn load_async(&self) -> Option<StoredState> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.load())
+            .await
+            .ok()
+            .flatten()
+    }
+
     pub fn save(&self, state: StoredState) -> std::io::Result<()> {
         let key = self.key.clone();
         self.store.mutate(move |states| {
             states.insert(key, state);
         })
+    }
+
+    pub async fn save_async(&self, state: StoredState) -> std::io::Result<()> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.save(state))
+            .await
+            .map_err(std::io::Error::other)?
     }
 
     /// Forget the server's credentials. Says whether there were any.
@@ -145,9 +160,7 @@ impl ServerCredentials {
             .store
             .path
             .with_file_name(format!("mcp-auth-refresh-{hash}"));
-        tokio::task::spawn_blocking(move || FileLock::acquire(&target))
-            .await
-            .map_err(std::io::Error::other)?
+        FileLock::acquire_async(target).await
     }
 }
 

@@ -17,6 +17,7 @@ use micro_types::ThinkingLevel;
 use micro_types::Usage;
 use serde_json::json;
 use serde_json::Value;
+#[cfg(test)]
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
@@ -65,11 +66,7 @@ impl crate::Provider for Bedrock {
         context: Context,
         api_key: String,
     ) -> UnboundedReceiver<StreamEvent> {
-        let payload = match self.request_payload(&model, &context, &api_key) {
-            Ok(payload) => payload,
-            Err(error) => return crate::error_stream(error),
-        };
-        self.stream_prepared(model, context, api_key, payload)
+        crate::stream_with_payload(self, model, context, api_key)
     }
 
     fn stream_prepared(
@@ -79,16 +76,10 @@ impl crate::Provider for Bedrock {
         api_key: String,
         payload: Value,
     ) -> UnboundedReceiver<StreamEvent> {
-        let (sender, receiver) = mpsc::unbounded_channel();
         let client = self.client.clone();
-
-        tokio::spawn(async move {
-            if let Err(message) = run(client, model, context, api_key, payload, &sender).await {
-                let _ = sender.send(StreamEvent::Error { message });
-            }
-        });
-
-        receiver
+        crate::spawn_stream(move |sender| async move {
+            run(client, model, context, api_key, payload, &sender).await
+        })
     }
 
     fn payload(&self, model: &Model, context: &Context) -> Value {
@@ -361,7 +352,10 @@ fn thinking_fields(model: &Model) -> Option<Value> {
             ThinkingLevel::Off | ThinkingLevel::Minimal => 1_024,
             ThinkingLevel::Low => 2_048,
             ThinkingLevel::Medium => 8_192,
-            ThinkingLevel::High | ThinkingLevel::XHigh | ThinkingLevel::Max => 16_384,
+            ThinkingLevel::High
+            | ThinkingLevel::XHigh
+            | ThinkingLevel::Max
+            | ThinkingLevel::Ultra => 16_384,
         };
         let budget = budget.min(model.max_tokens.saturating_sub(MIN_ANSWER_TOKENS));
         json!({
@@ -423,6 +417,7 @@ fn user_content(content: &[ContentBlock]) -> Vec<Value> {
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text { text } => Some(json!({ "text": text })),
+            ContentBlock::File { attachment } => Some(json!({ "text": attachment.reference() })),
             ContentBlock::Image { data, mime_type } => Some(json!({
                 "image": {
                     "format": mime_type.rsplit('/').next().unwrap_or("png"),
@@ -499,13 +494,26 @@ struct OpenReasoning {
     redacted: Vec<u8>,
 }
 
+/// A tool call currently streaming.
+struct OpenTool {
+    /// Position of this tool call inside `Accumulator::blocks`.
+    position: usize,
+    id: String,
+    name: String,
+    arguments: String,
+}
+
 /// Builds the answer as the frames arrive.
 struct Accumulator {
     provider: String,
     model_id: String,
     blocks: Vec<ContentBlock>,
+    /// Whether `StreamEvent::Start` has already been emitted.
+    started: bool,
+    /// Position of the text block currently streaming, if any.
+    open_text: Option<usize>,
     /// The tool call currently being streamed, with its arguments so far as text.
-    open_tool: Option<(usize, String, String, String)>,
+    open_tool: Option<OpenTool>,
     open_reasoning: Option<OpenReasoning>,
     usage: Usage,
     stop_reason: StopReason,
@@ -518,11 +526,20 @@ impl Accumulator {
             provider: model.provider.clone(),
             model_id: model.id.clone(),
             blocks: Vec::new(),
+            started: false,
+            open_text: None,
             open_tool: None,
             open_reasoning: None,
             usage: Usage::default(),
             stop_reason: StopReason::Stop,
             finished: false,
+        }
+    }
+
+    fn ensure_started(&mut self, sender: &UnboundedSender<StreamEvent>) {
+        if !self.started {
+            self.started = true;
+            let _ = sender.send(StreamEvent::Start);
         }
     }
 
@@ -534,43 +551,58 @@ impl Accumulator {
             &serde_json::json!({ event_type: event }),
         );
         match event_type {
+            "messageStart" => self.ensure_started(sender),
             "contentBlockStart" => {
                 if let Some(tool) = event.pointer("/start/toolUse") {
-                    self.close_reasoning(sender);
-                    let index = event
-                        .get("contentBlockIndex")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as usize;
-                    self.open_tool = Some((
-                        index,
-                        tool.get("toolUseId")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
-                        tool.get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
-                        String::new(),
-                    ));
+                    self.ensure_started(sender);
+                    self.close_open_blocks(sender);
+                    let id = tool
+                        .get("toolUseId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let name = tool
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let position = self.blocks.len();
+                    self.blocks.push(ContentBlock::ToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: Value::Object(Default::default()),
+                        signature: None,
+                    });
+                    let _ = sender.send(StreamEvent::ToolCallStart {
+                        index: position,
+                        id: id.clone(),
+                        name: name.clone(),
+                    });
+                    self.open_tool = Some(OpenTool {
+                        position,
+                        id,
+                        name,
+                        arguments: String::new(),
+                    });
                 }
             }
             "contentBlockDelta" => {
                 if let Some(text) = event.pointer("/delta/text").and_then(Value::as_str) {
-                    self.close_reasoning(sender);
-                    let _ = sender.send(StreamEvent::TextDelta {
-                        index: self.blocks.len(),
-                        delta: text.to_string(),
-                    });
-                    self.push_text(text);
+                    self.ensure_started(sender);
+                    self.push_text(text, sender);
                 } else if let Some(partial) = event
                     .pointer("/delta/toolUse/input")
                     .and_then(Value::as_str)
                 {
-                    if let Some((_, _, _, arguments)) = self.open_tool.as_mut() {
-                        arguments.push_str(partial);
+                    if let Some(open) = self.open_tool.as_mut() {
+                        open.arguments.push_str(partial);
+                        let _ = sender.send(StreamEvent::ToolCallDelta {
+                            index: open.position,
+                            delta: partial.to_string(),
+                        });
                     }
                 } else if let Some(reasoning) = event.pointer("/delta/reasoningContent") {
+                    self.ensure_started(sender);
                     let content_index = event
                         .get("contentBlockIndex")
                         .and_then(Value::as_u64)
@@ -580,10 +612,12 @@ impl Accumulator {
             }
             "contentBlockStop" => self.close_open_blocks(sender),
             "messageStop" => {
+                self.ensure_started(sender);
                 self.close_open_blocks(sender);
                 self.stop_reason = stop_reason(event.get("stopReason").and_then(Value::as_str));
             }
             "metadata" => {
+                self.ensure_started(sender);
                 if let Some(usage) = event.get("usage") {
                     self.usage = read_usage(usage);
                 }
@@ -597,11 +631,40 @@ impl Accumulator {
         }
     }
 
-    fn push_text(&mut self, text: &str) {
-        match self.blocks.last_mut() {
-            Some(ContentBlock::Text { text: existing }) => existing.push_str(text),
-            _ => self.blocks.push(ContentBlock::text(text)),
+    fn push_text(&mut self, text: &str, sender: &UnboundedSender<StreamEvent>) {
+        self.close_reasoning(sender);
+        self.close_tool(sender);
+        let position = match self.open_text {
+            Some(position) => position,
+            None => {
+                let position = self.blocks.len();
+                self.blocks.push(ContentBlock::text(""));
+                self.open_text = Some(position);
+                let _ = sender.send(StreamEvent::TextStart { index: position });
+                position
+            }
+        };
+        if let Some(ContentBlock::Text { text: existing }) = self.blocks.get_mut(position) {
+            existing.push_str(text);
         }
+        let _ = sender.send(StreamEvent::TextDelta {
+            index: position,
+            delta: text.to_string(),
+        });
+    }
+
+    fn close_text(&mut self, sender: &UnboundedSender<StreamEvent>) {
+        let Some(position) = self.open_text.take() else {
+            return;
+        };
+        let text = match self.blocks.get(position) {
+            Some(ContentBlock::Text { text }) => text.clone(),
+            _ => String::new(),
+        };
+        let _ = sender.send(StreamEvent::TextEnd {
+            index: position,
+            text,
+        });
     }
 
     /// Adds one reasoning delta: readable text, a piece of its signature, or encrypted reasoning.
@@ -686,20 +749,30 @@ impl Accumulator {
 
     /// Finish every block still streaming.
     fn close_open_blocks(&mut self, sender: &UnboundedSender<StreamEvent>) {
+        self.close_text(sender);
         self.close_reasoning(sender);
-        self.close_tool();
+        self.close_tool(sender);
     }
 
     /// Finish whatever tool call was streaming, if one was.
-    fn close_tool(&mut self) {
-        let Some((_, id, name, arguments)) = self.open_tool.take() else {
+    fn close_tool(&mut self, sender: &UnboundedSender<StreamEvent>) {
+        let Some(open) = self.open_tool.take() else {
             return;
         };
-        self.blocks.push(ContentBlock::ToolCall {
-            id,
-            name,
-            arguments: parse_arguments(&arguments),
-            signature: None,
+        let arguments = parse_arguments(&open.arguments);
+        if let Some(block) = self.blocks.get_mut(open.position) {
+            *block = ContentBlock::ToolCall {
+                id: open.id.clone(),
+                name: open.name.clone(),
+                arguments: arguments.clone(),
+                signature: None,
+            };
+        }
+        let _ = sender.send(StreamEvent::ToolCallEnd {
+            index: open.position,
+            id: open.id,
+            name: open.name,
+            arguments,
         });
     }
 
@@ -727,7 +800,7 @@ fn stop_reason(reason: Option<&str>) -> StopReason {
 }
 
 fn read_usage(usage: &Value) -> Usage {
-    let count = |name: &str| usage.get(name).and_then(Value::as_u64).unwrap_or(0) as u32;
+    let count = |name: &str| usage.get(name).and_then(Value::as_u64).unwrap_or(0);
     Usage {
         input: count("inputTokens"),
         output: count("outputTokens"),
@@ -1200,11 +1273,105 @@ mod tests {
                 ContentBlock::text("Answer"),
             ]
         );
-        assert_eq!(events[0], StreamEvent::ThinkingStart { index: 0 });
+        assert_eq!(events[0], StreamEvent::Start);
+        assert_eq!(events[1], StreamEvent::ThinkingStart { index: 0 });
         assert!(events.contains(&StreamEvent::ThinkingEnd {
             index: 0,
             thinking: "Let me think.".into(),
         }));
+        assert!(events.contains(&StreamEvent::TextStart { index: 1 }));
+        assert!(events.contains(&StreamEvent::TextDelta {
+            index: 1,
+            delta: "Answer".into(),
+        }));
+        assert!(events.contains(&StreamEvent::TextEnd {
+            index: 1,
+            text: "Answer".into(),
+        }));
+    }
+
+    #[test]
+    fn text_and_tool_calls_emit_full_lifecycle_with_stable_indices() {
+        let (message, events) = stream(&[
+            json!({ "messageStart": { "role": "assistant" } }),
+            json!({ "contentBlockDelta": { "contentBlockIndex": 0, "delta": { "text": "Hello " } } }),
+            json!({ "contentBlockDelta": { "contentBlockIndex": 0, "delta": { "text": "world" } } }),
+            json!({ "contentBlockStop": { "contentBlockIndex": 0 } }),
+            json!({ "contentBlockStart": { "contentBlockIndex": 1, "start": { "toolUse": { "toolUseId": "call_1", "name": "read" } } } }),
+            json!({ "contentBlockDelta": { "contentBlockIndex": 1, "delta": { "toolUse": { "input": "{\"path\":" } } } }),
+            json!({ "contentBlockDelta": { "contentBlockIndex": 1, "delta": { "toolUse": { "input": "\"a.rs\"}" } } } }),
+            json!({ "contentBlockStop": { "contentBlockIndex": 1 } }),
+            json!({ "messageStop": { "stopReason": "tool_use" } }),
+            json!({ "metadata": { "usage": { "inputTokens": 10, "outputTokens": 5 } } }),
+        ]);
+
+        assert_eq!(
+            message.content,
+            vec![
+                ContentBlock::text("Hello world"),
+                ContentBlock::ToolCall {
+                    id: "call_1".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "a.rs" }),
+                    signature: None,
+                },
+            ]
+        );
+        assert_eq!(events[0], StreamEvent::Start);
+        assert_eq!(events[1], StreamEvent::TextStart { index: 0 });
+        assert_eq!(
+            events[2],
+            StreamEvent::TextDelta {
+                index: 0,
+                delta: "Hello ".into()
+            }
+        );
+        assert_eq!(
+            events[3],
+            StreamEvent::TextDelta {
+                index: 0,
+                delta: "world".into()
+            }
+        );
+        assert_eq!(
+            events[4],
+            StreamEvent::TextEnd {
+                index: 0,
+                text: "Hello world".into()
+            }
+        );
+        assert_eq!(
+            events[5],
+            StreamEvent::ToolCallStart {
+                index: 1,
+                id: "call_1".into(),
+                name: "read".into()
+            }
+        );
+        assert_eq!(
+            events[6],
+            StreamEvent::ToolCallDelta {
+                index: 1,
+                delta: "{\"path\":".into()
+            }
+        );
+        assert_eq!(
+            events[7],
+            StreamEvent::ToolCallDelta {
+                index: 1,
+                delta: "\"a.rs\"}".into()
+            }
+        );
+        assert_eq!(
+            events[8],
+            StreamEvent::ToolCallEnd {
+                index: 1,
+                id: "call_1".into(),
+                name: "read".into(),
+                arguments: json!({ "path": "a.rs" })
+            }
+        );
+        assert!(matches!(events[9], StreamEvent::Done { .. }));
     }
 
     /// Encrypted reasoning arrives as base64 pieces and is kept as one payload.

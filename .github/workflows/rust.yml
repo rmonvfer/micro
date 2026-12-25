@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: clippy,rustfmt
       - uses: Swatinem/rust-cache@v2
@@ -27,23 +27,42 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.0"
       - name: Test workspace
         run: cargo test --workspace
+      - name: Test UI runtime reconciler
+        run: bun test crates/micro-extensions/host/ui-runtime/reconciler.test.tsx
       - name: Test extension compatibility
         run: cargo test -p micro-cli --test extension_compatibility -- --ignored --nocapture
   sandbox:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
       - name: Test sandbox confinement
         run: cargo test -p micro-sandbox
+  macos-app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.15.2
+      - name: Check micro-app
+        run: cargo check -p micro-app --all-targets --features dev-control
+      - name: Lint micro-app
+        run: cargo clippy -p micro-app --all-targets --features dev-control -- -D warnings
+      - name: Test micro-app
+        run: cargo test -p micro-app --features dev-control
   dependencies:
     runs-on: ubuntu-latest
     permissions:

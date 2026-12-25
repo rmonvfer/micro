@@ -18,7 +18,6 @@ use micro_types::Usage;
 use serde_json::json;
 use serde_json::Map;
 use serde_json::Value;
-use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -67,11 +66,7 @@ impl Provider for Anthropic {
         context: Context,
         api_key: String,
     ) -> UnboundedReceiver<StreamEvent> {
-        let payload = match self.request_payload(&model, &context, &api_key) {
-            Ok(payload) => payload,
-            Err(error) => return crate::error_stream(error),
-        };
-        self.stream_prepared(model, context, api_key, payload)
+        crate::stream_with_payload(self, model, context, api_key)
     }
 
     fn stream_prepared(
@@ -81,16 +76,10 @@ impl Provider for Anthropic {
         api_key: String,
         payload: Value,
     ) -> UnboundedReceiver<StreamEvent> {
-        let (sender, receiver) = mpsc::unbounded_channel();
         let client = self.client.clone();
-
-        tokio::spawn(async move {
-            if let Err(message) = run(client, model, context, api_key, payload, &sender).await {
-                let _ = sender.send(StreamEvent::Error { message });
-            }
-        });
-
-        receiver
+        crate::spawn_stream(move |sender| async move {
+            run(client, model, context, api_key, payload, &sender).await
+        })
     }
 
     /// A request as an API key sends it.
@@ -189,9 +178,16 @@ async fn run(
     }
 
     let mut state = Accumulator::new(&model, &context.tools, subscription);
-    read_sse(response, |event| state.handle(event, sender))
-        .await
-        .map_err(|error| format!("Anthropic stream failed: {error}"))?;
+    read_sse(response, |event| {
+        state.handle(event, sender);
+        if state.finished || sender.is_closed() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    })
+    .await
+    .map_err(|error| format!("Anthropic stream failed: {error}"))?;
 
     if !state.finished {
         let _ = sender.send(StreamEvent::Done {
@@ -287,10 +283,11 @@ impl Accumulator {
         match name {
             "message_start" => {
                 if let Some(usage) = data.pointer("/message/usage") {
-                    self.usage.input += read_u32(usage, "input_tokens");
-                    self.usage.output += read_u32(usage, "output_tokens");
-                    self.usage.cache_read += read_u32(usage, "cache_read_input_tokens");
-                    self.usage.cache_write += read_u32(usage, "cache_creation_input_tokens");
+                    self.usage.input += u64::from(read_u32(usage, "input_tokens"));
+                    self.usage.output += u64::from(read_u32(usage, "output_tokens"));
+                    self.usage.cache_read += u64::from(read_u32(usage, "cache_read_input_tokens"));
+                    self.usage.cache_write +=
+                        u64::from(read_u32(usage, "cache_creation_input_tokens"));
                 }
                 let _ = sender.send(StreamEvent::Start);
             }
@@ -428,7 +425,7 @@ impl Accumulator {
                     self.stop_reason = map_stop_reason(reason);
                 }
                 if let Some(usage) = data.get("usage") {
-                    let output = read_u32(usage, "output_tokens");
+                    let output = u64::from(read_u32(usage, "output_tokens"));
                     if output > 0 {
                         self.usage.output = output;
                     }
@@ -556,7 +553,7 @@ pub(crate) fn effort_for(model: &Model) -> String {
         micro_types::ThinkingLevel::Medium => "medium",
         micro_types::ThinkingLevel::High => "high",
         micro_types::ThinkingLevel::XHigh => "high",
-        micro_types::ThinkingLevel::Max => "high",
+        micro_types::ThinkingLevel::Max | micro_types::ThinkingLevel::Ultra => "high",
     }
     .to_string()
 }
@@ -703,6 +700,9 @@ fn encode_blocks(blocks: &[ContentBlock], subscription: bool) -> Vec<Value> {
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text { text } => Some(json!({ "type": "text", "text": text })),
+            ContentBlock::File { attachment } => {
+                Some(json!({ "type": "text", "text": attachment.reference() }))
+            }
             ContentBlock::Thinking {
                 thinking,
                 signature,

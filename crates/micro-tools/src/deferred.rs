@@ -93,9 +93,8 @@ impl Tool for Exposed {
     }
 }
 
-/// Tools that become callable while a session runs, such as those of a server that connects in
-/// the background. They are never declared to the model: a search finds them, and the model then
-/// calls them by name.
+/// Tools that become callable while a session runs. Background arrivals are found through
+/// search. An authoritative namespace snapshot can also update directly declared tools.
 #[derive(Clone, Default)]
 pub struct Arrivals {
     inner: Arc<ArrivalsInner>,
@@ -104,6 +103,7 @@ pub struct Arrivals {
 #[derive(Default)]
 struct ArrivalsInner {
     tools: RwLock<Vec<Arc<dyn Tool>>>,
+    live: RwLock<std::collections::BTreeMap<String, Vec<Arc<dyn Tool>>>>,
     /// The groups whose tools are expected, so a search can name them before they arrive.
     groups: RwLock<Vec<String>>,
     /// How many sources are still on their way.
@@ -159,18 +159,76 @@ impl Arrivals {
         write(&self.inner.tools).retain(|tool| !tool.definition().name.starts_with(prefix));
     }
 
-    pub fn find(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        read(&self.inner.tools)
+    /// Publish an authoritative list for a tool namespace, including an empty list.
+    pub fn replace_namespace(&self, namespace: String, tools: Vec<Arc<dyn Tool>>) {
+        let mut arrived = write(&self.inner.tools);
+        let mut live = write(&self.inner.live);
+        arrived.retain(|tool| tool.namespace().is_none_or(|group| group.name != namespace));
+        live.insert(namespace, tools);
+    }
+
+    pub fn manages_namespace(&self, namespace: &str) -> bool {
+        read(&self.inner.live).contains_key(namespace)
+    }
+
+    pub fn unmanaged_tools(&self) -> Vec<Arc<dyn Tool>> {
+        let tools = read(&self.inner.tools);
+        let live = read(&self.inner.live);
+        tools
             .iter()
-            .find(|tool| tool.definition().name == name)
+            .filter(|tool| {
+                tool.namespace()
+                    .is_none_or(|namespace| !live.contains_key(&namespace.name))
+            })
             .cloned()
+            .collect()
+    }
+
+    /// Keep surviving tools in their original order and append newly discovered tools.
+    pub fn overlay(&self, original: &[Arc<dyn Tool>]) -> Vec<Arc<dyn Tool>> {
+        let live = read(&self.inner.live);
+        let mut current = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for tool in original {
+            let name = tool.definition().name;
+            let source = tool
+                .namespace()
+                .and_then(|namespace| live.get(&namespace.name));
+            match source {
+                Some(tools) => {
+                    if let Some(replacement) =
+                        tools.iter().find(|each| each.definition().name == name)
+                    {
+                        seen.insert(name);
+                        current.push(Arc::clone(replacement));
+                    }
+                }
+                None => {
+                    seen.insert(name);
+                    current.push(Arc::clone(tool));
+                }
+            }
+        }
+        for tool in live.values().flatten() {
+            if seen.insert(tool.definition().name) {
+                current.push(Arc::clone(tool));
+            }
+        }
+        current
+    }
+
+    pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
+        self.overlay(&read(&self.inner.tools))
+    }
+
+    pub fn find(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools()
+            .into_iter()
+            .find(|tool| tool.definition().name == name)
     }
 
     pub fn definitions(&self) -> Vec<ToolDefinition> {
-        read(&self.inner.tools)
-            .iter()
-            .map(|tool| tool.definition())
-            .collect()
+        self.tools().iter().map(|tool| tool.definition()).collect()
     }
 
     pub fn groups(&self) -> Vec<String> {
@@ -217,7 +275,7 @@ fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 
 /// The one tool that stands in for all the deferred ones.
 pub struct ToolSearch {
-    hidden: Vec<ToolDefinition>,
+    hidden: Vec<Arc<dyn Tool>>,
     arrivals: Option<Arrivals>,
 }
 
@@ -227,7 +285,7 @@ impl ToolSearch {
             hidden: tools
                 .iter()
                 .filter(|tool| tool.exposure().is_searchable())
-                .map(|tool| tool.definition())
+                .cloned()
                 .collect(),
             arrivals: None,
         }
@@ -250,7 +308,8 @@ impl ToolSearch {
     /// are named from the start, so the description does not change when they come.
     fn groups(&self) -> Vec<String> {
         let mut groups: Vec<String> = Vec::new();
-        for definition in &self.hidden {
+        for tool in &self.hidden {
+            let definition = tool.definition();
             let group = definition
                 .name
                 .rsplit_once("__")
@@ -270,13 +329,21 @@ impl ToolSearch {
 
     /// Every definition a search looks through, once whatever is on its way has arrived.
     async fn searchable(&self) -> Vec<ToolDefinition> {
-        let mut searchable = self.hidden.clone();
-        if let Some(arrivals) = &self.arrivals {
-            arrivals.settled(ARRIVAL_WAIT).await;
-            for definition in arrivals.definitions() {
-                if !searchable.iter().any(|kept| kept.name == definition.name) {
-                    searchable.push(definition);
-                }
+        let mut searchable = Vec::new();
+        let tools = match &self.arrivals {
+            Some(arrivals) => {
+                arrivals.settled(ARRIVAL_WAIT).await;
+                let mut tools = arrivals.overlay(&self.hidden);
+                tools.extend(arrivals.unmanaged_tools());
+                tools
+            }
+            None => self.hidden.clone(),
+        };
+        let mut seen = std::collections::HashSet::new();
+        for tool in tools {
+            let definition = tool.definition();
+            if tool.exposure() != ToolExposure::Hidden && seen.insert(definition.name.clone()) {
+                searchable.push(definition);
             }
         }
         searchable

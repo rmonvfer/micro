@@ -10,7 +10,9 @@ Rust uses the toolchain pinned in `rust-toolchain.toml`. Build the workspace wit
 cargo build --workspace
 ```
 
-Bun is required for TypeScript extension work. Use Bun for dependency installation and TypeScript tests.
+Bun is required for TypeScript extension and UI runtime work. Use Bun for dependency installation and TypeScript tests.
+
+On macOS, Zig `0.15.2` is required when building `micro-cli` (and release distributions).
 
 ## Checks
 
@@ -23,9 +25,18 @@ cargo test --workspace
 cargo doc --workspace --no-deps
 ```
 
-The extension compatibility command requires Bun and fails if an example cannot load or finish its plain test turn:
+On macOS, also verify the desktop app crate (`micro-app`):
 
 ```bash
+cargo check -p micro-app --all-targets --features dev-control
+cargo clippy -p micro-app --all-targets --features dev-control -- -D warnings
+cargo test -p micro-app --features dev-control
+```
+
+Run the TypeScript UI runtime tests and the extension compatibility suite (both require Bun; the compatibility suite fails if an example cannot load or finish its plain test turn):
+
+```bash
+bun test crates/micro-extensions/host/ui-runtime/reconciler.test.tsx
 cargo test -p micro-cli --test extension_compatibility -- --ignored --nocapture
 ```
 

@@ -96,18 +96,17 @@ fn callback_plan(oauth: &OAuthConfig) -> Result<CallbackPlan, String> {
 }
 
 /// The client micro signs in as: the configured one, or the one it registered before.
-fn configured_client(
+async fn configured_client(
     oauth: &OAuthConfig,
     redirect_uri: &str,
 ) -> Result<Option<ClientInformation>, String> {
     let Some(client_id) = &oauth.client_id else {
         return Ok(None);
     };
-    let client_secret = oauth
-        .client_secret
-        .as_deref()
-        .map(config::resolve_value)
-        .transpose()?;
+    let client_secret = match oauth.client_secret.as_deref() {
+        Some(raw) => Some(config::resolve_value_async(raw).await?),
+        None => None,
+    };
     Ok(Some(ClientInformation {
         client_id: client_id.clone(),
         client_secret,
@@ -128,7 +127,7 @@ pub async fn begin_sign_in(
 ) -> Result<SignIn, String> {
     let server = Url::parse(url).map_err(|_| format!("invalid server URL {url}"))?;
     let http = reqwest::Client::new();
-    let stored = credentials.load().unwrap_or_default();
+    let stored = credentials.load_async().await.unwrap_or_default();
     let step_up = challenge.is_some_and(Challenge::insufficient_scope);
 
     let plan = callback_plan(oauth)?;
@@ -206,7 +205,7 @@ pub async fn begin_sign_in(
         .filter(|scopes| !scopes.is_empty());
     let scope = flow::merge_scopes(&[oauth.scope.as_deref(), challenged.as_deref()]).or(advertised);
 
-    let client = match configured_client(oauth, &redirect_uri)? {
+    let client = match configured_client(oauth, &redirect_uri).await? {
         Some(client) => client,
         None => match stored.client_information.clone() {
             Some(client) => client,
@@ -244,7 +243,8 @@ pub async fn begin_sign_in(
                 tokens.scope = stored.tokens.as_ref().and_then(|old| old.scope.clone());
             }
             credentials
-                .save(stored.with_tokens(tokens))
+                .save_async(stored.with_tokens(tokens))
+                .await
                 .map_err(|error| error.to_string())?;
             return Ok(SignIn::Authorized);
         }
@@ -265,7 +265,8 @@ pub async fn begin_sign_in(
         },
     )?;
     credentials
-        .save(stored)
+        .save_async(stored)
+        .await
         .map_err(|error| error.to_string())?;
 
     Ok(SignIn::Pending(Box::new(PendingSignIn {
@@ -343,14 +344,14 @@ impl PendingSignIn {
             &self.redirect_uri,
         )
         .await;
-        let mut stored = self.credentials.load().unwrap_or_default();
+        let mut stored = self.credentials.load_async().await.unwrap_or_default();
         let mut tokens = match exchanged {
             Ok(tokens) => tokens,
             Err(flow::FlowError::OAuth { code, description })
                 if code == "invalid_client" || code == "unauthorized_client" =>
             {
                 stored.client_information = None;
-                let _ = self.credentials.save(stored);
+                let _ = self.credentials.save_async(stored).await;
                 return Err(format!(
                     "the authorization server no longer knows micro's client ({description}); \
                      sign in again"
@@ -366,7 +367,8 @@ impl PendingSignIn {
         stored.client_information = Some(self.client.clone());
         stored.discovered = Some(self.discovered.clone());
         self.credentials
-            .save(stored.with_tokens(tokens))
+            .save_async(stored.with_tokens(tokens))
+            .await
             .map_err(|error| error.to_string())
     }
 }
@@ -403,11 +405,13 @@ impl OAuthAuthorizer {
     }
 
     /// Replace `stale`, the access token that lapsed or was refused.
+    /// Coordinates in-process via single-flight `self.refreshing` and only acquires the
+    /// cross-process OS advisory file lock during the short disk write in `save_async`, never
+    /// across network `.await` calls.
     async fn refresh(&self, stale: Option<&str>) -> Result<(), String> {
         let _in_process = self.refreshing.lock().await;
-        let _across_processes = self.credentials.refresh_lock().await.ok();
 
-        let Some(stored) = self.credentials.load() else {
+        let Some(stored) = self.credentials.load_async().await else {
             return Err("not signed in".to_string());
         };
         let current = stored
@@ -437,7 +441,9 @@ impl OAuthAuthorizer {
         };
         let client = match stored.client_information.clone() {
             Some(client) => client,
-            None => configured_client(&self.oauth, "")?.ok_or("no registered client")?,
+            None => configured_client(&self.oauth, "")
+                .await?
+                .ok_or("no registered client")?,
         };
         let resource = discovery::select_resource(&self.server, discovered.resource.as_ref())?;
         let mut tokens = flow::refresh(
@@ -455,7 +461,8 @@ impl OAuthAuthorizer {
         let mut stored = stored;
         stored.discovered = Some(discovered);
         self.credentials
-            .save(stored.with_tokens(tokens))
+            .save_async(stored.with_tokens(tokens))
+            .await
             .map_err(|error| error.to_string())
     }
 }
@@ -463,7 +470,7 @@ impl OAuthAuthorizer {
 #[async_trait]
 impl Authorizer for OAuthAuthorizer {
     async fn token(&self) -> Result<Option<String>, TransportError> {
-        let stored = self.credentials.load();
+        let stored = self.credentials.load_async().await;
         let token = stored
             .as_ref()
             .and_then(|stored| stored.tokens.as_ref())
@@ -479,7 +486,8 @@ impl Authorizer for OAuthAuthorizer {
         let _ = self.refresh(token.as_deref()).await;
         Ok(self
             .credentials
-            .load()
+            .load_async()
+            .await
             .and_then(|stored| stored.tokens)
             .map(|tokens| tokens.access_token))
     }
@@ -502,23 +510,18 @@ impl Authorizer for OAuthAuthorizer {
     }
 }
 
+/// Open a validated `http://` or `https://` URL using an injected opener callback.
+pub fn open_browser_with<F>(url: &str, opener: F) -> bool
+where
+    F: FnOnce(&str) -> bool,
+{
+    micro_auth::oauth::open_browser_with(url, opener)
+}
+
 /// Open `url` in the user's browser, if this machine has one to open.
+/// Rejects URLs whose scheme is not `http://` or `https://`.
 pub fn open_browser(url: &str) {
-    let mut command = match std::env::consts::OS {
-        "macos" => std::process::Command::new("open"),
-        "windows" => {
-            let mut command = std::process::Command::new("cmd");
-            command.args(["/C", "start", ""]);
-            command
-        }
-        _ => std::process::Command::new("xdg-open"),
-    };
-    let _ = command
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    let _ = micro_auth::oauth::open_browser(url);
 }
 
 #[cfg(test)]

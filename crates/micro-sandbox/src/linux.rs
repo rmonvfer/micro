@@ -23,9 +23,11 @@ use seccompiler::TargetArch;
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::path::Path;
+use std::path::PathBuf;
 
 /// Confine the current thread to `rules`.
 pub(crate) fn apply(rules: &SandboxRules) -> Result<(), String> {
+    crate::linux_plan::validate_rules(rules)?;
     set_no_new_privs()?;
     install_seccomp_filter(rules.allow_network)?;
     install_filesystem_rules(rules)
@@ -70,14 +72,11 @@ fn set_no_new_privs() -> Result<(), String> {
     Ok(())
 }
 
-/// Allow reading the whole filesystem and writing only under the roots the policy grants.
+/// Allow reading the whole filesystem and writing only under the roots the policy grants,
+/// carving out any `read_only_subpaths` so protected directories stay read-only.
 fn install_filesystem_rules(rules: &SandboxRules) -> Result<(), String> {
-    let writable: Vec<&Path> = rules
-        .writable_roots
-        .iter()
-        .map(|root| root.root.as_path())
-        .filter(|root| root.exists())
-        .collect();
+    let writable_paths = crate::linux_plan::plan_writable_paths(&rules.writable_roots)?;
+    let writable: Vec<&Path> = writable_paths.iter().map(PathBuf::as_path).collect();
 
     let readable: Option<Vec<&Path>> = rules.readable_roots.as_ref().map(|roots| {
         roots
@@ -138,6 +137,13 @@ fn install_seccomp_filter(allow_network: bool) -> Result<(), String> {
     deny(libc::SYS_unshare);
     deny(libc::SYS_setns);
 
+    deny(libc::SYS_ptrace);
+    deny(libc::SYS_process_vm_readv);
+    deny(libc::SYS_process_vm_writev);
+    deny(libc::SYS_io_uring_setup);
+    deny(libc::SYS_io_uring_enter);
+    deny(libc::SYS_io_uring_register);
+
     if !allow_network {
         deny(libc::SYS_connect);
         deny(libc::SYS_accept);
@@ -152,13 +158,6 @@ fn install_seccomp_filter(allow_network: bool) -> Result<(), String> {
         deny(libc::SYS_recvmmsg);
         deny(libc::SYS_getsockopt);
         deny(libc::SYS_setsockopt);
-
-        deny(libc::SYS_ptrace);
-        deny(libc::SYS_process_vm_readv);
-        deny(libc::SYS_process_vm_writev);
-        deny(libc::SYS_io_uring_setup);
-        deny(libc::SYS_io_uring_enter);
-        deny(libc::SYS_io_uring_register);
 
         let domain_is_not_unix = SeccompCondition::new(
             0,

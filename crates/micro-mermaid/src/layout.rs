@@ -201,7 +201,7 @@ fn sort_by_barycenter(row: &mut [usize], neigh: &[Vec<usize>], pos: &[usize]) {
             (key, v)
         })
         .collect();
-    keyed.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (i, &(_, v)) in keyed.iter().enumerate() {
         row[i] = v;
     }

@@ -147,9 +147,13 @@ mod tests {
 
     fn draw(app: &mut App) -> Terminal<TestBackend> {
         let mut terminal = Terminal::new(TestBackend::new(70, 20)).expect("backend");
+        let area = terminal.get_frame().area();
+        crate::render::prepare_frame(area, app);
+        let mut effects = crate::render::FrameEffects::default();
         terminal
-            .draw(|frame| crate::render::draw(frame, app))
+            .draw(|frame| effects = crate::render::draw(frame, app))
             .expect("draws");
+        crate::render::apply_frame_effects(app, effects);
         terminal
     }
 

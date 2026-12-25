@@ -67,13 +67,13 @@ impl Summary {
 /// Produces the summary that replaces the older half of a conversation.
 #[async_trait]
 pub trait Summarizer: Send + Sync {
-    async fn summarize(&self, messages: &[Message]) -> Result<Summary>;
+    async fn summarize(&self, messages: &[Message], instructions: Option<&str>) -> Result<Summary>;
 }
 
 #[async_trait]
 impl<S: Summarizer + ?Sized> Summarizer for Arc<S> {
-    async fn summarize(&self, messages: &[Message]) -> Result<Summary> {
-        (**self).summarize(messages).await
+    async fn summarize(&self, messages: &[Message], instructions: Option<&str>) -> Result<Summary> {
+        (**self).summarize(messages, instructions).await
     }
 }
 
@@ -222,13 +222,26 @@ impl<S: Summarizer> Compactor<S> {
         messages: &[Message],
         keep_recent_tokens: usize,
     ) -> Result<Compacted> {
+        self.compact_with_instructions(messages, keep_recent_tokens, None)
+            .await
+    }
+
+    pub async fn compact_with_instructions(
+        &self,
+        messages: &[Message],
+        keep_recent_tokens: usize,
+        instructions: Option<&str>,
+    ) -> Result<Compacted> {
         let cut = find_cut(messages, keep_recent_tokens);
         if cut == 0 {
             return Err(ContextError::NothingToCompact);
         }
 
         let tokens_before = estimate_context_tokens(messages);
-        let summary = self.summarizer.summarize(&messages[..cut]).await?;
+        let summary = self
+            .summarizer
+            .summarize(&messages[..cut], instructions)
+            .await?;
 
         let mut compacted = Vec::with_capacity(messages.len() - cut + 1);
         compacted.push(summary_message(&summary.text));
@@ -387,6 +400,7 @@ fn content_chars(content: &[ContentBlock]) -> usize {
         .iter()
         .map(|block| match block {
             ContentBlock::Text { text } => text.len(),
+            ContentBlock::File { attachment } => attachment.reference().len(),
             ContentBlock::Thinking { thinking, .. } => thinking.len(),
             ContentBlock::RedactedThinking { data } => data.len(),
             ContentBlock::Image { .. } => IMAGE_CHARS,
@@ -477,10 +491,7 @@ pub fn render_transcript(messages: &[Message]) -> String {
 fn text_of(content: &[ContentBlock]) -> String {
     content
         .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
+        .filter_map(ContentBlock::provider_text)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -504,7 +515,11 @@ mod tests {
 
     #[async_trait]
     impl Summarizer for Canned {
-        async fn summarize(&self, _messages: &[Message]) -> Result<Summary> {
+        async fn summarize(
+            &self,
+            _messages: &[Message],
+            _instructions: Option<&str>,
+        ) -> Result<Summary> {
             Ok(Summary::text(self.0))
         }
     }
@@ -513,7 +528,11 @@ mod tests {
 
     #[async_trait]
     impl Summarizer for Failing {
-        async fn summarize(&self, _messages: &[Message]) -> Result<Summary> {
+        async fn summarize(
+            &self,
+            _messages: &[Message],
+            _instructions: Option<&str>,
+        ) -> Result<Summary> {
             Err(ContextError::summarizer("the provider said no"))
         }
     }
@@ -523,7 +542,11 @@ mod tests {
 
     #[async_trait]
     impl Summarizer for Recording {
-        async fn summarize(&self, messages: &[Message]) -> Result<Summary> {
+        async fn summarize(
+            &self,
+            messages: &[Message],
+            _instructions: Option<&str>,
+        ) -> Result<Summary> {
             *self.0.lock().unwrap() = messages.to_vec();
             Ok(Summary::text("summary"))
         }

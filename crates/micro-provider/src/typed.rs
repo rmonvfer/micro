@@ -1,8 +1,10 @@
 //! What image and classifier models are asked and what they answer, in the shapes pi-ai gives
 //! them, so a script or an extension reads the same JSON from micro as from pi.
 
+use micro_models::token_usage;
 use micro_models::ModelDef;
 use micro_models::TokenUsage;
+use micro_models::TokenUsageExt;
 use serde::de::MapAccess;
 use serde::de::SeqAccess;
 use serde::de::Visitor;
@@ -138,7 +140,7 @@ impl PricedUsage {
     }
 
     pub fn tokens(&self) -> TokenUsage {
-        TokenUsage::new(self.input, self.output).with_cache(self.cache_read, self.cache_write)
+        token_usage(self.input, self.output).with_cache(self.cache_read, self.cache_write)
     }
 }
 

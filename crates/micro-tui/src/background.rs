@@ -197,6 +197,9 @@ pub fn parse_color(payload: &str) -> Option<(u8, u8, u8)> {
     let value = payload.trim();
 
     if let Some(hex) = value.strip_prefix('#') {
+        if !hex.is_ascii() {
+            return None;
+        }
         let width = match hex.len() {
             6 => 2,
             12 => 4,
@@ -522,5 +525,11 @@ mod tests {
         };
         assert_eq!(theme_for(Some("light/dark"), &dark), Theme::dark());
         assert_eq!(theme_for(None, &dark).name, crate::theme::SYSTEM);
+    }
+
+    #[test]
+    fn parse_color_ignores_multibyte_hex_without_panicking() {
+        assert_eq!(parse_color("#ééé"), None);
+        assert_eq!(parse_color("#éééééé"), None);
     }
 }

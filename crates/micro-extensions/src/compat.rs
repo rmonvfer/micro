@@ -144,6 +144,48 @@ const TYPEBOX_FILES: &[(&str, &str)] = &[
 const MARKED_FILES: &[(&str, &str)] =
     &[("index.mjs", include_str!("../host/compat/marked/index.mjs"))];
 
+/// `@micro/ui`: the runtime GUI views are written against. The host keeps its own copy of the same
+/// files (see `HOST_SOURCE`); what must be one thing across copies lives on `globalThis`.
+const MICRO_UI_FILES: &[(&str, &str)] = &[
+    ("index.ts", include_str!("../host/ui-runtime/index.ts")),
+    (
+        "jsx-runtime.ts",
+        include_str!("../host/ui-runtime/jsx-runtime.ts"),
+    ),
+    (
+        "jsx-dev-runtime.ts",
+        include_str!("../host/ui-runtime/jsx-dev-runtime.ts"),
+    ),
+    ("hooks.ts", include_str!("../host/ui-runtime/hooks.ts")),
+    ("catalog.ts", include_str!("../host/ui-runtime/catalog.ts")),
+    ("state.ts", include_str!("../host/ui-runtime/state.ts")),
+    (
+        "reconciler.ts",
+        include_str!("../host/ui-runtime/reconciler.ts"),
+    ),
+];
+
+/// `@micro/sdk`: types only.
+const MICRO_SDK_FILES: &[(&str, &str)] = &[("index.ts", include_str!("../host/sdk/index.ts"))];
+
+const MICRO_UI_PACKAGE_JSON: &str = r#"{"name":"@micro/ui","version":"0.0.0","type":"module","main":"index.ts","exports":{".":"./index.ts","./jsx-runtime":"./jsx-runtime.ts","./jsx-dev-runtime":"./jsx-dev-runtime.ts"}}"#;
+const MICRO_SDK_PACKAGE_JSON: &str = r#"{"name":"@micro/sdk","version":"0.0.0","type":"module","main":"index.ts","exports":{".":"./index.ts"}}"#;
+
+/// The scope micro's own packages are published under.
+const MICRO_SCOPE: &str = "@micro";
+
+/// micro's own packages, with the `package.json` each one needs.
+type MicroPackage = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static str,
+);
+
+const MICRO_PACKAGES: &[MicroPackage] = &[
+    ("ui", MICRO_UI_FILES, MICRO_UI_PACKAGE_JSON),
+    ("sdk", MICRO_SDK_FILES, MICRO_SDK_PACKAGE_JSON),
+];
+
 /// pi's own runtime is published under two npm scopes.
 const SCOPES: &[&str] = &["@earendil-works", "@mariozechner"];
 
@@ -218,6 +260,16 @@ pub fn install(home: &Path) -> Result<PathBuf, String> {
 
     write_package(&node_modules, None, "typebox", TYPEBOX_FILES)?;
     write_package(&node_modules, Some("@sinclair"), "typebox", TYPEBOX_FILES)?;
+
+    for (name, files, manifest) in MICRO_PACKAGES {
+        write_package(&node_modules, Some(MICRO_SCOPE), name, files)?;
+        let path = node_modules
+            .join(MICRO_SCOPE)
+            .join(name)
+            .join("package.json");
+        std::fs::write(&path, manifest)
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    }
 
     write_package(&node_modules, None, "marked", MARKED_FILES)?;
     write_catalog_json(&node_modules)?;
@@ -305,6 +357,15 @@ where
                     &mut linked,
                 )?;
             }
+        }
+        let micro_scope = node_modules.join(MICRO_SCOPE);
+        ensure_directory(&micro_scope, &mut linked)?;
+        for (name, _, _) in MICRO_PACKAGES {
+            link_package(
+                &compat_node_modules.join(MICRO_SCOPE).join(name),
+                &micro_scope.join(name),
+                &mut linked,
+            )?;
         }
         for package in ["get-east-asian-width", "typebox", "marked"] {
             link_package(

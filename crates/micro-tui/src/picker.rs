@@ -2,7 +2,7 @@
 
 use micro_commands::Picker as Choices;
 use micro_commands::PickerItem;
-use micro_models::fuzzy;
+use micro_text::fuzzy::{match_strings, StringMatchCandidate};
 use std::ops::Range;
 
 /// Rows a picker shows at once before it scrolls.
@@ -236,11 +236,26 @@ impl Picker {
             Scope::All => &self.choices.items,
             Scope::Scoped => &self.choices.scoped,
         };
-        let indexed: Vec<usize> = (0..items.len()).collect();
-        self.matches = fuzzy::filter(indexed, &self.query, |index| match &items[*index].search {
-            Some(search) => search.clone(),
-            None => format!("{} {}", items[*index].label, items[*index].detail),
-        });
+        let query = self.query.trim();
+        if query.is_empty() {
+            self.matches = (0..items.len()).collect();
+        } else {
+            let candidates: Vec<StringMatchCandidate> = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let haystack = match &item.search {
+                        Some(search) => search.clone(),
+                        None => format!("{} {}", item.label, item.detail),
+                    };
+                    StringMatchCandidate::new(index, &haystack)
+                })
+                .collect();
+            self.matches = match_strings(&candidates, query, false, false, items.len())
+                .into_iter()
+                .map(|m| m.candidate_id)
+                .collect();
+        }
         self.selected = self.selected.min(self.matches.len().saturating_sub(1));
     }
 }

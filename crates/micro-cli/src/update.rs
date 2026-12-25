@@ -129,7 +129,7 @@ fn arguments_allow_auto_update(args: &[OsString]) -> bool {
     !args.iter().skip(1).any(|argument| {
         matches!(
             argument.to_string_lossy().as_ref(),
-            "--print" | "-p" | "--rpc" | "--help" | "-h" | "--version" | "update"
+            "--print" | "-p" | "--json" | "--rpc" | "--help" | "-h" | "--version" | "update"
         )
     })
 }

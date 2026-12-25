@@ -39,6 +39,14 @@ pub enum Capability {
     Flags,
     /// Add an MCP server, which runs or is reached outside the command sandbox.
     McpServers,
+    /// Read what the harness knows: projects, threads, their transcripts, and their entity links.
+    HarnessRead,
+    /// Act on the harness: start and steer threads, link entities, open pages and panels.
+    HarnessControl,
+    /// Keep data of its own in micro's data directory.
+    Storage,
+    /// Add views to the desktop app.
+    Gui,
 }
 
 impl Capability {
@@ -59,6 +67,10 @@ impl Capability {
         Capability::Providers,
         Capability::Flags,
         Capability::McpServers,
+        Capability::HarnessRead,
+        Capability::HarnessControl,
+        Capability::Storage,
+        Capability::Gui,
     ];
 
     /// What this is called in a manifest and in the ledger.
@@ -79,6 +91,10 @@ impl Capability {
             Capability::Providers => "providers",
             Capability::Flags => "flags",
             Capability::McpServers => "mcp_servers",
+            Capability::HarnessRead => "harness_read",
+            Capability::HarnessControl => "harness_control",
+            Capability::Storage => "storage",
+            Capability::Gui => "gui",
         }
     }
 
@@ -87,9 +103,10 @@ impl Capability {
         let normalized: String = name
             .trim()
             .chars()
-            .flat_map(|letter| match letter.is_ascii_uppercase() {
-                true => vec!['_', letter.to_ascii_lowercase()],
-                false => vec![letter],
+            .flat_map(|letter| match letter {
+                ':' => vec!['_'],
+                c if c.is_ascii_uppercase() => vec!['_', c.to_ascii_lowercase()],
+                c => vec![c],
             })
             .collect();
         Capability::ALL
@@ -114,6 +131,8 @@ pub struct Grant {
 
     pub declared: bool,
     pub allowed: BTreeSet<Capability>,
+    /// What it may reach, as `network:<host>` and `auth:<provider>` names.
+    pub scopes: BTreeSet<String>,
 }
 
 impl Grant {
@@ -126,6 +145,16 @@ impl Grant {
             .iter()
             .filter(|capability| self.allowed.contains(capability))
             .map(Capability::as_str)
+            .collect()
+    }
+
+    /// The values of every granted `prefix:value` scope.
+    pub fn scoped(&self, prefix: &str) -> Vec<String> {
+        let lead = format!("{prefix}:");
+        self.scopes
+            .iter()
+            .filter_map(|scope| scope.strip_prefix(&lead))
+            .map(str::to_string)
             .collect()
     }
 }
@@ -159,6 +188,14 @@ impl Grants {
             Some(grant) => grant.name.clone(),
             None => path.unwrap_or("an extension").to_string(),
         }
+    }
+
+    /// The values of the `prefix:value` scopes an extension was granted, such as every host it may
+    /// reach. An ask from nobody this run loaded is attributable to no one and gets none.
+    pub fn scoped(&self, path: Option<&str>, prefix: &str) -> Vec<String> {
+        self.grant(path)
+            .map(|grant| grant.scoped(prefix))
+            .unwrap_or_default()
     }
 
     pub fn all(&self) -> &[Grant] {
@@ -210,6 +247,9 @@ pub fn parse_all(names: &[String]) -> (BTreeSet<Capability>, Vec<String>) {
     let mut allowed = BTreeSet::new();
     let mut unknown = Vec::new();
     for name in names {
+        if is_scoped(name) {
+            continue;
+        }
         match Capability::parse(name) {
             Some(capability) => {
                 allowed.insert(capability);
@@ -220,42 +260,28 @@ pub fn parse_all(names: &[String]) -> (BTreeSet<Capability>, Vec<String>) {
     (allowed, unknown)
 }
 
-/// What a package's own `package.json` declares its extensions may do.
-pub fn declared(entry: &Path) -> Option<Vec<String>> {
-    let mut directory = entry.parent()?;
-    for _ in 0..MANIFEST_SEARCH_DEPTH {
-        if let Some(declared) = in_manifest(&directory.join("package.json")) {
-            return Some(declared);
-        }
-        directory = directory.parent()?;
-    }
-    None
+/// The scopes in a list of capability names: `network:<host>` and `auth:<provider>`.
+pub fn scopes_in(names: &[String]) -> BTreeSet<String> {
+    names
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| is_scoped(name))
+        .map(str::to_string)
+        .collect()
 }
 
-const MANIFEST_SEARCH_DEPTH: usize = 3;
+/// Whether a capability name carries a value after a colon, as `network:api.github.com` does.
+pub fn is_scoped(name: &str) -> bool {
+    let name = name.trim();
+    ["network:", "auth:"].iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|value| !value.trim().is_empty())
+    })
+}
 
-fn in_manifest(path: &Path) -> Option<Vec<String>> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    let manifest: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    for section in ["micro", "pi"] {
-        let Some(declared) = manifest
-            .get(section)
-            .and_then(|section| section.get("capabilities"))
-        else {
-            continue;
-        };
-        let Some(listed) = declared.as_array() else {
-            continue;
-        };
-        return Some(
-            listed
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::to_string)
-                .collect(),
-        );
-    }
-    None
+/// What a package's own `package.json` declares its extensions may do.
+pub fn declared(entry: &Path) -> Option<Vec<String>> {
+    crate::plugin::manifest::declared_capabilities(entry)
 }
 
 #[cfg(test)]
@@ -297,6 +323,55 @@ mod tests {
             Some(Capability::SendUserMessage)
         );
         assert_eq!(Capability::parse("  exec "), Some(Capability::Exec));
+    }
+
+    #[test]
+    fn the_platform_capabilities_read_back_from_their_names() {
+        for (name, capability) in [
+            ("harness_read", Capability::HarnessRead),
+            ("harnessControl", Capability::HarnessControl),
+            ("storage", Capability::Storage),
+            ("gui", Capability::Gui),
+        ] {
+            assert_eq!(Capability::parse(name), Some(capability), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_scoped_name_is_a_scope_and_not_an_unknown_capability() {
+        let names: Vec<String> = [
+            "tools",
+            "network:api.github.com",
+            "auth:github",
+            "network:",
+            "telepathy",
+        ]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+        let (allowed, unknown) = parse_all(&names);
+        assert!(allowed.contains(&Capability::Tools));
+        assert_eq!(unknown, ["network:", "telepathy"]);
+        let scopes = scopes_in(&names);
+        assert!(scopes.contains("network:api.github.com"));
+        assert!(scopes.contains("auth:github"));
+        assert_eq!(scopes.len(), 2);
+
+        let grant = Grant {
+            path: "/x/a.ts".into(),
+            name: "a".into(),
+            declared: true,
+            allowed,
+            scopes,
+        };
+        assert_eq!(grant.scoped("network"), ["api.github.com"]);
+        assert_eq!(
+            Grants::new(vec![grant]).scoped(Some("/x/a.ts"), "auth"),
+            ["github"]
+        );
+        assert!(Grants::default()
+            .scoped(Some("/nowhere.ts"), "auth")
+            .is_empty());
     }
 
     #[test]

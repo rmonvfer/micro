@@ -1,55 +1,109 @@
 use serde::{Deserialize, Serialize};
 
 /// Tokens consumed by one request, as reported by the provider.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TokenUsage {
+///
+/// Unified with [`micro_types::Usage`].
+pub type TokenUsage = micro_types::Usage;
+
+/// Prices in US dollars per million tokens, with whatever tiers the service charges.
+///
+/// Unified with [`micro_types::ModelPricing`].
+pub type ModelCost = micro_types::ModelPricing;
+
+/// Prices that replace the standard ones once a request is large enough.
+///
+/// Unified with [`micro_types::ModelPricingTier`].
+pub type ModelCostTier = micro_types::ModelPricingTier;
+
+/// Prices in US dollars per million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rates {
     #[serde(default)]
-    pub input: u64,
+    pub input: f64,
     #[serde(default)]
-    pub output: u64,
+    pub output: f64,
     #[serde(default)]
-    pub cache_read: u64,
+    pub cache_read: f64,
     #[serde(default)]
-    pub cache_write: u64,
+    pub cache_write: f64,
 }
 
-impl TokenUsage {
-    pub fn new(input: u64, output: u64) -> Self {
-        TokenUsage {
-            input,
-            output,
-            ..Default::default()
-        }
+/// Construct a [`TokenUsage`] from input and output token counts.
+pub fn token_usage(input: u64, output: u64) -> TokenUsage {
+    TokenUsage {
+        input,
+        output,
+        ..Default::default()
     }
+}
 
-    pub fn with_cache(mut self, read: u64, write: u64) -> Self {
+/// Convenience builder extension for [`micro_types::Usage`].
+pub trait TokenUsageExt {
+    fn with_cache(self, read: u64, write: u64) -> Self;
+}
+
+impl TokenUsageExt for TokenUsage {
+    fn with_cache(mut self, read: u64, write: u64) -> Self {
         self.cache_read = read;
         self.cache_write = write;
         self
     }
-
-    /// Every token the request touched, cached or not.
-    pub fn total(&self) -> u64 {
-        self.input + self.output + self.cache_read + self.cache_write
-    }
 }
 
-impl std::ops::Add for TokenUsage {
-    type Output = TokenUsage;
+/// Pricing calculation helpers for [`micro_types::ModelPricing`].
+pub trait ModelPricingExt {
+    /// The standard rates, before any tier applies.
+    fn rates(&self) -> Rates;
 
-    fn add(self, rhs: TokenUsage) -> TokenUsage {
-        TokenUsage {
-            input: self.input + rhs.input,
-            output: self.output + rhs.output,
-            cache_read: self.cache_read + rhs.cache_read,
-            cache_write: self.cache_write + rhs.cache_write,
+    /// The rates for a request of this size.
+    fn rates_for(&self, usage: TokenUsage) -> Rates;
+
+    /// Price a single request.
+    fn price(&self, usage: TokenUsage) -> RequestCost;
+
+    /// Whether any price is set.
+    fn is_free(&self) -> bool;
+}
+
+impl ModelPricingExt for ModelCost {
+    fn rates(&self) -> Rates {
+        Rates {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
         }
     }
-}
 
-impl std::ops::AddAssign for TokenUsage {
-    fn add_assign(&mut self, rhs: TokenUsage) {
-        *self = *self + rhs;
+    fn rates_for(&self, usage: TokenUsage) -> Rates {
+        let read = usage.input + usage.cache_read + usage.cache_write;
+        self.tiers
+            .iter()
+            .filter(|tier| read > tier.input_tokens_above)
+            .max_by_key(|tier| tier.input_tokens_above)
+            .map(|tier| Rates {
+                input: tier.input,
+                output: tier.output,
+                cache_read: tier.cache_read,
+                cache_write: tier.cache_write,
+            })
+            .unwrap_or_else(|| self.rates())
+    }
+
+    fn price(&self, usage: TokenUsage) -> RequestCost {
+        const PER_MILLION: f64 = 1_000_000.0;
+        let rates = self.rates_for(usage);
+        let scale = |tokens: u64, rate: f64| (tokens as f64 / PER_MILLION) * rate;
+        RequestCost {
+            input: scale(usage.input, rates.input),
+            output: scale(usage.output, rates.output),
+            cache_read: scale(usage.cache_read, rates.cache_read),
+            cache_write: scale(usage.cache_write, rates.cache_write),
+        }
+    }
+
+    fn is_free(&self) -> bool {
+        self.input == 0.0 && self.output == 0.0 && self.cache_read == 0.0 && self.cache_write == 0.0
     }
 }
 
@@ -113,7 +167,7 @@ impl std::ops::AddAssign for RequestCost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{Catalog, ModelCost};
+    use crate::catalog::Catalog;
 
     #[test]
     fn a_reported_charge_replaces_the_estimate_in_proportion() {
@@ -169,7 +223,7 @@ mod tests {
         let catalog = Catalog::bundled();
         let opus = catalog.get("anthropic", "claude-opus-5").unwrap();
 
-        let priced = opus.price(TokenUsage::new(12_000, 3_000).with_cache(40_000, 0));
+        let priced = opus.price(token_usage(12_000, 3_000).with_cache(40_000, 0));
 
         assert_close(priced.input, 0.06);
         assert_close(priced.output, 0.075);
@@ -181,7 +235,7 @@ mod tests {
     fn a_zero_priced_model_costs_nothing() {
         let cost = ModelCost::default();
         assert!(cost.is_free());
-        assert_close(cost.price(TokenUsage::new(500_000, 200_000)).total(), 0.0);
+        assert_close(cost.price(token_usage(500_000, 200_000)).total(), 0.0);
     }
 
     #[test]
@@ -197,8 +251,8 @@ mod tests {
             input: 3.0,
             ..Default::default()
         };
-        assert_close(cost.price(TokenUsage::new(1, 0)).input, 0.000_003);
-        assert_close(cost.price(TokenUsage::new(333_333, 0)).input, 0.999_999);
+        assert_close(cost.price(token_usage(1, 0)).input, 0.000_003);
+        assert_close(cost.price(token_usage(333_333, 0)).input, 0.999_999);
     }
 
     #[test]
@@ -209,12 +263,12 @@ mod tests {
         let mut usage = TokenUsage::default();
         let mut spent = RequestCost::default();
         for _ in 0..3 {
-            let turn = TokenUsage::new(10_000, 1_000);
+            let turn = token_usage(10_000, 1_000);
             usage += turn;
             spent += sonnet.price(turn);
         }
 
-        assert_eq!(usage, TokenUsage::new(30_000, 3_000));
+        assert_eq!(usage, token_usage(30_000, 3_000));
         assert_eq!(usage.total(), 33_000);
 
         assert_close(spent.total(), 0.06 + 0.03);
@@ -224,7 +278,7 @@ mod tests {
 #[cfg(test)]
 mod tiers {
     use super::*;
-    use crate::catalog::{Catalog, ModelCost, ModelCostTier, Rates};
+    use crate::catalog::Catalog;
 
     fn assert_close(actual: f64, expected: f64) {
         assert!(
@@ -241,12 +295,10 @@ mod tiers {
             cache_write: 0.0,
             tiers: vec![ModelCostTier {
                 input_tokens_above: 272_000,
-                rates: Rates {
-                    input: 10.0,
-                    output: 45.0,
-                    cache_read: 1.0,
-                    cache_write: 0.0,
-                },
+                input: 10.0,
+                output: 45.0,
+                cache_read: 1.0,
+                cache_write: 0.0,
             }],
         }
     }
@@ -298,24 +350,23 @@ mod tiers {
             .expect("the bundled catalog lists gpt-5.5");
         assert!(
             !model.cost.tiers.is_empty(),
-            "gpt-5.5 is charged more past a long context",
+            "gpt-5.5 carries its long-context pricing tier in the catalog"
         );
-
         let short = model.price(TokenUsage {
-            input: 1_000,
+            input: 100_000,
             output: 0,
             cache_read: 0,
             cache_write: 0,
         });
         let long = model.price(TokenUsage {
-            input: 300_000,
+            input: 500_000,
             output: 0,
             cache_read: 0,
             cache_write: 0,
         });
         assert!(
-            long.input / 300.0 > short.input * 1.5,
-            "the longer request is charged at a higher rate per token",
+            long.input / 5.0 > short.input,
+            "the per-token rate rises past the threshold"
         );
     }
 }

@@ -44,6 +44,47 @@ jobs:
           tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
+      - name: Validate SUMMARY and internal links
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          docs_root = pathlib.Path("docs").resolve()
+          summary_text = (docs_root / "SUMMARY.md").read_text(encoding="utf-8")
+          summary_links = set(re.findall(r"\(([^)#]+\.md)(?:#[^)]+)?\)", summary_text))
+
+          errors = []
+          all_docs = sorted(
+              p for p in docs_root.rglob("*.md") if p.name not in {"SUMMARY.md", "404.md"}
+          )
+          for doc in all_docs:
+              rel = doc.relative_to(docs_root).as_posix()
+              if rel not in summary_links:
+                  errors.append(f"Unlisted in docs/SUMMARY.md: {rel}")
+
+          link_re = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+          for doc in sorted(docs_root.rglob("*.md")):
+              text = doc.read_text(encoding="utf-8")
+              # Strip fenced code blocks before scanning links.
+              stripped = re.sub(r"```.*?```", "", text, flags=re.S)
+              for raw in link_re.findall(stripped):
+                  target = raw.strip().split()[0]
+                  if target.startswith(("http://", "https://", "mailto:", "#")):
+                      continue
+                  path_part = target.split("#", 1)[0]
+                  if not path_part:
+                      continue
+                  resolved = (doc.parent / path_part).resolve()
+                  if not resolved.exists():
+                      errors.append(f"Broken link in {doc.relative_to(docs_root)}: {target}")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Validated {len(all_docs)} docs pages and internal links.")
+          PY
+
       - name: Build documentation
         run: mdbook build
 

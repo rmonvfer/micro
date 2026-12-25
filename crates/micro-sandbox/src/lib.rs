@@ -4,6 +4,7 @@ mod denial;
 mod helper;
 #[cfg(target_os = "linux")]
 mod linux;
+mod linux_plan;
 mod paths;
 mod policy;
 #[cfg(target_os = "macos")]

@@ -1,0 +1,10 @@
+[package]
+name = "micro-theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+micro-dirs = { workspace = true }
+serde_json = { workspace = true }

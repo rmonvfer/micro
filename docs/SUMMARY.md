@@ -23,6 +23,7 @@
 
 - [Configuration](configuration.md)
 - [Extensions](extensions.md)
+- [Unified TUI & GUI plugins](plugins.md)
 - [Virtual models](virtual-models.md)
 - [Testing extensions](extension-testing.md)
 

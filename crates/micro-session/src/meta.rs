@@ -29,7 +29,7 @@ pub struct SessionMeta {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub named: bool,
     pub message_count: usize,
-    /// The session this one was forked from, when it did not start from scratch.
+    /// The session that forked this conversation or delegated its task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     /// Who the session belongs to, when it belongs to anyone beyond the person who ran it.

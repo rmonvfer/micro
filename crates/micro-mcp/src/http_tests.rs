@@ -124,6 +124,174 @@ async fn a_streamable_http_server_keeps_its_session() {
 }
 
 #[tokio::test]
+async fn stateless_http_supports_explicit_selection_and_initialize_fallback() {
+    for explicit in [false, true] {
+        let server = TestServer::start(|request| {
+            let message = request.json();
+            let id = message["id"].clone();
+            let method = message["method"].as_str().unwrap();
+            if method == "initialize" {
+                return Response::json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "use discovery" },
+                }));
+            }
+            if request.header("mcp-method") != Some(method)
+                || request.header("mcp-session-id").is_some()
+                || message.pointer("/params/_meta/io.modelcontextprotocol~1protocolVersion")
+                    != Some(&json!("2026-07-28"))
+            {
+                return Response::status(400);
+            }
+            match method {
+                "server/discover" => Response::json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "supportedVersions": ["2026-07-28"], "capabilities": { "tools": {} } },
+                })).with_header("Mcp-Session-Id", "ignore-this"),
+                "tools/call" if request.header("mcp-name") != Some("look-up") => Response::status(400),
+                _ => speak_mcp(request, false),
+            }
+        }).await;
+
+        let mut config = ServerConfig::http(server.url("/mcp"));
+        config.stateless = explicit;
+        let servers = servers_with("lookup", config);
+        let tools = servers
+            .connect("lookup")
+            .await
+            .expect("stateless handshake");
+        let text = tools[0].execute(&json!({"q": "x"})).await.unwrap();
+        assert_eq!(text, "found \"x\"");
+        let requests = server.requests();
+        assert_eq!(requests.len(), if explicit { 3 } else { 4 });
+        assert!(requests.iter().all(|request| request.method == "POST"));
+        assert!(!requests
+            .iter()
+            .any(|request| request.body.contains("notifications/initialized")));
+    }
+}
+
+#[tokio::test]
+async fn a_stateless_subscription_replaces_the_tool_list() {
+    let subscribed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let state = Arc::clone(&subscribed);
+    let server = TestServer::start(move |request| {
+        let message = request.json();
+        let id = message["id"].clone();
+        let result = match message["method"].as_str().unwrap() {
+            "server/discover" => json!({
+                "supportedVersions": ["2026-07-28"],
+                "capabilities": { "tools": { "listChanged": true } }
+            }),
+            "tools/list" => {
+                let name = match state.load(std::sync::atomic::Ordering::SeqCst) {
+                    0 => "old",
+                    1 => "new",
+                    _ => "reopened",
+                };
+                json!({"tools": [{"name": name}]})
+            }
+            "subscriptions/listen" if request.header("mcp-method") == Some("subscriptions/listen")
+                && message["params"]["notifications"]["toolsListChanged"] == true =>
+            {
+                let previous = state.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let metadata = json!({"io.modelcontextprotocol/subscriptionId": id});
+                let mut events = vec![json!({"jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
+                    "params": {"_meta": metadata, "notifications": {"toolsListChanged": true}}})];
+                if previous == 0 {
+                    events.push(json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {"_meta": metadata}}));
+                }
+                return Response::events(&events);
+            }
+            _ => return Response::status(400),
+        };
+        Response::json(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    }).await;
+    let mut config = ServerConfig::http(server.url("/mcp"));
+    config.stateless = true;
+    config.exposure = Some(crate::Exposure::Direct);
+    let servers = servers_with("assets", config);
+    let original = servers.connect("assets").await.unwrap();
+    assert_eq!(original[0].definition().name, "mcp__assets__old");
+    let arrivals = servers.arrivals();
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while arrivals.find("mcp__assets__new").is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("new tool list published");
+
+    let effective = arrivals.overlay(&original);
+    assert_eq!(effective.len(), 1);
+    assert_eq!(effective[0].definition().name, "mcp__assets__new");
+    assert_eq!(effective[0].exposure(), micro_types::ToolExposure::Direct);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while arrivals.find("mcp__assets__reopened").is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("reopening refreshes the list even without a change notification");
+    assert!(arrivals.find("mcp__assets__old").is_none());
+    assert!(arrivals.find("mcp__assets__new").is_none());
+    assert_eq!(servers.report()[0].tools, vec!["mcp__assets__reopened"]);
+}
+
+#[tokio::test]
+async fn resource_only_server_lists_and_reads_resources() {
+    let server = TestServer::start(|request| {
+        let message = request.json();
+        let method = message["method"].as_str().unwrap();
+        let result = match method {
+            "server/discover" => json!({
+                "supportedVersions": ["2026-07-28"],
+                "capabilities": { "resources": {} }
+            }),
+            "resources/list" => {
+                json!({"resources": [{"uri": "sample://doc"}], "nextCursor": "next"})
+            }
+            "resources/templates/list" => {
+                json!({"resourceTemplates": [{"uriTemplate": "sample://{id}"}]})
+            }
+            "resources/read" if request.header("mcp-name") == Some("sample://doc") => {
+                json!({"contents": [{"uri": "sample://doc", "text": "a resource"}]})
+            }
+            _ => return Response::status(400),
+        };
+        Response::json(json!({"jsonrpc": "2.0", "id": message["id"], "result": result}))
+    })
+    .await;
+    let mut config = ServerConfig::http(server.url("/mcp"));
+    config.stateless = true;
+    let tools = servers_with("assets", config)
+        .connect("assets")
+        .await
+        .unwrap();
+    assert_eq!(tools.len(), 3);
+    let list = tools
+        .iter()
+        .find(|tool| tool.definition().name.ends_with("__list_resources"))
+        .unwrap();
+    assert!(list
+        .execute(&json!({}))
+        .await
+        .unwrap()
+        .contains("nextCursor"));
+    let read = tools
+        .iter()
+        .find(|tool| tool.definition().name.ends_with("__read_resource"))
+        .unwrap();
+    assert_eq!(
+        read.execute(&json!({"uri": "sample://doc"})).await.unwrap(),
+        "a resource"
+    );
+}
+
+#[tokio::test]
 async fn a_provider_credential_is_sent_as_the_bearer_token() {
     let server = TestServer::start(|request| match request.header("authorization") {
         Some("Bearer sk-provider") => speak_mcp(request, false),

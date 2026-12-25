@@ -15,6 +15,9 @@ pub const DIR_NAME: &str = "micro";
 /// The single directory micro used before it had two, and still uses wherever one exists.
 pub const LEGACY_DIR_NAME: &str = ".micro";
 
+/// The project-local configuration directory name inside a workspace.
+pub const PROJECT_DIR: &str = ".micro";
+
 pub fn config_dir() -> Option<PathBuf> {
     Places::from_env().config_dir()
 }

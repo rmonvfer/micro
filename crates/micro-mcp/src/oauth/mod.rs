@@ -19,6 +19,7 @@ pub use discovery::Discovered;
 pub use flow::step_up_scope;
 pub use signin::begin_sign_in;
 pub use signin::open_browser;
+pub use signin::open_browser_with;
 pub use signin::OAuthAuthorizer;
 pub use signin::PendingSignIn;
 pub use signin::SignIn;

@@ -180,6 +180,9 @@ fn name_of(event: &AgentEvent) -> &'static str {
         AgentEvent::TurnEnd { .. } => "TurnEnd",
         AgentEvent::ToolUpdate { .. } => "ToolUpdate",
         AgentEvent::AgentSettled => "AgentSettled",
+        AgentEvent::ChildAgent { .. } => "ChildAgent",
+        AgentEvent::Compaction { .. } => "Compaction",
+        AgentEvent::ToolDeclined { .. } => "ToolDeclined",
         AgentEvent::MessageStart { .. } => "MessageStart",
         AgentEvent::MessageDelta { .. } => "MessageDelta",
         AgentEvent::MessageEnd { .. } => "MessageEnd",
@@ -189,6 +192,7 @@ fn name_of(event: &AgentEvent) -> &'static str {
         AgentEvent::NestedToolUpdate { .. } => "NestedToolUpdate",
         AgentEvent::NestedToolEnd { .. } => "NestedToolEnd",
         AgentEvent::Retry { .. } => "Retry",
+        AgentEvent::ProviderRetry { .. } => "ProviderRetry",
         AgentEvent::AgentEnd { .. } => "AgentEnd",
     }
 }

@@ -144,14 +144,6 @@
 		"key": "Hugging Face token"
 	},
 	{
-		"id": "kimi-coding",
-		"name": "Kimi For Coding",
-		"env": [
-			"KIMI_API_KEY"
-		],
-		"key": "Kimi API key"
-	},
-	{
 		"id": "minimax",
 		"name": "MiniMax",
 		"env": [

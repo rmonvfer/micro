@@ -1,9 +1,7 @@
 //! Slash commands a user writes for themselves.
 
-mod frontmatter;
-
-pub use frontmatter::parse_frontmatter;
-pub use frontmatter::Frontmatter;
+pub use micro_types::frontmatter::parse_frontmatter;
+pub use micro_types::frontmatter::Frontmatter;
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -249,7 +247,7 @@ pub fn discover(root: &Path, home: &Path, trusted: bool) -> Vec<PromptTemplate> 
 
     let mut directories = vec![home.join(PROMPTS_DIR)];
     if trusted {
-        directories.push(root.join(micro_config::PROJECT_DIR).join(PROMPTS_DIR));
+        directories.push(root.join(micro_dirs::PROJECT_DIR).join(PROMPTS_DIR));
     }
 
     for directory in directories {
@@ -379,7 +377,7 @@ mod discovery {
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("project");
         let home = base.join("home");
-        std::fs::create_dir_all(root.join(micro_config::PROJECT_DIR).join(PROMPTS_DIR)).unwrap();
+        std::fs::create_dir_all(root.join(micro_dirs::PROJECT_DIR).join(PROMPTS_DIR)).unwrap();
         std::fs::create_dir_all(home.join(PROMPTS_DIR)).unwrap();
         (root, home)
     }
@@ -410,7 +408,7 @@ mod discovery {
     fn an_untrusted_project_offers_no_prompts() {
         let (root, home) = scratch("trust");
         std::fs::write(
-            root.join(micro_config::PROJECT_DIR)
+            root.join(micro_dirs::PROJECT_DIR)
                 .join(PROMPTS_DIR)
                 .join("deploy.md"),
             "Ship it.\n",
@@ -427,7 +425,7 @@ mod discovery {
         let (root, home) = scratch("shadow");
         std::fs::write(home.join(PROMPTS_DIR).join("ship.md"), "user version\n").unwrap();
         std::fs::write(
-            root.join(micro_config::PROJECT_DIR)
+            root.join(micro_dirs::PROJECT_DIR)
                 .join(PROMPTS_DIR)
                 .join("ship.md"),
             "project version\n",

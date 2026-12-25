@@ -1,11 +1,15 @@
+mod compaction;
 mod compat;
 mod events;
+pub mod frontmatter;
 mod ledger;
 mod model;
 mod prefix;
 mod sections;
 mod tool;
 
+pub use compaction::CompactionBudget;
+pub use compaction::CompactionBudgets;
 pub use compat::CacheControlFormat;
 pub use compat::Compat;
 pub use compat::MaxTokensField;
@@ -14,6 +18,13 @@ pub use compat::SessionAffinity;
 pub use compat::ThinkingFormat;
 pub use events::AgentEvent;
 pub use events::StreamEvent;
+pub use events::{ChildAgentActivity, ChildAgentStatus};
+pub use events::{CompactionActivity, CompactionReason, CompactionStatus, ToolDecline};
+pub use events::{
+    ProviderRetryActivity, ProviderRetryAttempt, ProviderRetryReason, ProviderRetryStatus,
+};
+pub use frontmatter::parse_frontmatter;
+pub use frontmatter::Frontmatter;
 pub use ledger::content_hash;
 pub use ledger::CompactionCost;
 pub use ledger::EventSource;
@@ -56,6 +67,26 @@ pub fn now_ms() -> i64 {
         .unwrap_or_default()
 }
 
+/// A private snapshot of a file the user included in a prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileAttachment {
+    pub name: String,
+    pub path: std::path::PathBuf,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub published: bool,
+}
+
+impl FileAttachment {
+    /// Providers receive a local path for the agent to read with its existing tools.
+    pub fn reference(&self) -> String {
+        format!(
+            "[Attached file {:?} is saved at {:?}. Use read_attachment to inspect it if needed.]",
+            self.name, self.path,
+        )
+    }
+}
+
 /// A piece of content within a [`Message`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -77,6 +108,9 @@ pub enum ContentBlock {
         data: String,
         mime_type: String,
     },
+    File {
+        attachment: FileAttachment,
+    },
     /// A tool invocation requested by the model.
     ToolCall {
         id: String,
@@ -92,6 +126,15 @@ pub enum ContentBlock {
 impl ContentBlock {
     pub fn text(text: impl Into<String>) -> Self {
         ContentBlock::Text { text: text.into() }
+    }
+
+    /// The text representation used on provider wires and in context summaries.
+    pub fn provider_text(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match self {
+            Self::Text { text } => Some(std::borrow::Cow::Borrowed(text)),
+            Self::File { attachment } => Some(std::borrow::Cow::Owned(attachment.reference())),
+            _ => None,
+        }
     }
 
     /// The block's text, or an empty string for blocks that carry none.
@@ -115,15 +158,23 @@ pub enum StopReason {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
-    pub input: u32,
-    pub output: u32,
-    pub cache_read: u32,
-    pub cache_write: u32,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
 }
 
 impl Usage {
-    pub fn total_tokens(&self) -> u32 {
-        self.input + self.output + self.cache_read + self.cache_write
+    /// Total tokens across all buckets, saturating on overflow.
+    pub fn total(&self) -> u64 {
+        self.input
+            .saturating_add(self.output)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
+    }
+
+    pub fn total_tokens(&self) -> u64 {
+        self.total()
     }
 
     /// Both counts together.
@@ -134,6 +185,20 @@ impl Usage {
             cache_read: self.cache_read.saturating_add(other.cache_read),
             cache_write: self.cache_write.saturating_add(other.cache_write),
         }
+    }
+}
+
+impl std::ops::Add for Usage {
+    type Output = Usage;
+
+    fn add(self, rhs: Usage) -> Usage {
+        self.plus(rhs)
+    }
+}
+
+impl std::ops::AddAssign for Usage {
+    fn add_assign(&mut self, rhs: Usage) {
+        *self = self.plus(rhs);
     }
 }
 

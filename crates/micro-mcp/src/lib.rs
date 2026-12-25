@@ -35,11 +35,11 @@ use std::sync::Arc;
 use std::sync::Weak;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use tokio::sync::Mutex;
 use transport::Transport;
 
 /// The revision of the protocol this speaks.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+pub const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
 
 /// How long a server has to answer the handshake, or any request but a tool call, when its
 /// configuration does not say.
@@ -63,6 +63,13 @@ pub enum McpError {
     #[error("{server}: {message}")]
     Protocol { server: String, message: String },
 
+    #[error("{server}: {message}")]
+    Rpc {
+        server: String,
+        code: Option<i64>,
+        message: String,
+    },
+
     /// The network failed, or the server answered with a status worth another attempt.
     #[error("{server}: {message}")]
     Unavailable { server: String, message: String },
@@ -85,6 +92,7 @@ impl McpError {
         match self {
             McpError::Start { server, .. }
             | McpError::Protocol { server, .. }
+            | McpError::Rpc { server, .. }
             | McpError::Unavailable { server, .. }
             | McpError::Closed { server }
             | McpError::TimedOut { server, .. }
@@ -116,7 +124,23 @@ impl McpError {
 
 pub type Result<T, E = McpError> = std::result::Result<T, E>;
 
-type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
+type Waiting = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
+
+/// RAII guard that removes an in-flight RPC request id from `pending` on any exit path
+/// (normal completion, send error, timeout, or future cancellation).
+struct PendingGuard {
+    pending: Waiting,
+    id: u64,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.id);
+    }
+}
 
 /// A connected server, and the way to ask it things.
 pub struct Client {
@@ -126,6 +150,12 @@ pub struct Client {
     pending: Waiting,
     next_id: AtomicU64,
     timeout: Option<Duration>,
+    stateless: bool,
+    advertises_tools: bool,
+    tools_list_changed: bool,
+    changes: tokio::sync::watch::Sender<()>,
+    notices: tokio::sync::broadcast::Sender<Value>,
+    advertises_resources: bool,
     /// What the server said about itself when it shook hands.
     instructions: Option<String>,
 }
@@ -138,15 +168,36 @@ impl Client {
         transport: Arc<dyn Transport>,
         mut incoming: tokio::sync::mpsc::UnboundedReceiver<Value>,
         timeout: Option<Duration>,
+        stateless: bool,
         log: Option<Arc<ServerLog>>,
     ) -> Result<Arc<Client>> {
         let pending: Waiting = Arc::default();
+
+        let (changes, _) = tokio::sync::watch::channel(());
+        let (notices, _) = tokio::sync::broadcast::channel(32);
+        let reader_changes = changes.clone();
+        let reader_notices = notices.clone();
 
         let reader_pending = Arc::clone(&pending);
         let reader_name = name.to_string();
         let replies: Weak<dyn Transport> = Arc::downgrade(&transport);
         tokio::spawn(async move {
             while let Some(message) = incoming.recv().await {
+                if message["method"] == "notifications/tools/list_changed" {
+                    reader_changes.send_replace(());
+                }
+                if reader_notices.receiver_count() > 0
+                    && (message.get("id").is_some()
+                        || matches!(
+                            message["method"].as_str(),
+                            Some(
+                                "notifications/subscriptions/acknowledged"
+                                    | "notifications/cancelled"
+                            )
+                        ))
+                {
+                    let _ = reader_notices.send(message.clone());
+                }
                 if let Some(method) = message.get("method").and_then(Value::as_str) {
                     match (message.get("id"), replies.upgrade()) {
                         (Some(id), Some(transport)) => {
@@ -156,7 +207,7 @@ impl Client {
                         (None, _) if method == "notifications/message" => {
                             if let Some(log) = &log {
                                 let params = message.get("params").cloned().unwrap_or(Value::Null);
-                                log.message(&reader_name, &params);
+                                log.message_async(&reader_name, &params).await;
                             }
                         }
                         _ => {}
@@ -166,13 +217,19 @@ impl Client {
                 let Some(id) = message.get("id").and_then(Value::as_u64) else {
                     continue;
                 };
-                let Some(waiting) = reader_pending.lock().await.remove(&id) else {
+                let Some(waiting) = reader_pending
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&id)
+                else {
                     continue;
                 };
                 let _ = waiting.send(answer(&reader_name, &message));
             }
 
-            let mut held = reader_pending.lock().await;
+            let mut held = reader_pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             for (_, waiting) in held.drain() {
                 let _ = waiting.send(Err(McpError::Closed {
                     server: reader_name.clone(),
@@ -186,20 +243,44 @@ impl Client {
             pending,
             next_id: AtomicU64::new(1),
             timeout,
+            stateless,
+            advertises_tools: false,
+            tools_list_changed: false,
+            changes,
+            notices,
+            advertises_resources: false,
             instructions: None,
         };
 
-        let shook = client
-            .request_within(
-                "initialize",
-                json!({
-                    "protocolVersion": PROTOCOL_VERSION,
-                    "capabilities": {},
-                    "clientInfo": { "name": "micro", "version": env!("CARGO_PKG_VERSION") },
-                }),
-                timeout.unwrap_or(DEFAULT_TIMEOUT),
-            )
-            .await;
+        let within = timeout.unwrap_or(DEFAULT_TIMEOUT);
+        let mut shook = if stateless {
+            client.discover(within).await
+        } else {
+            client
+                .request_within(
+                    "initialize",
+                    json!({
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "capabilities": {},
+                        "clientInfo": { "name": "micro", "version": env!("CARGO_PKG_VERSION") },
+                    }),
+                    within,
+                )
+                .await
+        };
+        if !stateless
+            && (matches!(
+                &shook,
+                Err(McpError::Rpc {
+                    code: Some(-32600 | -32601 | -32022),
+                    ..
+                })
+            ) || shook
+                .as_ref()
+                .is_ok_and(|value| value["protocolVersion"] == STATELESS_PROTOCOL_VERSION))
+        {
+            shook = client.discover(within).await;
+        }
         let shook = match shook {
             Ok(shook) => shook,
             Err(McpError::Closed { server }) => {
@@ -216,19 +297,127 @@ impl Client {
         if let Some(version) = shook.get("protocolVersion").and_then(Value::as_str) {
             client.transport.set_protocol_version(version);
         }
+        client.tools_list_changed = shook
+            .pointer("/capabilities/tools/listChanged")
+            .and_then(Value::as_bool)
+            == Some(true);
+        client.advertises_tools = shook.pointer("/capabilities/tools").is_some();
+        client.advertises_resources = shook.pointer("/capabilities/resources").is_some();
         client.instructions = shook
             .get("instructions")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|instructions| !instructions.is_empty())
             .map(str::to_string);
-        client
-            .transport
-            .send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
-            .await
-            .map_err(|error| McpError::carrying(name, error))?;
+        if !client.stateless {
+            client
+                .transport
+                .send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+                .await
+                .map_err(|error| McpError::carrying(name, error))?;
+        }
 
         Ok(Arc::new(client))
+    }
+
+    async fn discover(&mut self, timeout: Duration) -> Result<Value> {
+        self.stateless = true;
+        self.transport
+            .set_protocol_version(STATELESS_PROTOCOL_VERSION);
+        let result = self
+            .request_within("server/discover", json!({}), timeout)
+            .await?;
+        let supported = result["supportedVersions"]
+            .as_array()
+            .is_some_and(|versions| {
+                versions
+                    .iter()
+                    .any(|version| version == STATELESS_PROTOCOL_VERSION)
+            });
+        if !supported || !result["capabilities"].is_object() {
+            return Err(McpError::Protocol {
+                server: self.name.clone(),
+                message: format!("invalid discovery result for MCP {STATELESS_PROTOCOL_VERSION}"),
+            });
+        }
+        Ok(result)
+    }
+
+    fn has_tool_list_notifications(&self) -> bool {
+        self.tools_list_changed
+    }
+
+    fn tool_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    async fn listen_for_tool_changes(&self) {
+        if !self.stateless || !self.tools_list_changed {
+            return;
+        }
+        let mut delay = Duration::from_secs(1);
+        loop {
+            let opened = tokio::time::Instant::now();
+            {
+                let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                let mut notices = self.notices.subscribe();
+                let message = json!({
+                    "jsonrpc": "2.0", "id": id, "method": "subscriptions/listen",
+                    "params": stateless_params(json!({ "notifications": { "toolsListChanged": true } })),
+                });
+                let listen = self.transport.listen(&message);
+                tokio::pin!(listen);
+                let ack_deadline = tokio::time::sleep(self.timeout.unwrap_or(DEFAULT_TIMEOUT));
+                tokio::pin!(ack_deadline);
+                let mut acknowledged = false;
+
+                loop {
+                    tokio::select! {
+                        biased;
+                        result = notices.recv() => {
+                            let message = match result {
+                                Ok(message) => message,
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                    self.changes.send_replace(());
+                                    continue;
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                            };
+                            if message["method"] == "notifications/subscriptions/acknowledged"
+                                && message.pointer("/params/_meta/io.modelcontextprotocol~1subscriptionId").and_then(Value::as_u64) == Some(id)
+                            {
+                                if message.pointer("/params/notifications/toolsListChanged").and_then(Value::as_bool) != Some(true) {
+                                    return;
+                                }
+                                acknowledged = true;
+                                self.changes.send_replace(());
+                            }
+                            if message["id"].as_u64() == Some(id)
+                                && matches!(message.pointer("/error/code").and_then(Value::as_i64), Some(-32601 | -32602))
+                            {
+                                return;
+                            }
+                            if message["id"].as_u64() == Some(id)
+                                || (message["method"] == "notifications/cancelled"
+                                    && message.pointer("/params/requestId").and_then(Value::as_u64) == Some(id))
+                            {
+                                break;
+                            }
+                        }
+                        _ = &mut listen => break,
+                        _ = &mut ack_deadline, if !acknowledged => {
+                            self.transport.cancel_listen(id).await;
+                            break;
+                        }
+                    }
+                }
+            }
+            if opened.elapsed() >= Duration::from_secs(30) {
+                delay = Duration::from_secs(1);
+            }
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_secs(30));
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -250,33 +439,34 @@ impl Client {
     ) -> Result<Vec<Arc<dyn micro_tools::Tool>>> {
         let mut listed: Vec<Value> = Vec::new();
         let mut cursor: Option<String> = None;
-        loop {
-            let params = match &cursor {
-                Some(cursor) => json!({ "cursor": cursor }),
-                None => json!({}),
-            };
-            let page = self
-                .request_within(
-                    "tools/list",
-                    params,
-                    self.timeout.unwrap_or(DEFAULT_TIMEOUT),
-                )
-                .await?;
-            let tools =
-                page.get("tools")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| McpError::Protocol {
+        if self.advertises_tools || !(self.stateless || self.advertises_resources) {
+            loop {
+                let params = match &cursor {
+                    Some(cursor) => json!({ "cursor": cursor }),
+                    None => json!({}),
+                };
+                let page = self
+                    .request_within(
+                        "tools/list",
+                        params,
+                        self.timeout.unwrap_or(DEFAULT_TIMEOUT),
+                    )
+                    .await?;
+                let tools = page.get("tools").and_then(Value::as_array).ok_or_else(|| {
+                    McpError::Protocol {
                         server: self.name.clone(),
                         message: "answered tools/list without a list of tools".to_string(),
-                    })?;
-            listed.extend(tools.iter().cloned());
-            cursor = page
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .filter(|next| !next.is_empty() && cursor.as_deref() != Some(*next))
-                .map(str::to_string);
-            if cursor.is_none() {
-                break;
+                    }
+                })?;
+                listed.extend(tools.iter().cloned());
+                cursor = page
+                    .get("nextCursor")
+                    .and_then(Value::as_str)
+                    .filter(|next| !next.is_empty() && cursor.as_deref() != Some(*next))
+                    .map(str::to_string);
+                if cursor.is_none() {
+                    break;
+                }
             }
         }
 
@@ -299,7 +489,7 @@ impl Client {
             instructions: self.instructions.clone(),
         };
 
-        Ok(listed
+        let mut tools: Vec<Arc<dyn micro_tools::Tool>> = listed
             .into_iter()
             .zip(names)
             .map(|((remote, tool), name)| {
@@ -324,28 +514,95 @@ impl Client {
 
                         constrained_sampling: None,
                     },
-                    remote,
+                    operation: RemoteOperation::Tool(remote),
                 }) as Arc<dyn micro_tools::Tool>
             })
-            .collect())
+            .collect();
+
+        if self.advertises_resources {
+            for (name, method, summary, field) in [
+                (
+                    "list_resources",
+                    "resources/list",
+                    "List resources and return the next cursor, if any",
+                    "resources",
+                ),
+                (
+                    "list_resource_templates",
+                    "resources/templates/list",
+                    "List resource URI templates and return the next cursor, if any",
+                    "resourceTemplates",
+                ),
+                (
+                    "read_resource",
+                    "resources/read",
+                    "Read a resource by its URI",
+                    "contents",
+                ),
+            ] {
+                let name_for_model = names::tool_name(&self.name, name);
+                if tools
+                    .iter()
+                    .any(|tool| tool.definition().name == name_for_model)
+                {
+                    continue;
+                }
+                let read = method == "resources/read";
+                tools.push(Arc::new(RemoteTool {
+                    client: Arc::clone(self),
+                    operation: RemoteOperation::Resource { method, field },
+                    definition: ToolDefinition {
+                        name: name_for_model,
+                        description: summary.to_string(),
+                        parameters: if read {
+                            json!({"type": "object", "properties": {"uri": {"type": "string"}}, "required": ["uri"]})
+                        } else {
+                            json!({"type": "object", "properties": {"cursor": {"type": "string"}}})
+                        },
+                        constrained_sampling: None,
+                    },
+                    exposure: exposure_of(name).tool_exposure(),
+                    namespace: namespace.clone(),
+                    annotations: None,
+                    output_schema: json!({"type": "object", "properties": {
+                        (field): {"type": "array", "items": {"type": "object"}},
+                        "nextCursor": {"type": "string"},
+                    }, "required": [field]}),
+                }));
+            }
+        }
+        Ok(tools)
     }
 
     /// Ask for something and wait for the answer.
-    async fn request_within(&self, method: &str, params: Value, within: Duration) -> Result<Value> {
+    async fn request_within(
+        &self,
+        method: &str,
+        mut params: Value,
+        within: Duration,
+    ) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (answered, answer) = oneshot::channel();
-        self.pending.lock().await.insert(id, answered);
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id, answered);
+        let _guard = PendingGuard {
+            pending: Arc::clone(&self.pending),
+            id,
+        };
 
+        if self.stateless {
+            params = stateless_params(params);
+        }
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         let sent = tokio::time::timeout(within, self.transport.send(&message)).await;
         match sent {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
-                self.pending.lock().await.remove(&id);
                 return Err(McpError::carrying(&self.name, error));
             }
             Err(_) => {
-                self.pending.lock().await.remove(&id);
                 return Err(McpError::TimedOut {
                     server: self.name.clone(),
                     seconds: within.as_secs(),
@@ -354,20 +611,40 @@ impl Client {
         }
 
         match tokio::time::timeout(within, answer).await {
+            Ok(Ok(Ok(result)))
+                if self.stateless
+                    && result
+                        .get("resultType")
+                        .is_some_and(|kind| kind != "complete") =>
+            {
+                Err(McpError::Protocol {
+                    server: self.name.clone(),
+                    message: format!(
+                        "unsupported MCP {method} result type: {}",
+                        result["resultType"]
+                    ),
+                })
+            }
             Ok(Ok(result)) => result,
 
             Ok(Err(_)) => Err(McpError::Closed {
                 server: self.name.clone(),
             }),
-            Err(_) => {
-                self.pending.lock().await.remove(&id);
-                Err(McpError::TimedOut {
-                    server: self.name.clone(),
-                    seconds: within.as_secs(),
-                })
-            }
+            Err(_) => Err(McpError::TimedOut {
+                server: self.name.clone(),
+                seconds: within.as_secs(),
+            }),
         }
     }
+}
+
+fn stateless_params(mut params: Value) -> Value {
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": STATELESS_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientInfo": { "name": "micro", "version": env!("CARGO_PKG_VERSION") },
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    params
 }
 
 /// What micro says to a request the server makes of it: `ping` is answered, nothing else is
@@ -390,8 +667,9 @@ fn answer(server: &str, message: &Value) -> Result<Value> {
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("failed without saying why");
-        return Err(McpError::Protocol {
+        return Err(McpError::Rpc {
             server: server.to_string(),
+            code: error.get("code").and_then(Value::as_i64),
             message: message.to_string(),
         });
     }
@@ -401,14 +679,21 @@ fn answer(server: &str, message: &Value) -> Result<Value> {
 /// One tool belonging to a server, as the agent loop sees it.
 struct RemoteTool {
     client: Arc<Client>,
-    /// The name the server knows it by, which is not the one the model uses.
-    remote: String,
+    operation: RemoteOperation,
     definition: ToolDefinition,
     exposure: ToolExposure,
     /// The server, as the group its tools belong to.
     namespace: ToolNamespace,
     annotations: Option<ToolAnnotations>,
     output_schema: Value,
+}
+
+enum RemoteOperation {
+    Tool(String),
+    Resource {
+        method: &'static str,
+        field: &'static str,
+    },
 }
 
 /// The JSON Schema of an MCP `CallToolResult`, with `structured` as the schema of its
@@ -432,14 +717,74 @@ fn call_tool_result_schema(structured: Option<&Value>) -> Value {
 impl RemoteTool {
     /// Call the tool on the server, and hand back the `CallToolResult` it answered with.
     async fn call_remote(&self, arguments: &Value) -> std::result::Result<Value, String> {
-        self.client
-            .request_within(
+        let (method, params) = match &self.operation {
+            RemoteOperation::Tool(name) => (
                 "tools/call",
-                json!({ "name": self.remote, "arguments": arguments }),
+                json!({ "name": name, "arguments": arguments }),
+            ),
+            RemoteOperation::Resource {
+                method: "resources/read",
+                ..
+            } => {
+                let uri = arguments["uri"]
+                    .as_str()
+                    .filter(|uri| !uri.is_empty())
+                    .ok_or("Resource URI is required")?;
+                ("resources/read", json!({ "uri": uri }))
+            }
+            RemoteOperation::Resource { method, .. } => {
+                let params = arguments["cursor"]
+                    .as_str()
+                    .map_or_else(|| json!({}), |cursor| json!({"cursor": cursor}));
+                (*method, params)
+            }
+        };
+        let result = self
+            .client
+            .request_within(
+                method,
+                params,
                 self.client.timeout.unwrap_or(DEFAULT_CALL_TIMEOUT),
             )
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if let RemoteOperation::Resource { field, .. } = self.operation {
+            if !result[field].is_array() {
+                return Err(format!("MCP {method} returned no {field} list"));
+            }
+        }
+        Ok(result)
+    }
+
+    fn result_blocks(&self, result: &Value) -> Vec<ContentBlock> {
+        match &self.operation {
+            RemoteOperation::Tool(_) => content_blocks(result),
+            RemoteOperation::Resource {
+                method: "resources/read",
+                ..
+            } => result["contents"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    if let Some(text) = item["text"].as_str() {
+                        return ContentBlock::text(text);
+                    }
+                    if let (Some(data), Some(mime_type)) =
+                        (item["blob"].as_str(), item["mimeType"].as_str())
+                    {
+                        if mime_type.starts_with("image/") {
+                            return ContentBlock::Image {
+                                data: data.to_string(),
+                                mime_type: mime_type.to_string(),
+                            };
+                        }
+                    }
+                    ContentBlock::text(format!("Binary resource: {}", item["uri"]))
+                })
+                .collect(),
+            RemoteOperation::Resource { .. } => vec![ContentBlock::text(result.to_string())],
+        }
     }
 }
 
@@ -477,7 +822,7 @@ impl micro_tools::Tool for RemoteTool {
         _progress: &micro_tools::Progress,
     ) -> std::result::Result<Vec<ContentBlock>, String> {
         let result = self.call_remote(arguments).await?;
-        let blocks = content_blocks(&result);
+        let blocks = self.result_blocks(&result);
 
         match result.get("isError").and_then(Value::as_bool) {
             Some(true) => Err(blocks.iter().map(ContentBlock::as_text).collect()),
@@ -491,7 +836,7 @@ impl micro_tools::Tool for RemoteTool {
         match self.call_remote(arguments).await {
             Err(error) => ToolOutput::error(error),
             Ok(result) => ToolOutput {
-                content: content_blocks(&result),
+                content: self.result_blocks(&result),
                 is_error: result.get("isError").and_then(Value::as_bool) == Some(true),
                 structured: Some(result),
                 usage: None,

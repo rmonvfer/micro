@@ -19,6 +19,10 @@ With no subcommand, micro opens the terminal interface. A prompt on the command 
 | `-q`, `--quiet`                   | Suppress tool progress on stderr.                                                                    |
 | `--tui-mode <regular/fullscreen>` | Select inline or full-screen terminal rendering.                                                     |
 
+Use `micro --json "prompt"` to run a single prompt and stream Micro agent events as JSONL on standard output. Diagnostics go to standard error. Each event has a `type` field.
+
+Use `@path` to attach a text or image file to the first prompt. Piped stdin is prepended to the prompt. `--mode json` and `--mode rpc` select the same interfaces as `--json` and `--rpc`. Export a saved conversation with `micro --export session.jsonl`.
+
 ## Model and session options
 
 | Option                  | Description                                                                  |
@@ -27,8 +31,12 @@ With no subcommand, micro opens the terminal interface. A prompt on the command 
 | `--provider <ID>`       | Select a provider when the model query does not determine one.               |
 | `--thinking <LEVEL>`    | Set reasoning effort. Supported levels are model-dependent.                  |
 | `-r`, `--resume [ID]`   | Resume a saved session, or choose one from the session selector.             |
+| `--session <REF>`       | Open a saved session by ID, unique ID prefix, or JSONL path.                 |
+| `--fork <REF>`          | Copy a saved session into a fresh session in this workspace.                 |
 | `--continue`            | Resume the latest session for the workspace.                                 |
 | `--session-id <ID>`     | Resume this workspace's session with this exact ID, or start one under it.   |
+| `--session-dir <PATH>`  | Store and find sessions under this directory for this invocation.            |
+| `--no-session`          | Keep the conversation in memory without saving a session log.                |
 | `-n`, `--name <NAME>`   | Set the session display name at startup.                                     |
 | `--budget <USD>`        | Stop at the first turn boundary after the session total reaches this amount. |
 
@@ -57,6 +65,14 @@ With no subcommand, micro opens the terminal interface. A prompt on the command 
 | `-c`, `--config <KEY=VALUE>` | Override one config value for the run. Repeatable.                                   |
 
 ## Subcommands
+
+### Desktop app
+
+```bash
+micro app
+```
+
+Opens the native macOS GPUI desktop application.
 
 ### Authentication
 
@@ -166,7 +182,7 @@ Type `/help` in the interface for the list from the installed version.
 | `/bill [turn]`                  | Show session or turn cost.                                                      |
 | `/why-miss [turn]`              | Run the local prompt-cache diagnostic.                                          |
 | `/request <turn> [--raw]`       | Inspect the model-facing request for a turn.                                    |
-| `/compact`                      | Summarize older context.                                                        |
+| `/compact [instructions]`                      | Summarize older context.                                                        |
 | `/trust [on/off]`               | Save a project trust decision.                                                  |
 | `/sandbox [session/user/project]` | Inspect or configure command access.                                          |
 | `/mcp [server]`                 | Show MCP servers, sign in to them, or reconnect them.                           |

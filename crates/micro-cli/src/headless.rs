@@ -10,17 +10,21 @@ use std::io::Write as _;
 
 /// Run one exchange, printing assistant text to stdout and progress to stderr so the answer stays
 /// pipeable.
-pub async fn run(mut agent: Agent, prompt: Message, quiet: bool) -> Result<()> {
+pub async fn run(mut agent: Agent, prompt: Message, quiet: bool, json: bool) -> Result<()> {
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(async move {
         agent.run(prompt, &sender).await;
     });
 
     let mut failure = None;
+    let mut output_error = None;
     while let Some(event) = receiver.recv().await {
+        if json && output_error.is_none() {
+            output_error = write_json(&event).err();
+        }
         match event {
             AgentEvent::AgentSettled => break,
-            AgentEvent::MessageDelta { event } => match event {
+            AgentEvent::MessageDelta { event } if !json => match event {
                 StreamEvent::TextDelta { delta, .. } => {
                     print!("{delta}");
                     let _ = std::io::stdout().flush();
@@ -62,10 +66,21 @@ pub async fn run(mut agent: Agent, prompt: Message, quiet: bool) -> Result<()> {
     }
 
     task.await?;
+    if let Some(error) = output_error {
+        return Err(error);
+    }
     match failure {
         Some(error) => bail!(error),
         None => Ok(()),
     }
+}
+
+pub fn write_json(value: &impl serde::Serialize) -> Result<()> {
+    let line = serde_json::to_string(value)?;
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{line}")?;
+    stdout.flush()?;
+    Ok(())
 }
 
 /// A one-line hint of what a tool was asked to do.

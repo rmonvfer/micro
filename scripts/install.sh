@@ -7,6 +7,7 @@ DIST_DIR="${MICRO_DIST_DIR:-$HOME/.local/share/micro/dist}"
 DOWNLOAD_ROOT="https://github.com/${REPOSITORY}/releases/download"
 TEMP_DIR=""
 STAGED_DIST=""
+BACKUP_DIR=""
 GITHUB_AUTH_TOKEN=""
 
 die() {
@@ -53,6 +54,7 @@ download_release_asset() {
 
 cleanup() {
     [ -z "$STAGED_DIST" ] || rm -rf "$STAGED_DIST"
+    [ -z "$BACKUP_DIR" ] || rm -rf "$BACKUP_DIR"
     [ -z "$TEMP_DIR" ] || rm -rf "$TEMP_DIR"
 }
 
@@ -79,8 +81,15 @@ version() {
         echo "$MICRO_VERSION"
         return
     fi
-    local latest
-    latest=$(download "https://api.github.com/repos/${REPOSITORY}/releases/latest" | sed -nE 's/.*"tag_name": *"([^"]+)".*/\1/p' | head -n 1)
+    local payload latest
+    payload=$(download "https://api.github.com/repos/${REPOSITORY}/releases/latest")
+    if command -v jq >/dev/null 2>&1; then
+        latest=$(printf '%s' "$payload" | jq -r '.tag_name // empty')
+    elif command -v python3 >/dev/null 2>&1; then
+        latest=$(printf '%s' "$payload" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("tag_name") or "")')
+    else
+        latest=$(printf '%s' "$payload" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')
+    fi
     [ -n "$latest" ] || die "failed to fetch the latest release"
     echo "$latest"
 }
@@ -126,15 +135,29 @@ main() {
     tar -xzf "${TEMP_DIR}/${asset}" -C "$STAGED_DIST" --strip-components 1 || die "failed to extract ${asset}"
     [ -x "${STAGED_DIST}/bin/micro" ] || die "release archive does not contain bin/micro"
     version_dir="${DIST_DIR}/${tag#v}"
-    rm -rf "$version_dir"
-    mv "$STAGED_DIST" "$version_dir"
+    if [ -e "$version_dir" ]; then
+        BACKUP_DIR=$(mktemp -d "${DIST_DIR}/.backup.XXXXXXXX")
+        rmdir "$BACKUP_DIR"
+        mv "$version_dir" "$BACKUP_DIR" || die "failed to back up existing ${version_dir}"
+    fi
+    if ! mv "$STAGED_DIST" "$version_dir"; then
+        if [ -n "$BACKUP_DIR" ] && [ -e "$BACKUP_DIR" ]; then
+            mv "$BACKUP_DIR" "$version_dir" || true
+            BACKUP_DIR=""
+        fi
+        die "failed to install ${version_dir}"
+    fi
     STAGED_DIST=""
+    if [ -n "$BACKUP_DIR" ]; then
+        rm -rf "$BACKUP_DIR"
+        BACKUP_DIR=""
+    fi
     mkdir -p "$INSTALL_DIR"
     ln -sfn "${version_dir}/bin/micro" "${INSTALL_DIR}/micro"
 
     echo "Installed micro to ${version_dir}"
     echo "Linked ${INSTALL_DIR}/micro"
-    if ! echo "$PATH" | tr ':' '\n' | grep -qx "$INSTALL_DIR"; then
+    if ! printf '%s\n' "$PATH" | tr ':' '\n' | grep -Fxq -- "$INSTALL_DIR"; then
         echo "Add this to your shell profile: export PATH=\"${INSTALL_DIR}:\$PATH\""
     fi
 }

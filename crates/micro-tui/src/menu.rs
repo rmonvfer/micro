@@ -1,42 +1,32 @@
 //! The slash-command menu shown while a command is being typed.
 
-use micro_commands::Command;
-use micro_models::fuzzy;
-use serde_json::Value;
+use micro_text::fuzzy::{match_strings, StringMatchCandidate};
+pub use micro_ui_core::MenuItem;
 use std::ops::Range;
+
+fn fuzzy_filter<T>(items: Vec<T>, query: &str, text: impl Fn(&T) -> String) -> Vec<T> {
+    let query = query.trim();
+    if query.is_empty() {
+        return items;
+    }
+    let candidates: Vec<StringMatchCandidate> = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| StringMatchCandidate::new(index, &text(item)))
+        .collect();
+    let matched = match_strings(&candidates, query, false, false, items.len());
+    let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
+    matched
+        .into_iter()
+        .filter_map(|m| slots[m.candidate_id].take())
+        .collect()
+}
 
 /// Rows the menu shows at once before it scrolls.
 pub const MAX_VISIBLE: usize = 5;
 
 /// How many files a menu offers at once.
 const MAX_FILE_SUGGESTIONS: usize = 50;
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct MenuItem {
-    /// The command name, which is also what gets inserted.
-    pub value: String,
-    /// The argument hint and description, shown in a second column.
-    pub description: String,
-
-    pub raw: Option<Value>,
-}
-
-impl MenuItem {
-    /// A row for one of an extension's own `AutocompleteItem`s.
-    pub fn from_extension_item(raw: Value) -> Option<MenuItem> {
-        let label = raw.get("label").and_then(Value::as_str)?.to_string();
-        let description = raw
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        Some(MenuItem {
-            value: label,
-            description,
-            raw: Some(raw),
-        })
-    }
-}
 
 /// What the menu is offering, which decides what committing writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +64,7 @@ impl Menu {
             .collect();
         offered.extend_from_slice(registered);
 
-        let candidates = fuzzy::filter(offered, &typed[1..], |item| item.value.clone());
+        let candidates = fuzzy_filter(offered, &typed[1..], |item| item.value.clone());
         if candidates.is_empty() {
             return None;
         }
@@ -97,7 +87,7 @@ impl Menu {
         let word = typed.get(start..)?;
         let query = word.strip_prefix('@')?;
 
-        let candidates = fuzzy::filter(paths.to_vec(), query, |path| path.clone());
+        let candidates = fuzzy_filter(paths.to_vec(), query, |path| path.clone());
         if candidates.is_empty() {
             return None;
         }
@@ -207,20 +197,6 @@ impl Menu {
             .saturating_sub(max_visible / 2)
             .min(self.items.len() - max_visible);
         start..start + max_visible
-    }
-}
-
-impl From<Command> for MenuItem {
-    fn from(command: Command) -> Self {
-        let description = match command.argument {
-            Some(argument) => format!("{argument} — {}", command.description),
-            None => command.description.to_string(),
-        };
-        MenuItem {
-            value: command.name.to_string(),
-            description,
-            raw: None,
-        }
     }
 }
 

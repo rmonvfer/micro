@@ -7,6 +7,9 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
+use std::collections::VecDeque;
+
+const MAX_SEEN_NONCES: usize = 4096;
 
 /// What the machine tells the phone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,14 +166,22 @@ pub struct FrameDecoder {
     key: [u8; 32],
     last_seq: u64,
     seen_nonces: HashSet<String>,
+    nonce_order: VecDeque<String>,
+    max_seen_nonces: usize,
 }
 
 impl FrameDecoder {
     pub fn new(key: [u8; 32]) -> Self {
+        Self::with_max_seen_nonces(key, MAX_SEEN_NONCES)
+    }
+
+    fn with_max_seen_nonces(key: [u8; 32], max_seen_nonces: usize) -> Self {
         FrameDecoder {
             key,
             last_seq: 0,
             seen_nonces: HashSet::new(),
+            nonce_order: VecDeque::new(),
+            max_seen_nonces,
         }
     }
 
@@ -184,7 +195,14 @@ impl FrameDecoder {
         if envelope.seq <= self.last_seq {
             return None;
         }
-        self.seen_nonces.insert(frame.n.clone());
+        if self.max_seen_nonces > 0 && self.seen_nonces.insert(frame.n.clone()) {
+            self.nonce_order.push_back(frame.n.clone());
+            while self.nonce_order.len() > self.max_seen_nonces {
+                if let Some(evicted) = self.nonce_order.pop_front() {
+                    self.seen_nonces.remove(&evicted);
+                }
+            }
+        }
         self.last_seq = envelope.seq;
         Some(envelope.payload)
     }
@@ -254,6 +272,28 @@ mod tests {
         decoder.reset();
         assert!(decoder.decode::<MachinePayload>(&frame).is_some());
         assert!(decoder.decode::<MachinePayload>(&captured).is_none());
+    }
+
+    #[test]
+    fn seen_nonces_is_bounded_and_evicts_oldest_entries() {
+        let mut encoder = FrameEncoder::new(key());
+        let mut decoder = FrameDecoder::with_max_seen_nonces(key(), 3);
+        let mut frames = Vec::new();
+        for i in 0..5 {
+            let frame = encoder.encode(&MachinePayload::SessionOffline {
+                session_id: format!("s{i}"),
+            });
+            assert!(decoder.decode::<MachinePayload>(&frame).is_some());
+            frames.push(frame);
+        }
+
+        assert_eq!(decoder.seen_nonces.len(), 3);
+        assert_eq!(decoder.nonce_order.len(), 3);
+        assert!(!decoder.seen_nonces.contains(&frames[0].n));
+        assert!(!decoder.seen_nonces.contains(&frames[1].n));
+        assert!(decoder.seen_nonces.contains(&frames[2].n));
+        assert!(decoder.seen_nonces.contains(&frames[3].n));
+        assert!(decoder.seen_nonces.contains(&frames[4].n));
     }
 
     #[test]

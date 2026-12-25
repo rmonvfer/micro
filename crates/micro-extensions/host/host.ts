@@ -7,12 +7,16 @@ import { sharedModels } from "./host-models.ts";
 import {
 	activeTools,
 	allTools,
+	bindSession,
+	closeSession,
 	commands,
 	contextFor,
 	contextFrom,
+	cwd,
 	located,
 	noteActiveTools,
 	noted,
+	openSession,
 	sessionName,
 	snapshot,
 	thinkingLevel,
@@ -29,13 +33,17 @@ import {
 } from "./host-tools.ts";
 import {
 	type AutocompleteItem,
+	closeUiSession,
 	dispatchApplyCompletion,
 	dispatchSuggestions,
 	dispatchTerminalInput,
+	forgetUiExtension,
 	noteEditorText,
 	uiFor,
 } from "./host-ui.ts";
-import { answered, type Json, send, wireFor } from "./host-wire.ts";
+import { handleHarnessMessage, platformApi } from "./host-platform.ts";
+import { answered, inSession, type Json, send, wireFor } from "./host-wire.ts";
+import { forgetGui, guiFor, guiRegistrationsFor, handleGuiMessage } from "./ui-runtime/gui.ts";
 
 interface RegisteredCommand {
 	description?: string;
@@ -119,6 +127,7 @@ const flagValues = new Map<string, boolean | string>();
 function apiFor(registration: Registration) {
 	const { ask, send } = wireFor(registration.path);
 	return {
+		...platformApi({ ask, send }),
 		events,
 
 		on(event: string, handler: (event: Json, ctx: unknown) => unknown): void {
@@ -359,6 +368,11 @@ async function load(path: string): Promise<void> {
 			failures.push({ path, error: "the file has no default export to call" });
 			return;
 		}
+
+		// A file that names the interfaces it is for is left alone by the others, without a note.
+		if (Array.isArray(module.surfaces) && !module.surfaces.map(String).includes(where.mode)) {
+			return;
+		}
 		
 		if (Array.isArray(module.capabilities)) {
 			registration.capabilities = module.capabilities.map((capability: unknown) => String(capability));
@@ -366,9 +380,16 @@ async function load(path: string): Promise<void> {
 		if (typeof module.deactivate === "function") {
 			registration.deactivate = module.deactivate;
 		}
-		await factory(apiFor(registration));
+		const api = apiFor(registration);
+		// `micro.gui` exists only in the desktop app.
+		const gui = guiFor(registration, where.mode, api);
+		if (gui) {
+			Object.defineProperty(api, "gui", { value: gui, enumerable: true });
+		}
+		await factory(api);
 		loaded.push(registration);
 	} catch (error) {
+		forgetGui(path);
 		const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
 		failures.push({ path, error: describeLoadFailure(path, message) });
 	}
@@ -454,6 +475,7 @@ function describe(): Json {
 			})),
 			mcp_servers: [...registration.mcpServers.entries()].map(([name, config]) => ({ name, config })),
 			renderers: [...registration.renderers.keys()],
+			gui: guiRegistrationsFor(registration),
 		})),
 		errors: failures,
 	};
@@ -489,7 +511,7 @@ function autoRenderTool(event: string, payload: Json): void {
 	const toolCallId = (payload.toolCallId as string) ?? "";
 	const fields = {
 		toolCallId,
-		cwd: where.cwd,
+		cwd: cwd(),
 		executionStarted: true,
 		argsComplete: true,
 		isPartial: event !== "tool_execution_end",
@@ -652,7 +674,29 @@ async function handle(line: string): Promise<void> {
 		return;
 	}
 
+	// A message names the session it is for; everything done to answer it is done as that session.
+	const session = typeof message.session === "string" ? message.session : undefined;
+	await inSession(session, () => dispatch(message));
+}
+
+async function dispatch(message: Json): Promise<void> {
 	switch (message.type) {
+		case "session_open": {
+			openSession(message.session as string, message);
+			return;
+		}
+		case "session_bind": {
+			bindSession(message.session as string, message.session_id as string);
+			return;
+		}
+		case "session_close": {
+			const closing = message.session as string;
+			await inSession(closing, () =>
+				dispatchEvent(undefined, "session_shutdown", { reason: message.reason ?? "quit" }),
+			);
+			closeSession(closing);
+			return;
+		}
 		case "load": {
 			located(message);
 			const paths = (message.paths as string[]) ?? [];
@@ -831,7 +875,17 @@ async function handle(line: string): Promise<void> {
 				}
 				return;
 			}
-			await dispatchEvent(message.id as string | undefined, message.event as string, (message.payload as Json) ?? {});
+			const pending = dispatchEvent(
+				message.id as string | undefined,
+				message.event as string,
+				(message.payload as Json) ?? {},
+			);
+			inFlightEvents.add(pending);
+			try {
+				await pending;
+			} finally {
+				inFlightEvents.delete(pending);
+			}
 			return;
 		}
 		case "render": {
@@ -893,6 +947,8 @@ async function handle(line: string): Promise<void> {
 				failure = error instanceof Error ? error.message : String(error);
 			}
 			const retired = components.disposeOwnedBy(path);
+			forgetUiExtension(path);
+			forgetGui(path);
 			loaded.splice(loaded.indexOf(registration), 1);
 			send({ type: "deactivated", id, path, components: retired, error: failure });
 			return;
@@ -908,14 +964,28 @@ async function handle(line: string): Promise<void> {
 			flagValues.set(message.name as string, message.value as boolean | string);
 			return;
 		case "shutdown":
+			if (inFlightEvents.size > 0) {
+				await Promise.allSettled([...inFlightEvents]);
+			}
 			await dispatchEvent(undefined, "session_shutdown", { reason: message.reason ?? "quit" });
+			// A session that leaves is not the host leaving: the others are still using it.
+			if (typeof message.session === "string") {
+				closeUiSession(message.session);
+				closeSession(message.session);
+				return;
+			}
 			process.exit(0);
 			return;
 		default:
+			if (handleGuiMessage(message) || handleHarnessMessage(message)) {
+				return;
+			}
 			send({ type: "host_error", error: `unknown message: ${String(message.type)}` });
 	}
 }
 
+
+const inFlightEvents = new Set<Promise<void>>();
 
 let buffer = "";
 const decoder = new TextDecoder();

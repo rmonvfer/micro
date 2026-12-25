@@ -8,6 +8,7 @@
 use crate::Hooks;
 use crate::Record;
 use micro_models::ModelCost;
+use micro_models::ModelPricingExt;
 use micro_models::TokenUsage;
 use micro_provider::ApiKey;
 use micro_provider::Provider;
@@ -32,7 +33,7 @@ const MAX_WARMING_AGE: Duration = Duration::from_secs(60 * 60);
 /// Warming between runs stops sooner, because whether anyone comes back gets less likely.
 const MAX_IDLE_WARMING_AGE: Duration = Duration::from_secs(30 * 60);
 /// A refresh is sent only when it is expected to save at least this many dollars.
-const MINIMUM_EXPECTED_SAVINGS: f64 = 0.05;
+pub(crate) const MINIMUM_EXPECTED_SAVINGS: f64 = 0.05;
 /// The chance that a real request arrives before the cache expires while nothing is running.
 const IDLE_CONTINUATION_PROBABILITY: f64 = 0.15;
 /// How long Anthropic keeps an ephemeral cache entry.
@@ -339,101 +340,10 @@ impl WarmingWatch {
     }
 }
 
-fn dollars(value: f64) -> String {
-    match value < 0.0 {
-        true => format!("-${:.3}", value.abs()),
-        false => format!("${value:.3}"),
-    }
-}
-
-fn economics(decision: &WarmingDecision) -> String {
-    if !decision.economics_available {
-        return "cache economics unavailable".to_string();
-    }
-    let probability = (decision.continuation_probability * 100.0).round();
-    let while_running = match decision.phase {
-        WarmingPhase::Streaming => " while agent is running",
-        WarmingPhase::Idle => "",
-    };
-    let comparison = match decision.warm {
-        true => ">=",
-        false => "<",
-    };
-    format!(
-        "{probability}% continuation probability{while_running}, expected savings {} \
-         {comparison} ${MINIMUM_EXPECTED_SAVINGS:.3}",
-        dollars(decision.expected_savings)
-    )
-}
-
-fn decision_time(next_warm_at: Option<SystemTime>, now: SystemTime) -> String {
-    let remaining = next_warm_at
-        .and_then(|at| at.duration_since(now).ok())
-        .filter(|remaining| !remaining.is_zero());
-    let Some(remaining) = remaining else {
-        return "Decision now".to_string();
-    };
-    let mut seconds = (remaining.as_millis() as u64).div_ceil(1000);
-    let hours = seconds / 3600;
-    seconds %= 3600;
-    let minutes = seconds / 60;
-    seconds %= 60;
-    let mut parts = Vec::new();
-    if hours > 0 {
-        parts.push(format!("{hours}h"));
-    }
-    if minutes > 0 {
-        parts.push(format!("{minutes}m"));
-    }
-    if seconds > 0 || parts.is_empty() {
-        parts.push(format!("{seconds}s"));
-    }
-    format!("Decision in {}", parts.join(" "))
-}
-
-/// The warmer's status on one line, as `/session` shows it.
-pub fn format_warming_status(status: &WarmingStatus, now: SystemTime) -> String {
-    // A decision is attached once micro or an extension acted on it; an inactive warmer without
-    // one never got that far.
-    let decision = match &status.decision {
-        Some(decision)
-            if status.state != WarmingState::Inactive
-                || decision.economics_available
-                || status.extension_override =>
-        {
-            decision
-        }
-        _ => {
-            return format!(
-                "Inactive ({})",
-                status.reason.as_deref().unwrap_or("unknown reason")
-            )
-        }
-    };
-    let details = match status.extension_override {
-        true => format!("extension override, {}", economics(decision)),
-        false => format!("{} -> {}", economics(decision), decision.action().as_str()),
-    };
-    match status.state {
-        WarmingState::Inactive => format!("Stopped ({details})"),
-        WarmingState::Refreshing => format!("Warming cache ({details})"),
-        WarmingState::Scheduled => {
-            format!("{} ({details})", decision_time(status.next_warm_at, now))
-        }
-    }
-}
-
-/// The transcript's line for a refresh that went out: its cost to at least three decimals.
-pub fn format_warm_notice(notice: &WarmNotice) -> String {
-    let note = match notice.extension_override {
-        true => " (extension override)",
-        false => "",
-    };
-    let cost = format!("{:.6}", notice.cost);
-    let (whole, fraction) = cost.split_once('.').unwrap_or((cost.as_str(), "000000"));
-    let significant = fraction.trim_end_matches('0').len().max(3);
-    format!("Cache warmed{note}: ${whole}.{}", &fraction[..significant])
-}
+#[cfg(test)]
+use crate::warming_display::format_warm_notice;
+#[cfg(test)]
+use crate::warming_display::format_warming_status;
 
 /// The request whose cache entry is to be kept warm, as it was sent.
 pub(crate) struct WarmRequest {
@@ -552,9 +462,7 @@ async fn keep_warm(
     watch: WarmingWatch,
 ) {
     let started = Instant::now();
-    let prompt_tokens = u64::from(request.usage.input)
-        + u64::from(request.usage.cache_read)
-        + u64::from(request.usage.cache_write);
+    let prompt_tokens = request.usage.input + request.usage.cache_read + request.usage.cache_write;
     let mut replay = request.model.clone();
     replay.max_tokens = 1;
 
@@ -638,16 +546,7 @@ async fn keep_warm(
                         });
                     }
                     watch.notify(WarmNotice {
-                        cost: request
-                            .cost
-                            .price(
-                                TokenUsage::new(u64::from(usage.input), u64::from(usage.output))
-                                    .with_cache(
-                                        u64::from(usage.cache_read),
-                                        u64::from(usage.cache_write),
-                                    ),
-                            )
-                            .total(),
+                        cost: request.cost.price(usage).total(),
                         extension_override,
                     });
                     break;

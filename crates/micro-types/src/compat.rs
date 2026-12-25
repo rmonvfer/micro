@@ -99,6 +99,9 @@ pub struct Compat {
     pub supports_eager_tool_input_streaming: bool,
     /// Whether a tool definition may carry a cache marker.
     pub supports_cache_control_on_tools: bool,
+    /// Whether the provider supports server-side tool search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_tool_search: Option<bool>,
     /// How long a tool call's id may be, when the service will not take an arbitrary one.
     pub tool_call_id_length: Option<usize>,
 
@@ -130,6 +133,7 @@ impl Default for Compat {
             supports_temperature: true,
             supports_eager_tool_input_streaming: true,
             supports_cache_control_on_tools: true,
+            supports_tool_search: None,
             tool_call_id_length: None,
             force_adaptive_thinking: false,
             thinking: BTreeMap::new(),
@@ -143,6 +147,7 @@ impl Compat {
         let name = level.as_str();
         match self.thinking.get(name) {
             Some(mapped) => mapped.clone(),
+            None if level == crate::ThinkingLevel::Ultra => None,
             None => Some(name.to_string()),
         }
     }

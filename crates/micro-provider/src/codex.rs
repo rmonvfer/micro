@@ -13,6 +13,7 @@ use micro_types::ThinkingLevel;
 use micro_types::Usage;
 use serde_json::json;
 use serde_json::Value;
+#[cfg(test)]
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
@@ -63,7 +64,6 @@ pub enum Backend {
 #[derive(Clone)]
 pub struct Codex {
     client: reqwest::Client,
-    transport: Transport,
     backend: Backend,
     /// Which service is answering, for the headers it expects to be told about.
     provider: String,
@@ -79,7 +79,6 @@ impl Codex {
     pub fn new() -> Self {
         Codex {
             client: crate::http_client(),
-            transport: Transport::default(),
             backend: Backend::ChatGpt,
             provider: micro_auth::OPENAI_CODEX.to_string(),
         }
@@ -88,7 +87,6 @@ impl Codex {
     pub fn platform() -> Self {
         Codex {
             client: crate::http_client(),
-            transport: Transport::default(),
             backend: Backend::Platform,
             provider: micro_auth::OPENAI.to_string(),
         }
@@ -98,7 +96,6 @@ impl Codex {
     pub fn azure() -> Self {
         Codex {
             client: crate::http_client(),
-            transport: Transport::default(),
             backend: Backend::Azure,
             provider: AZURE_PROVIDER.to_string(),
         }
@@ -108,20 +105,19 @@ impl Codex {
     pub fn for_provider(provider: impl Into<String>) -> Self {
         Codex {
             client: crate::http_client(),
-            transport: Transport::default(),
             backend: Backend::Platform,
             provider: provider.into(),
         }
     }
 
-    /// How the answer should come back.
-    pub fn with_transport(mut self, transport: Transport) -> Self {
-        self.transport = transport;
+    /// Retained as a no-op for compatibility; Codex always streams over SSE.
+    pub fn with_transport(self, _transport: Transport) -> Self {
         self
     }
 
+    /// Retained for compatibility; Codex always streams over SSE.
     pub fn transport(&self) -> Transport {
-        self.transport
+        Transport::Sse
     }
 }
 
@@ -136,11 +132,7 @@ impl Provider for Codex {
         context: Context,
         api_key: String,
     ) -> UnboundedReceiver<StreamEvent> {
-        let payload = match self.request_payload(&model, &context, &api_key) {
-            Ok(payload) => payload,
-            Err(error) => return crate::error_stream(error),
-        };
-        self.stream_prepared(model, context, api_key, payload)
+        crate::stream_with_payload(self, model, context, api_key)
     }
 
     fn stream_prepared(
@@ -150,13 +142,12 @@ impl Provider for Codex {
         api_key: String,
         payload: Value,
     ) -> UnboundedReceiver<StreamEvent> {
-        let (sender, receiver) = mpsc::unbounded_channel();
         let client = self.client.clone();
         let backend = self.backend;
         let provider = self.provider.clone();
 
-        tokio::spawn(async move {
-            if let Err(message) = run(Run {
+        crate::spawn_stream(move |sender| async move {
+            run(Run {
                 client,
                 backend,
                 provider,
@@ -167,12 +158,7 @@ impl Provider for Codex {
                 sender: &sender,
             })
             .await
-            {
-                let _ = sender.send(StreamEvent::Error { message });
-            }
-        });
-
-        receiver
+        })
     }
 
     fn payload(&self, model: &Model, context: &Context) -> Value {
@@ -238,19 +224,9 @@ async fn run(request: Run<'_>) -> Result<(), String> {
         Backend::Platform | Backend::Azure => request,
     };
 
-    let mut request = request;
-    for (name, value) in &model.headers {
-        request = request.header(name.as_str(), value.as_str());
-    }
-
-    if crate::openai::is_copilot(&provider, &model.base_url) {
-        request = request
-            .header("x-initiator", crate::openai::initiator(&context.messages))
-            .header("openai-intent", "conversation-edits");
-        if crate::openai::carries_images(&context.messages) {
-            request = request.header("copilot-vision-request", "true");
-        }
-    }
+    let request = crate::with_model_headers(request, &model);
+    let request =
+        crate::with_copilot_headers(request, &provider, &model.base_url, &context.messages);
 
     let response = crate::with_carried_headers(request, &context, &model.base_url)
         .json(&payload)
@@ -263,9 +239,16 @@ async fn run(request: Run<'_>) -> Result<(), String> {
     }
 
     let mut state = Accumulator::new(&model);
-    read_sse(response, |event| state.handle(event, sender))
-        .await
-        .map_err(|error| format!("Codex stream failed: {error}"))?;
+    read_sse(response, |event| {
+        state.handle(event, sender);
+        if state.finished || state.failure.is_some() || sender.is_closed() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    })
+    .await
+    .map_err(|error| format!("Codex stream failed: {error}"))?;
 
     match state.failure.take() {
         Some(message) => Err(message),
@@ -373,7 +356,7 @@ fn session_name(cache_key: Option<&str>) -> String {
         None => {
             return PROCESS
                 .get_or_init(|| format!("micro-{}", now_ms()))
-                .clone()
+                .clone();
         }
     };
     let safe: String = named
@@ -409,24 +392,9 @@ fn jwt_claims(token: &str) -> Option<Value> {
 
 /// Base64url without padding, which is how a JWT segment is written.
 fn base64_url_decode(text: &str) -> Option<Vec<u8>> {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let mut accumulator: u32 = 0;
-    let mut bits = 0;
-
-    for byte in text.bytes() {
-        if byte == b'=' {
-            break;
-        }
-        let value = ALPHABET.iter().position(|candidate| *candidate == byte)? as u32;
-        accumulator = (accumulator << 6) | value;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((accumulator >> bits) as u8);
-        }
-    }
-    Some(out)
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')).ok()
 }
 
 /// The request, in the Responses shape the backend expects.
@@ -517,7 +485,7 @@ fn reasoning_effort(model: &Model) -> Option<String> {
         ThinkingLevel::Medium => Some("medium"),
         ThinkingLevel::High => Some("high"),
         ThinkingLevel::XHigh => Some("high"),
-        ThinkingLevel::Max => Some("high"),
+        ThinkingLevel::Max | ThinkingLevel::Ultra => Some("high"),
     };
     effort.map(str::to_string)
 }
@@ -533,6 +501,9 @@ fn input_items(messages: &[Message]) -> Vec<Value> {
                     .filter_map(|block| match block {
                         ContentBlock::Text { text } => {
                             Some(json!({ "type": "input_text", "text": text }))
+                        }
+                        ContentBlock::File { attachment } => {
+                            Some(json!({ "type": "input_text", "text": attachment.reference() }))
                         }
                         ContentBlock::Image { data, mime_type } => Some(json!({
                             "type": "input_image",
@@ -974,12 +945,12 @@ impl Accumulator {
 
 /// Token counts, as the Responses API reports them.
 fn read_usage(usage: &Value) -> Usage {
-    let number = |name: &str| usage.get(name).and_then(Value::as_u64).unwrap_or(0) as u32;
+    let number = |name: &str| usage.get(name).and_then(Value::as_u64).unwrap_or(0);
     let cached = usage
         .get("input_tokens_details")
         .and_then(|details| details.get("cached_tokens"))
         .and_then(Value::as_u64)
-        .unwrap_or(0) as u32;
+        .unwrap_or(0);
 
     Usage {
         input: number("input_tokens").saturating_sub(cached),
@@ -1234,6 +1205,25 @@ mod tests {
 
     /// A level the model's thinking map names is asked for by that name.
     #[test]
+    fn codex_sends_ultra_only_for_an_advertised_model_effort() {
+        let mut model = model();
+        model.reasoning = true;
+        model
+            .compat
+            .thinking
+            .insert("max".into(), Some("max".into()));
+        model.thinking = model.clamp_thinking(ThinkingLevel::Ultra);
+        assert_eq!(model.thinking, ThinkingLevel::Max);
+        model
+            .compat
+            .thinking
+            .insert("ultra".into(), Some("ultra".into()));
+        model.thinking = model.clamp_thinking(ThinkingLevel::Ultra);
+        let request = build_payload(Backend::ChatGpt, &model, &Context::default()).unwrap();
+        assert_eq!(request["reasoning"]["effort"], "ultra");
+    }
+
+    #[test]
     fn reasoning_effort_is_what_the_thinking_map_names_it() {
         let mut model = model();
         model.thinking = ThinkingLevel::XHigh;
@@ -1425,7 +1415,7 @@ mod tests {
         assert_eq!(Codex::new().transport(), Transport::Sse);
         assert_eq!(
             Codex::new().with_transport(Transport::Auto).transport(),
-            Transport::Auto
+            Transport::Sse
         );
     }
 }

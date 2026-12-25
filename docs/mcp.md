@@ -50,6 +50,12 @@ Server names may use letters, digits, `_`, and `-`. Tools are named `mcp__<serve
 
 Extensions can add servers for the session with [`micro.registerMcpServer()`](extensions.md#add-mcp-servers); they appear in `/mcp` with the `extension` scope.
 
+Use `"protocol": "2026-07-28"` on a server to select stateless MCP discovery and tool calls. Without that field, Micro tries the initialized protocol first and falls back when the server rejects the initialize method.
+
+Servers that advertise resources provide tools to list resources and URI templates and to read a URI. List results include the next cursor when the server paginates.
+
+When a connected server announces a tool-list change, Micro refreshes that server's available tools without restarting the session. For stateless servers that advertise tool-list updates, Micro opens a subscription and refreshes the list again after reconnecting.
+
 ## Control exposure
 
 A server's `exposure` decides how the model reaches its tools. With `codemode`, the default, the tools are callable from [`codemode`](codemode.md) scripts, which find them with `searchTools()` or `describeNamespace()`, but they are neither declared to the model nor listed in the `codemode` description. `codemode-deferred` is another name for `codemode`. With `deferred`, `tool_search` finds the tools and the model then calls them by name. With `direct`, the tools are declared like built-in ones, and the first prompt waits for the server. With `hidden`, the server is not connected at all.

@@ -32,6 +32,8 @@ Failed commands use `success: false` and an `error` field. An unreadable input l
 
 JSON strings may contain escaped newlines. Records themselves are separated by the ASCII newline character.
 
+Use slash commands from installed prompt templates and skills in `prompt`, `steer`, or `follow_up`. `get_commands` includes those resources.
+
 ## Send a prompt
 
 ```json
@@ -97,7 +99,7 @@ Other commands received during a turn are held until that turn finishes.
 | `prompt`                  | `message`              | Start a model run.                                                  |
 | `steer`                   | `message`              | Add direction to the active run.                                    |
 | `follow_up`               | `message`              | Queue another prompt in the same run.                               |
-| `abort`                   | none                   | Stop the active run or clear queued prompts.                        |
+| `abort`                   | none                   | Stop the active run and clear any queued prompts.                   |
 | `clear_queue`             | none                   | Remove queued steering and follow-up messages and return their text. |
 | `new_session`             | none                   | Create and switch to a new session.                                 |
 | `get_state`               | none                   | Return model, provider, thinking, session, and queue state.         |
@@ -118,10 +120,12 @@ Other commands received during a turn are held until that turn finishes.
 | `clone`                   | none                   | Duplicate the current session at its current head.                  |
 | `get_entries`             | none                   | Return entries; optional `since` starts inclusively at a known ID.  |
 | `get_tree`                | none                   | Return the branch outline.                                          |
+| `export_html`             | none                   | Export the current session to an HTML file; optional `output_path` sets the destination. |
+| `get_fork_messages`       | none                   | Return user messages in the current session that can be forked from. |
 | `get_last_assistant_text` | none                   | Return the latest non-empty assistant text.                         |
 | `set_session_name`        | `name`                 | Rename the session.                                                 |
 | `get_messages`            | none                   | Return the current agent messages.                                  |
-| `get_commands`            | none                   | Return built-in slash commands with source `builtin`.               |
+| `get_commands`            | none                   | Return built-in slash commands plus commands from discovered skills and prompt templates. |
 
 The `bash` command accepts `exclude_from_context: true` when its output should not be added to the model conversation.
 
@@ -129,7 +133,7 @@ RPC `bash` uses the active session sandbox. Under the default `workspace-write` 
 
 `set_model` and `cycle_model` rebuild the provider client, credentials, context limits, summarizer, and budget pricing. A session can switch between providers without restarting the RPC process.
 
-If `get_entries.since` is unknown, the command returns an empty list. `get_commands` does not include commands supplied by skills, prompt templates, or extensions.
+If `get_entries.since` is unknown, the command returns an empty list. `get_commands` includes commands supplied by discovered skills and prompt templates, but not extension-registered commands.
 
 ## Project trust
 

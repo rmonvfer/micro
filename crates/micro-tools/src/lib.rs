@@ -11,6 +11,7 @@ mod guard;
 pub mod images;
 mod mutations;
 mod search;
+pub mod summary;
 
 pub use access::AccessApproval;
 pub use access::AccessApprover;
@@ -39,6 +40,9 @@ pub use files::Write;
 pub use guard::Guard;
 pub use search::Find;
 pub use search::Grep;
+pub use summary::describe_call;
+pub use summary::ToolKind;
+pub use summary::ToolSummary;
 
 use async_trait::async_trait;
 use micro_types::ContentBlock;
@@ -176,28 +180,40 @@ pub(crate) fn resolve_write_path(root: &Path, candidate: &str) -> Result<PathBuf
         return Err("path must not be empty".to_string());
     }
 
+    let canonical_root = micro_sandbox::resolve_path(root, Path::new("."));
+    let lexical_root = normalize_lexical(root);
     let requested = Path::new(candidate);
     let joined = if requested.is_absolute() {
         requested.to_path_buf()
     } else {
-        root.join(requested)
+        canonical_root.join(requested)
     };
+    let normalized = normalize_lexical(&joined)
+        .ok_or_else(|| format!("path escapes the workspace: {candidate}"))?;
+    let within_root = normalized.starts_with(&canonical_root)
+        || lexical_root
+            .as_ref()
+            .is_some_and(|r| r.is_absolute() && normalized.starts_with(r));
+    if !within_root {
+        return Err(format!("path escapes the workspace: {candidate}"));
+    }
+    resolve_target(&canonical_root, candidate)
+}
+
+fn normalize_lexical(path: &Path) -> Option<PathBuf> {
     let mut normalized = PathBuf::new();
-    for component in joined.components() {
+    for component in path.components() {
         match component {
             std::path::Component::ParentDir => {
                 if !normalized.pop() {
-                    return Err(format!("path escapes the workspace: {candidate}"));
+                    return None;
                 }
             }
             std::path::Component::CurDir => {}
             other => normalized.push(other.as_os_str()),
         }
     }
-    if !normalized.starts_with(root) {
-        return Err(format!("path escapes the workspace: {candidate}"));
-    }
-    resolve_target(root, candidate)
+    Some(normalized)
 }
 
 fn resolve_target(root: &Path, candidate: &str) -> Result<PathBuf, String> {
@@ -272,6 +288,30 @@ mod tests {
 
         let error = resolve_path(&root, "escape/secret.txt").unwrap_err();
         assert!(error.contains("escapes the workspace"), "{error}");
+    }
+
+    #[test]
+    fn resolve_write_path_handles_relative_dot_root() {
+        let resolved = resolve_write_path(Path::new("."), "src/lib.rs").unwrap();
+        let expected = micro_sandbox::resolve_path(Path::new("."), Path::new("src/lib.rs"));
+        assert_eq!(resolved, expected);
+        assert!(resolve_write_path(Path::new("."), "../outside.txt").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_write_path_handles_symlinked_root_and_canonical_candidate() {
+        let base = std::env::temp_dir().join("micro-tools-resolve-write-symlink-root");
+        let _ = std::fs::remove_dir_all(&base);
+        let real = base.join("real");
+        let alias = base.join("alias");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+
+        let canonical_real = real.canonicalize().unwrap();
+        let candidate = canonical_real.join("file.txt");
+        let resolved = resolve_write_path(&alias, candidate.to_str().unwrap()).unwrap();
+        assert_eq!(resolved, candidate);
     }
 
     #[test]

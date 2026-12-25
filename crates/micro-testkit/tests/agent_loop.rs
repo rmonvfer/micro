@@ -5,18 +5,21 @@ use std::sync::Mutex;
 use std::sync::RwLock;
 use std::time::Duration;
 
-use micro_agent::Agent;
+use micro_agent::{Agent, Record};
 use micro_provider::Provider;
 use micro_testkit::run_agent;
 use micro_testkit::FakeProvider;
 use micro_testkit::FakeTool;
 use micro_testkit::Turn;
-use micro_types::Context;
 use micro_types::Message;
 use micro_types::Model;
 use micro_types::StopReason;
 use micro_types::StreamEvent;
 use micro_types::ThinkingLevel;
+use micro_types::{
+    AgentEvent, Context, ProviderRetryActivity, ProviderRetryAttempt, ProviderRetryReason,
+    ProviderRetryStatus,
+};
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -320,21 +323,146 @@ async fn a_length_stop_fails_every_tool_call_without_executing_it() {
 #[tokio::test(start_paused = true)]
 async fn a_retryable_error_is_retried() {
     let provider = FakeProvider::builder()
-        .turn(Turn::error("Fake returned 429: slow down"))
+        .turn(Turn::error(
+            "Fake returned 429: token=body-secret [retry after 1750ms]",
+        ))
         .turn(Turn::text("recovered"))
         .build();
-    let mut agent = agent(&provider, Vec::new());
+    let (send, mut records) = tokio::sync::mpsc::unbounded_channel();
+    let mut agent = agent(&provider, Vec::new()).with_recorder(send);
 
     let (messages, events) = run_agent(&mut agent, Message::user("hi")).await;
 
     assert_eq!(provider.call_count(), 2, "the request should be re-issued");
-    assert_eq!(events.retries(), vec![(1, 1_000)]);
+    assert_eq!(events.retries(), vec![(1, 1_750)]);
     assert_eq!(events.assistant_message_ends()[0].text(), "recovered");
     assert_eq!(
         events.assistant_message_ends()[0].stop_reason,
         StopReason::Stop
     );
     assert_eq!(messages.len(), 2);
+
+    let updates: Vec<_> = events
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ProviderRetry { activity } => Some(activity),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        updates
+            .iter()
+            .map(|activity| activity.status)
+            .collect::<Vec<_>>(),
+        [
+            ProviderRetryStatus::Waiting,
+            ProviderRetryStatus::Running,
+            ProviderRetryStatus::Recovered
+        ],
+    );
+    let waiting = updates[0];
+    assert!(updates.iter().all(|activity| activity.id == waiting.id));
+    assert_eq!(waiting.max_attempts, 5);
+    assert_eq!(
+        waiting.attempts,
+        [ProviderRetryAttempt {
+            attempt: 2,
+            delay_ms: 1_750,
+            reason: ProviderRetryReason::Http { status: 429 },
+        }]
+    );
+    let mut saved = Vec::new();
+    while let Ok(record) = records.try_recv() {
+        if let Record::Custom { kind, data } = record {
+            if kind == ProviderRetryActivity::RECORD {
+                assert!(!data.to_string().contains("body-secret"));
+                saved.push(serde_json::from_value::<ProviderRetryActivity>(data).unwrap());
+            }
+        }
+    }
+    assert_eq!(saved, [waiting.clone(), updates[2].clone()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_transient_errors_exhaust_provider_retries() {
+    let provider = FakeProvider::builder()
+        .turn(Turn::error("Fake returned 429: slow down"))
+        .turn(Turn::error("Fake returned 503: unavailable"))
+        .turn(Turn::error("Fake returned 503: unavailable"))
+        .turn(Turn::error("Fake returned 503: unavailable"))
+        .turn(Turn::error("Fake returned 503: unavailable"))
+        .build();
+    let mut agent = agent(&provider, Vec::new());
+
+    let (_, events) = run_agent(&mut agent, Message::user("hi")).await;
+
+    assert_eq!(provider.call_count(), 5);
+    assert_eq!(
+        events.retries(),
+        [(1, 1_000), (2, 2_000), (3, 4_000), (4, 8_000)]
+    );
+    let terminal = events
+        .events()
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            AgentEvent::ProviderRetry { activity } => Some(activity),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(terminal.status, ProviderRetryStatus::Exhausted);
+    assert_eq!(terminal.attempts.len(), 4);
+    assert_eq!(
+        terminal.attempts.last().unwrap().attempt,
+        terminal.max_attempts
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_during_retry_delay_persists_the_interruption() {
+    let provider = FakeProvider::builder()
+        .turn(Turn::error("Fake returned 429: slow down"))
+        .turn(Turn::text("never reached"))
+        .build();
+    let (send, mut records) = tokio::sync::mpsc::unbounded_channel();
+    let mut agent = agent(&provider, Vec::new()).with_recorder(send);
+    let (events, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    let mut run = Box::pin(agent.run(Message::user("hi"), &events));
+    let waiting = loop {
+        tokio::select! {
+            biased;
+            event = receive.recv() => {
+                if let Some(AgentEvent::ProviderRetry { activity }) = event {
+                    break activity;
+                }
+            }
+            _ = &mut run => panic!("the run completed during the retry delay"),
+        }
+    };
+    assert_eq!(waiting.status, ProviderRetryStatus::Waiting);
+    drop(run);
+
+    let mut stopped = None;
+    while let Ok(event) = receive.try_recv() {
+        if let AgentEvent::ProviderRetry { activity } = event {
+            stopped = Some(activity);
+        }
+    }
+    let stopped = stopped.expect("an outcome for the pending retry");
+    assert_eq!(stopped.status, ProviderRetryStatus::Stopped);
+    assert_eq!(stopped.id, waiting.id);
+    assert_eq!(stopped.attempts, waiting.attempts);
+    assert_eq!(provider.call_count(), 1);
+    let mut saved = Vec::new();
+    while let Ok(record) = records.try_recv() {
+        if let Record::Custom { kind, data } = record {
+            if kind == ProviderRetryActivity::RECORD {
+                saved.push(serde_json::from_value::<ProviderRetryActivity>(data).unwrap());
+            }
+        }
+    }
+    assert_eq!(saved, [waiting, stopped]);
 }
 
 const CREDIT_REFUSAL: &str = "openrouter returned 402: This request requires more credits, or \
@@ -390,6 +518,7 @@ async fn a_non_retryable_error_is_not_retried() {
 
     assert_eq!(provider.call_count(), 1, "a 400 must not be re-issued");
     assert!(events.retries().is_empty());
+    assert_eq!(events.count("ProviderRetry"), 0);
     assert_eq!(provider.remaining_turns(), 1);
 
     let assistant = events.assistant_message_ends()[0];
@@ -949,8 +1078,13 @@ async fn a_hook_can_refuse_a_call() {
         micro_agent::ToolDecision::Refuse("not that one".to_string()),
     )));
 
-    let (messages, _) = run_agent(&mut agent, Message::user("read it")).await;
+    let (messages, events) = run_agent(&mut agent, Message::user("read it")).await;
 
+    assert!(events.iter().any(|event| matches!(
+        event,
+        micro_types::AgentEvent::ToolDeclined { decline }
+            if decline.id == "c1" && decline.parent_id.is_none() && decline.reason == "not that one"
+    )));
     assert_eq!(read.call_count(), 0, "the tool never ran");
     assert!(
         messages

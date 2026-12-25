@@ -16,6 +16,36 @@ pub struct Declared {
 
 /// Read a declaration into the shapes micro uses.
 pub fn declare(name: &str, config: &Value) -> Result<Declared, String> {
+    let (provider, key_spec) = parse_declaration(name, config)?;
+    let api_key = match key_spec {
+        Some(written) => Some(resolve_key(written)?),
+        None => None,
+    };
+    Ok(Declared {
+        name: name.to_string(),
+        catalog: json!({ "providers": { name: Value::Object(provider) } }),
+        api_key,
+    })
+}
+
+/// Async variant of [`declare`] that resolves `!command` API keys with `tokio::process::Command`.
+pub async fn declare_async(name: &str, config: &Value) -> Result<Declared, String> {
+    let (provider, key_spec) = parse_declaration(name, config)?;
+    let api_key = match key_spec {
+        Some(written) => Some(resolve_key_async(written).await?),
+        None => None,
+    };
+    Ok(Declared {
+        name: name.to_string(),
+        catalog: json!({ "providers": { name: Value::Object(provider) } }),
+        api_key,
+    })
+}
+
+fn parse_declaration<'a>(
+    name: &str,
+    config: &'a Value,
+) -> Result<(Map<String, Value>, Option<&'a str>), String> {
     let Some(config) = config.as_object() else {
         return Err(format!(
             "{name} was declared as something other than an object"
@@ -45,16 +75,7 @@ pub fn declare(name: &str, config: &Value) -> Result<Declared, String> {
         return Err(format!("{name} was declared without anything to apply"));
     }
 
-    let api_key = match config.get("apiKey").and_then(Value::as_str) {
-        Some(written) => Some(resolve_key(written)?),
-        None => None,
-    };
-
-    Ok(Declared {
-        name: name.to_string(),
-        catalog: json!({ "providers": { name: Value::Object(provider) } }),
-        api_key,
-    })
+    Ok((provider, config.get("apiKey").and_then(Value::as_str)))
 }
 
 /// One model, in the spelling the catalog reads.
@@ -113,6 +134,21 @@ pub fn resolve_key(written: &str) -> Result<String, String> {
         return from_command(command.trim());
     }
 
+    resolve_env_or_literal(written)
+}
+
+/// Async variant of [`resolve_key`] that runs `!command` via `tokio::process::Command`.
+pub async fn resolve_key_async(written: &str) -> Result<String, String> {
+    let written = written.trim();
+
+    if let Some(command) = written.strip_prefix('!') {
+        return from_command_async(command.trim()).await;
+    }
+
+    resolve_env_or_literal(written)
+}
+
+fn resolve_env_or_literal(written: &str) -> Result<String, String> {
     let name = written
         .strip_prefix("${")
         .and_then(|rest| rest.strip_suffix('}'))
@@ -126,16 +162,17 @@ pub fn resolve_key(written: &str) -> Result<String, String> {
     }
 }
 
-/// Run a command and take what it printed as the key.
-fn from_command(command: &str) -> Result<String, String> {
+/// Run a command asynchronously via `tokio::process::Command` and take stdout as the key.
+async fn from_command_async(command: &str) -> Result<String, String> {
     if command.is_empty() {
         return Err("no command to read the key from".to_string());
     }
-    let finished = std::process::Command::new("sh")
+    let finished = tokio::process::Command::new("sh")
         .arg("-c")
         .arg(command)
         .stdin(std::process::Stdio::null())
         .output()
+        .await
         .map_err(|error| format!("cannot run `{command}`: {error}"))?;
 
     if !finished.status.success() {
@@ -143,6 +180,31 @@ fn from_command(command: &str) -> Result<String, String> {
         return Err(format!("`{command}` failed: {}", said.trim()));
     }
     Ok(String::from_utf8_lossy(&finished.stdout).trim().to_string())
+}
+
+/// Sync bridge to [`from_command_async`] without blocking a multi-thread Tokio worker.
+fn from_command(command: &str) -> Result<String, String> {
+    if command.is_empty() {
+        return Err("no command to read the key from".to_string());
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+            return tokio::task::block_in_place(|| handle.block_on(from_command_async(command)));
+        }
+        let owned = command.to_string();
+        return std::thread::spawn(move || run_current_thread(&owned))
+            .join()
+            .unwrap_or_else(|_| Err(format!("`{command}` panicked while running")));
+    }
+    run_current_thread(command)
+}
+
+fn run_current_thread(command: &str) -> Result<String, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("cannot start async runtime for `{command}`: {error}"))?;
+    runtime.block_on(from_command_async(command))
 }
 
 #[cfg(test)]

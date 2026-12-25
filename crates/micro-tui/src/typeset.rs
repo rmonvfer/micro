@@ -1,8 +1,10 @@
 //! Textbook-quality display mathematics, rasterized by Typst for graphical terminals.
 
 use crate::images::Cell;
+use base64::Engine as _;
 use ratatui::style::Color;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use typst::foundations::Dict;
@@ -100,10 +102,43 @@ pub struct Math {
     pub rows: usize,
 }
 
+/// Maximum number of typeset formulas retained in memory.
+const MAX_RENDERED_CACHE: usize = 256;
+
+/// Bounded FIFO cache for typeset formulas so repeated frame layouts stay fast without growing
+/// memory unboundedly.
+#[derive(Default)]
+struct RenderedCache {
+    entries: HashMap<Formula, Option<Math>>,
+    order: VecDeque<Formula>,
+}
+
+impl RenderedCache {
+    fn get(&self, key: &Formula) -> Option<&Option<Math>> {
+        self.entries.get(key)
+    }
+
+    fn insert(&mut self, key: Formula, value: Option<Math>) {
+        if let Some(slot) = self.entries.get_mut(&key) {
+            *slot = value;
+            return;
+        }
+        while self.entries.len() >= MAX_RENDERED_CACHE {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+    }
+}
+
 /// What each formula came out as, so the transcript can be laid out again as often as a running
 /// answer needs without typesetting anything twice.
-fn rendered() -> &'static Mutex<HashMap<Formula, Option<Math>>> {
-    static RENDERED: OnceLock<Mutex<HashMap<Formula, Option<Math>>>> = OnceLock::new();
+fn rendered() -> &'static Mutex<RenderedCache> {
+    static RENDERED: OnceLock<Mutex<RenderedCache>> = OnceLock::new();
     RENDERED.get_or_init(Default::default)
 }
 
@@ -191,30 +226,9 @@ fn compile(
     engine().compile_with_input(template, inputs).output.ok()
 }
 
-/// Encode bytes for the terminal image protocols without bringing a second base64 dependency.
+/// Encode bytes for the terminal image protocols using standard base64.
 pub fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let block = match chunk.len() {
-            1 => (chunk[0] as u32) << 16,
-            2 => ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8),
-            _ => ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | chunk[2] as u32,
-        };
-        out.push(ALPHABET[(block >> 18 & 63) as usize] as char);
-        out.push(ALPHABET[(block >> 12 & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(block >> 6 & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[(block & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 #[cfg(test)]
@@ -347,5 +361,25 @@ mod tests {
     fn something_that_is_not_maths_at_all_draws_nothing() {
         assert_eq!(render_math("   ", Color::White), None);
         assert_eq!(render_math("frac(1,", Color::White), None);
+    }
+
+    #[test]
+    fn rendered_cache_evicts_oldest_entries_at_capacity() {
+        let mut cache = RenderedCache::default();
+        for i in 0..(MAX_RENDERED_CACHE + 10) {
+            cache.insert((format!("x_{i}"), Color::White, 10, 20), None);
+        }
+        assert_eq!(cache.entries.len(), MAX_RENDERED_CACHE);
+        assert!(cache
+            .get(&("x_0".to_string(), Color::White, 10, 20))
+            .is_none());
+        assert!(cache
+            .get(&(
+                format!("x_{}", MAX_RENDERED_CACHE + 9),
+                Color::White,
+                10,
+                20
+            ))
+            .is_some());
     }
 }

@@ -67,6 +67,7 @@ pub fn client_for(api: WireApi, provider: &str) -> Arc<dyn Provider> {
         WireApi::OpenaiCompletions => Arc::new(OpenAi::for_provider(canonical_provider(provider))),
 
         WireApi::OpenrouterImages
+        | WireApi::OpenrouterImageGenerations
         | WireApi::TypesafeSystemOne
         | WireApi::CloudflareWorkersAiSystemOne
         | WireApi::LlamaCppClassify

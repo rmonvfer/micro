@@ -47,12 +47,12 @@ pub fn model_call_event(
         provider: model.provider.clone(),
         model: model.id.clone(),
         usage: micro_types::Usage {
-            input: usage.input.min(u32::MAX as u64) as u32,
-            output: usage.output.min(u32::MAX as u64) as u32,
-            cache_read: usage.cache_read.min(u32::MAX as u64) as u32,
-            cache_write: usage.cache_write.min(u32::MAX as u64) as u32,
+            input: usage.input,
+            output: usage.output,
+            cache_read: usage.cache_read,
+            cache_write: usage.cache_write,
         },
-        pricing: Some((&model.cost).into()),
+        pricing: Some(model.cost.clone()),
     }
 }
 

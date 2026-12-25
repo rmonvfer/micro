@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: clippy,rustfmt
       - uses: Swatinem/rust-cache@v2
@@ -22,8 +22,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: bun test crates/micro-extensions/host/ui-runtime/reconciler.test.tsx
       - run: cargo test -p micro-cli --test extension_compatibility -- --ignored --nocapture
-      - run: bash -n scripts/install.sh
+      - run: bash -n scripts/install.sh && bash -n scripts/stage-dist.sh
 
   build:
     needs: verify
@@ -40,7 +41,7 @@ jobs:
             target: linux-arm64
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
       - name: Verify release version
         shell: bash
@@ -48,30 +49,15 @@ jobs:
           tag_version="${GITHUB_REF_NAME#v}"
           package_version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "micro-cli"))')"
           test "$tag_version" = "$package_version"
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        if: runner.os == 'macOS'
+        with:
+          version: 0.15.2
       - name: Build distribution
         run: cargo build --release -p micro-cli
-      - name: Stage archive
+      - name: Stage and smoke test distribution
         shell: bash
-        run: |
-          mkdir -p dist/micro/bin dist/micro/licenses
-          cp target/release/micro dist/micro/bin/micro
-          cp LICENSE dist/micro/LICENSE
-          cp crates/micro-sandbox/LICENSE dist/micro/licenses/micro-sandbox-LICENSE
-          cp crates/micro-sandbox/NOTICE dist/micro/licenses/micro-sandbox-NOTICE
-          tar -czf "micro-${{ matrix.target }}.tar.gz" -C dist micro
-      - name: Smoke test distribution
-        shell: bash
-        run: |
-          root="$RUNNER_TEMP/micro-dist"
-          mkdir -p "$root"
-          tar -xzf "micro-${{ matrix.target }}.tar.gz" -C "$root"
-          binary="$root/micro/bin/micro"
-          test -x "$binary"
-          test -f "$root/micro/LICENSE"
-          test -f "$root/micro/licenses/micro-sandbox-LICENSE"
-          test -f "$root/micro/licenses/micro-sandbox-NOTICE"
-          "$binary" --help
-          test "$("$binary" --version)" = "micro ${GITHUB_REF_NAME#v}"
+        run: bash scripts/stage-dist.sh "${{ matrix.target }}" "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-artifact@v7
         with:
           name: micro-${{ matrix.target }}

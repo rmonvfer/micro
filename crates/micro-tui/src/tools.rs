@@ -382,7 +382,6 @@ pub fn subject(name: &str, arguments: &Value) -> String {
 
 fn subject_text(name: &str, arguments: &Value) -> String {
     match name {
-        "read" | "write" | "edit" | "multi_edit" | "ls" => field(arguments, "path").to_string(),
         "bash" => {
             let command = field(arguments, "command");
             match command.split_once('\n') {
@@ -390,7 +389,10 @@ fn subject_text(name: &str, arguments: &Value) -> String {
                 None => command.to_string(),
             }
         }
-        "grep" | "find" => field(arguments, "pattern").to_string(),
+        "read" | "write" | "edit" | "multi_edit" | "ls" | "grep" | "find" | "glob"
+        | "web_fetch" | "tool_search" => micro_tools::describe_call(name, arguments)
+            .target
+            .unwrap_or_default(),
         _ => argument_pairs(arguments),
     }
 }
@@ -400,7 +402,7 @@ const COLLAPSED_ARGUMENT_CHARS: usize = 100;
 
 /// Every argument as `key=value` on one line, values written as JSON, cut to fit a title.
 fn argument_pairs(arguments: &Value) -> String {
-    let pairs = argument_entries(arguments)
+    let pairs = sorted_arguments(arguments)
         .into_iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>()
@@ -416,20 +418,12 @@ fn argument_pairs(arguments: &Value) -> String {
 
 /// Every argument as `key: value`, strings written raw and continuation lines indented under it.
 fn argument_lines(arguments: &Value) -> Vec<String> {
-    let entries: Vec<(String, &Value)> = match arguments {
-        Value::Null => Vec::new(),
-        Value::Object(map) => map
-            .iter()
-            .map(|(key, value)| (key.clone(), value))
-            .collect(),
-        other => vec![("args".to_string(), other)],
-    };
-    entries
+    sorted_arguments(arguments)
         .into_iter()
         .flat_map(|(key, value)| {
             let text = match value {
-                Value::String(text) => text.clone(),
-                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+                Value::String(text) => text,
+                other => serde_json::to_string_pretty(&other).unwrap_or_default(),
             };
             let text = text.replace('\t', "   ").replace('\r', "");
             let mut lines = text.split('\n');
@@ -441,15 +435,14 @@ fn argument_lines(arguments: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Each argument's name beside its value written as JSON.
-fn argument_entries(arguments: &Value) -> Vec<(String, String)> {
+/// Each argument's name beside its JSON value, with object keys in display order.
+fn sorted_arguments(arguments: &Value) -> Vec<(String, Value)> {
+    let mut arguments = arguments.clone();
+    arguments.sort_all_objects();
     match arguments {
         Value::Null => Vec::new(),
-        Value::Object(map) => map
-            .iter()
-            .map(|(key, value)| (key.clone(), value.to_string()))
-            .collect(),
-        other => vec![("args".to_string(), other.to_string())],
+        Value::Object(map) => map.into_iter().collect(),
+        other => vec![("args".to_string(), other)],
     }
 }
 

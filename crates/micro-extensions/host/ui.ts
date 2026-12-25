@@ -6,17 +6,135 @@ import { isAbsolute, join } from "node:path";
 
 import { getKeybindings, type KeybindingsManager } from "@earendil-works/pi-tui";
 import { type Component, dispose as disposeComponent, pushChanged, registerComponent } from "./host-components.ts";
-import { type Json, wireFor } from "./host-wire.ts";
+import { where } from "./host-context.ts";
+import { currentSession, type Json, wireFor } from "./host-wire.ts";
 
 /** A handler `ctx.ui.onTerminalInput` registered, and what it asked to do with a key. */
 type TerminalInputHandler = (data: string) => { consume?: boolean; data?: string } | undefined;
 
-/** Extensions currently listening for raw terminal input, in the order they registered. */
-const terminalInputHandlers = new Set<TerminalInputHandler>();
+interface OwnedComponent {
+	id: string;
+	extension: string;
+}
+
+interface UiSessionState {
+	terminalInputHandlers: Map<TerminalInputHandler, string>;
+	echoedEditorText: string;
+	echoedToolsExpanded: boolean;
+	currentTheme: ExtensionTheme;
+	widgetComponentIds: Map<string, OwnedComponent>;
+	headerComponent: OwnedComponent | undefined;
+	footerComponent: OwnedComponent | undefined;
+	editorComponentFactory: { factory: EditorFactory; extension: string } | undefined;
+	editorComponent: OwnedComponent | undefined;
+	autocompleteFactories: Array<{ extension: string; factory: AutocompleteProviderFactory }>;
+	autocompleteProvider: AutocompleteProvider | undefined;
+	autocompleteTriggers: Set<string>;
+}
+
+const uiSessions = new Map<string, UiSessionState>();
+
+function freshUiState(): UiSessionState {
+	return {
+		terminalInputHandlers: new Map(),
+		echoedEditorText: "",
+		echoedToolsExpanded: false,
+		currentTheme: new ExtensionTheme("dark", builtInColors("dark")),
+		widgetComponentIds: new Map(),
+		headerComponent: undefined,
+		footerComponent: undefined,
+		editorComponentFactory: undefined,
+		editorComponent: undefined,
+		autocompleteFactories: [],
+		autocompleteProvider: undefined,
+		autocompleteTriggers: new Set(),
+	};
+}
+
+function uiState(): UiSessionState {
+	const key = currentSession() ?? "";
+	let found = uiSessions.get(key);
+	if (!found) {
+		found = freshUiState();
+		uiSessions.set(key, found);
+	}
+	return found;
+}
+
+function rebuildAutocomplete(state: UiSessionState): void {
+	let provider: AutocompleteProvider | undefined;
+	const triggers = new Set<string>();
+	for (const entry of state.autocompleteFactories) {
+		provider = entry.factory(provider ?? noAutocompleteSuggestions);
+		for (const trigger of provider.triggerCharacters ?? []) {
+			triggers.add(trigger);
+		}
+	}
+	state.autocompleteProvider = provider;
+	state.autocompleteTriggers = triggers;
+}
+
+/** Dispose UI components and clear all UI state for a detached session. */
+export function closeUiSession(session: string): void {
+	const state = uiSessions.get(session);
+	if (!state) {
+		return;
+	}
+	for (const owned of state.widgetComponentIds.values()) {
+		disposeComponent(owned.id);
+	}
+	if (state.headerComponent) {
+		disposeComponent(state.headerComponent.id);
+	}
+	if (state.footerComponent) {
+		disposeComponent(state.footerComponent.id);
+	}
+	if (state.editorComponent) {
+		disposeComponent(state.editorComponent.id);
+	}
+	uiSessions.delete(session);
+}
+
+/** Remove all UI handlers, components, and autocomplete hooks owned by a deactivated extension. */
+export function forgetUiExtension(extension: string): void {
+	for (const state of uiSessions.values()) {
+		for (const [handler, owner] of state.terminalInputHandlers) {
+			if (owner === extension) {
+				state.terminalInputHandlers.delete(handler);
+			}
+		}
+		for (const [key, owned] of state.widgetComponentIds) {
+			if (owned.extension === extension) {
+				disposeComponent(owned.id);
+				state.widgetComponentIds.delete(key);
+			}
+		}
+		if (state.headerComponent?.extension === extension) {
+			disposeComponent(state.headerComponent.id);
+			state.headerComponent = undefined;
+		}
+		if (state.footerComponent?.extension === extension) {
+			disposeComponent(state.footerComponent.id);
+			state.footerComponent = undefined;
+		}
+		if (state.editorComponent?.extension === extension) {
+			disposeComponent(state.editorComponent.id);
+			state.editorComponent = undefined;
+		}
+		if (state.editorComponentFactory?.extension === extension) {
+			state.editorComponentFactory = undefined;
+		}
+		const before = state.autocompleteFactories.length;
+		state.autocompleteFactories = state.autocompleteFactories.filter((entry) => entry.extension !== extension);
+		if (state.autocompleteFactories.length !== before) {
+			rebuildAutocomplete(state);
+		}
+	}
+}
 
 /** Hand a key micro read to every registered handler, in registration order, until one consumes it. */
 export async function dispatchTerminalInput(data: string): Promise<Json> {
-	for (const handler of terminalInputHandlers) {
+	for (const handler of uiState().terminalInputHandlers.keys()) {
 		const said = handler(data);
 		if (said?.consume) {
 			return { consume: true };
@@ -25,16 +143,9 @@ export async function dispatchTerminalInput(data: string): Promise<Json> {
 	return { consume: false };
 }
 
-/** The last text this extension itself put in the editor, echoed back by `getEditorText`. */
-let echoedEditorText = "";
-
-
 export function noteEditorText(text: string): void {
-	echoedEditorText = text;
+	uiState().echoedEditorText = text;
 }
-
-/** The last state this extension itself set tool output expansion to. */
-let echoedToolsExpanded = false;
 
 
 
@@ -391,12 +502,6 @@ class ExtensionTheme {
 	}
 }
 
-/** The theme `ctx.ui.theme` currently answers with. */
-let currentTheme = new ExtensionTheme("dark", builtInColors("dark"));
-
-
-
-
 function tuiHandle(id: { current?: string }): { requestRender(): void } {
 	return {
 		requestRender(): void {
@@ -406,19 +511,6 @@ function tuiHandle(id: { current?: string }): { requestRender(): void } {
 		},
 	};
 }
-
-/** Live widgets set through `setWidget`'s factory overload, by the key they were set under. */
-const widgetComponentIds = new Map<string, string>();
-
-let headerComponentId: string | undefined;
-let footerComponentId: string | undefined;
-
-/**
- * The factory `setEditorComponent` was last given, and the id its component is registered under
- * while it is active.
- */
-let editorComponentFactory: EditorFactory | undefined;
-let editorComponentId: string | undefined;
 
 type EditorFactory = (tui: unknown, theme: ExtensionTheme, keybindings: KeybindingsManager) => Component;
 
@@ -484,11 +576,6 @@ const noAutocompleteSuggestions: AutocompleteProvider = {
 	applyCompletion: spliceCompletion,
 };
 
-let autocompleteProvider: AutocompleteProvider | undefined;
-
-
-const autocompleteTriggers = new Set<string>();
-
 /** Ask whatever `addAutocompleteProvider` chain is registered for suggestions at the cursor. */
 export async function dispatchSuggestions(
 	lines: string[],
@@ -496,11 +583,12 @@ export async function dispatchSuggestions(
 	cursorCol: number,
 	force: boolean,
 ): Promise<Json | undefined> {
-	if (!autocompleteProvider) {
+	const provider = uiState().autocompleteProvider;
+	if (!provider) {
 		return undefined;
 	}
 	const controller = new AbortController();
-	const suggestions = await autocompleteProvider.getSuggestions(lines, cursorLine, cursorCol, {
+	const suggestions = await provider.getSuggestions(lines, cursorLine, cursorCol, {
 		signal: controller.signal,
 		force,
 	});
@@ -515,7 +603,7 @@ export async function dispatchApplyCompletion(
 	item: AutocompleteItem,
 	prefix: string,
 ): Promise<Json> {
-	const provider = autocompleteProvider ?? noAutocompleteSuggestions;
+	const provider = uiState().autocompleteProvider ?? noAutocompleteSuggestions;
 	return provider.applyCompletion(lines, cursorLine, cursorCol, item, prefix);
 }
 
@@ -544,15 +632,19 @@ export function uiFor(extension: string): Json {
 
 		/** Listen to every key micro reads, before it decides what to do with it itself. */
 		onTerminalInput(handler: TerminalInputHandler): () => void {
-			
-			const goingFromNoneToSome = terminalInputHandlers.size === 0;
-			terminalInputHandlers.add(handler);
+			// The desktop app has no terminal input to hand over.
+			if (where.mode === "gui") {
+				return () => {};
+			}
+			const state = uiState();
+			const goingFromNoneToSome = state.terminalInputHandlers.size === 0;
+			state.terminalInputHandlers.set(handler, extension);
 			if (goingFromNoneToSome) {
 				send({ type: "action", action: "watch_terminal_input" });
 			}
 			return () => {
-				const had = terminalInputHandlers.delete(handler);
-				if (had && terminalInputHandlers.size === 0) {
+				const had = state.terminalInputHandlers.delete(handler);
+				if (had && state.terminalInputHandlers.size === 0) {
 					send({ type: "action", action: "unwatch_terminal_input" });
 				}
 			};
@@ -590,11 +682,16 @@ export function uiFor(extension: string): Json {
 
 		/** Set a widget to display above or below the editor. */
 		setWidget(key: string, content: unknown, options?: { placement?: "aboveEditor" | "belowEditor" }): void {
+			// Terminal components cannot be drawn by the desktop app; plain lines still can.
+			if (where.mode === "gui" && typeof content === "function") {
+				return;
+			}
+			const state = uiState();
 			const placement = options?.placement ?? "aboveEditor";
-			const existingId = widgetComponentIds.get(key);
-			if (existingId) {
-				disposeComponent(existingId);
-				widgetComponentIds.delete(key);
+			const existing = state.widgetComponentIds.get(key);
+			if (existing) {
+				disposeComponent(existing.id);
+				state.widgetComponentIds.delete(key);
 			}
 			if (content === undefined) {
 				send({ type: "ui_request", method: "setWidget", key, lines: [], placement });
@@ -607,19 +704,23 @@ export function uiFor(extension: string): Json {
 			const id: { current?: string } = {};
 			const component = (content as (tui: unknown, theme: ExtensionTheme) => Component)(
 				tuiHandle(id),
-				currentTheme,
+				state.currentTheme,
 			);
 			const registered = registerComponent(component, extension);
 			id.current = registered.id;
-			widgetComponentIds.set(key, registered.id);
+			state.widgetComponentIds.set(key, { id: registered.id, extension });
 			send({ type: "ui_request", method: "setWidget", key, componentId: registered.id, placement });
 		},
 
 		/** Replace the built-in footer, or restore it by passing nothing. */
 		setFooter(factory: unknown): void {
-			if (footerComponentId) {
-				disposeComponent(footerComponentId);
-				footerComponentId = undefined;
+			if (where.mode === "gui" && factory !== undefined) {
+				return;
+			}
+			const state = uiState();
+			if (state.footerComponent) {
+				disposeComponent(state.footerComponent.id);
+				state.footerComponent = undefined;
 			}
 			if (factory === undefined) {
 				send({ type: "ui_request", method: "setFooter", componentId: undefined });
@@ -628,30 +729,37 @@ export function uiFor(extension: string): Json {
 			const id: { current?: string } = {};
 			const component = (factory as (tui: unknown, theme: ExtensionTheme, footerData: Json) => Component)(
 				tuiHandle(id),
-				currentTheme,
+				state.currentTheme,
 				{},
 			);
 			const registered = registerComponent(component, extension);
 			id.current = registered.id;
-			footerComponentId = registered.id;
+			state.footerComponent = { id: registered.id, extension };
 			send({ type: "ui_request", method: "setFooter", componentId: registered.id });
 		},
 
 		/** Replace the built-in opening screen, or restore it by passing nothing. */
 		setHeader(factory: unknown): void {
-			if (headerComponentId) {
-				disposeComponent(headerComponentId);
-				headerComponentId = undefined;
+			if (where.mode === "gui" && factory !== undefined) {
+				return;
+			}
+			const state = uiState();
+			if (state.headerComponent) {
+				disposeComponent(state.headerComponent.id);
+				state.headerComponent = undefined;
 			}
 			if (factory === undefined) {
 				send({ type: "ui_request", method: "setHeader", componentId: undefined });
 				return;
 			}
 			const id: { current?: string } = {};
-			const component = (factory as (tui: unknown, theme: ExtensionTheme) => Component)(tuiHandle(id), currentTheme);
+			const component = (factory as (tui: unknown, theme: ExtensionTheme) => Component)(
+				tuiHandle(id),
+				state.currentTheme,
+			);
 			const registered = registerComponent(component, extension);
 			id.current = registered.id;
-			headerComponentId = registered.id;
+			state.headerComponent = { id: registered.id, extension };
 			send({ type: "ui_request", method: "setHeader", componentId: registered.id });
 		},
 
@@ -668,10 +776,18 @@ export function uiFor(extension: string): Json {
 				done: (result: unknown) => void,
 			) => Component | Promise<Component>,
 		): Promise<unknown> {
-			
+			// A terminal component has nothing to draw into in the desktop app.
+			if (where.mode === "gui") {
+				return undefined;
+			}
 			let finish: (result: unknown) => void = () => {};
 			const idBox: { current?: string } = {};
-			const component = await factory(tuiHandle(idBox), currentTheme, getKeybindings(), (result) => finish(result));
+			const component = await factory(
+				tuiHandle(idBox),
+				uiState().currentTheme,
+				getKeybindings(),
+				(result) => finish(result),
+			);
 			const { id } = registerComponent(component, extension);
 			idBox.current = id;
 
@@ -701,18 +817,18 @@ export function uiFor(extension: string): Json {
 		},
 
 		pasteToEditor(text: string): void {
-			echoedEditorText += text;
+			uiState().echoedEditorText += text;
 			send({ type: "ui_request", method: "pasteToEditor", text });
 		},
 
 		setEditorText(text: string): void {
-			echoedEditorText = text;
+			uiState().echoedEditorText = text;
 			send({ type: "ui_request", method: "setEditorText", text });
 		},
 
 		/** The text this extension itself last put in the editor. */
 		getEditorText(): string {
-			return echoedEditorText;
+			return uiState().echoedEditorText;
 		},
 
 		/** Show a multi-line editor with keyboard focus, and wait for it to close. */
@@ -723,42 +839,45 @@ export function uiFor(extension: string): Json {
 
 		/** Stack a completion source on top of whatever is already registered. */
 		addAutocompleteProvider(factory: AutocompleteProviderFactory): void {
-			autocompleteProvider = factory(autocompleteProvider ?? noAutocompleteSuggestions);
-			for (const trigger of autocompleteProvider.triggerCharacters ?? []) {
-				autocompleteTriggers.add(trigger);
-			}
-			send({ type: "action", action: "watch_autocomplete", triggers: [...autocompleteTriggers] });
+			const state = uiState();
+			state.autocompleteFactories.push({ extension, factory });
+			rebuildAutocomplete(state);
+			send({ type: "action", action: "watch_autocomplete", triggers: [...state.autocompleteTriggers] });
 		},
 
 		/** Replace the built-in editor with a component, or restore it by passing nothing. */
 		setEditorComponent(factory: EditorFactory | undefined): void {
-			if (editorComponentId) {
-				disposeComponent(editorComponentId);
-				editorComponentId = undefined;
+			if (where.mode === "gui" && factory !== undefined) {
+				return;
 			}
-			editorComponentFactory = factory;
+			const state = uiState();
+			if (state.editorComponent) {
+				disposeComponent(state.editorComponent.id);
+				state.editorComponent = undefined;
+			}
+			state.editorComponentFactory = factory ? { factory, extension } : undefined;
 			if (factory === undefined) {
 				send({ type: "ui_request", method: "setEditorComponent", componentId: undefined });
 				return;
 			}
 			const id: { current?: string } = {};
-			const component = factory(tuiHandle(id), currentTheme, getKeybindings());
+			const component = factory(tuiHandle(id), state.currentTheme, getKeybindings());
 			const registered = registerComponent(component, extension);
 			id.current = registered.id;
-			editorComponentId = registered.id;
+			state.editorComponent = { id: registered.id, extension };
 			send({ type: "ui_request", method: "setEditorComponent", componentId: registered.id });
 		},
 
 		/**
- * The factory last given to `setEditorComponent`, or `undefined` while the default editor is in
- * use.
- */
+		 * The factory last given to `setEditorComponent`, or `undefined` while the default editor is in
+		 * use.
+		 */
 		getEditorComponent(): EditorFactory | undefined {
-			return editorComponentFactory;
+			return uiState().editorComponentFactory?.factory;
 		},
 
 		get theme(): ExtensionTheme {
-			return currentTheme;
+			return uiState().currentTheme;
 		},
 
 		getAllThemes(): { name: string; path: string | undefined }[] {
@@ -794,7 +913,7 @@ export function uiFor(extension: string): Json {
 				if (!resolved) {
 					return { success: false, error: `no theme named ${typeof theme === "string" ? theme : theme.name}` };
 				}
-				currentTheme = new ExtensionTheme(resolved.name, resolved.colors);
+				uiState().currentTheme = new ExtensionTheme(resolved.name, resolved.colors);
 				send({
 					type: "ui_request",
 					method: "setTheme",
@@ -814,11 +933,11 @@ export function uiFor(extension: string): Json {
 
 		/** The state this extension itself last set tool output expansion to. */
 		getToolsExpanded(): boolean {
-			return echoedToolsExpanded;
+			return uiState().echoedToolsExpanded;
 		},
 
 		setToolsExpanded(expanded: boolean): void {
-			echoedToolsExpanded = expanded;
+			uiState().echoedToolsExpanded = expanded;
 			send({ type: "ui_request", method: "setToolsExpanded", expanded });
 		},
 	};

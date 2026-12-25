@@ -1,34 +1,13 @@
-//! Reading a theme written by the user.
+//! Reading a theme written by the user, delegated to `micro-theme`.
 
-use super::oklab;
 use super::TerminalTheme;
+pub use micro_theme::path_for;
+pub use micro_theme::themes_dir;
+pub use micro_theme::SYSTEM;
 use ratatui::style::Color;
-use serde_json::Value;
-use std::collections::HashSet;
-use std::path::PathBuf;
-
-/// What the directory of user themes is called.
-pub const THEMES_DIR: &str = "themes";
-
-/// Where a user's own themes live: the `themes` directory of micro's configuration directory, since
-/// a theme is something they wrote.
-pub fn themes_dir() -> Option<PathBuf> {
-    micro_dirs::config_dir().map(|dir| dir.join(THEMES_DIR))
-}
-
-/// The path a named user theme would live at.
-pub fn path_for(name: &str) -> Option<PathBuf> {
-    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
-        return None;
-    }
-    themes_dir().map(|dir| dir.join(format!("{name}.json")))
-}
 
 /// Every token a theme file resolved to, by its schema name.
 pub type Resolved = Vec<(String, Color)>;
-
-/// The name reserved for the theme built from the terminal's own colors.
-pub const SYSTEM: &str = "system";
 
 /// A theme file, read.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,157 +18,33 @@ pub struct Parsed {
     pub colors: Resolved,
 }
 
+fn to_ratatui_color(color: micro_theme::ThemeColor) -> Color {
+    match color {
+        micro_theme::ThemeColor::Reset => Color::Reset,
+        micro_theme::ThemeColor::Indexed(index) => Color::Indexed(index),
+        micro_theme::ThemeColor::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    }
+}
+
 /// Parses a theme file, resolving var references and checking that every token the built-in themes
 /// carry is present.
 pub fn parse(contents: &str, required: &[&str]) -> Result<Parsed, String> {
-    let document: Value =
-        serde_json::from_str(contents).map_err(|error| format!("not valid JSON: {error}"))?;
-
-    let name = document
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "a theme needs a name".to_string())?;
-    if name.contains('/') {
-        return Err(format!(
-            "theme name {name:?} contains '/', which is reserved for the light/dark form"
-        ));
-    }
-    if name == SYSTEM {
-        return Err(format!(
-            "theme name {SYSTEM:?} is reserved for the terminal's own colors"
-        ));
-    }
-
-    let appearance = match document.get("appearance") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(word)) if word == "dark" => Some(TerminalTheme::Dark),
-        Some(Value::String(word)) if word == "light" => Some(TerminalTheme::Light),
-        Some(other) => {
-            return Err(format!(
-                "appearance must be \"dark\" or \"light\", found {other}"
-            ))
-        }
-    };
-
-    let vars = document.get("vars").and_then(Value::as_object);
-    let colors = document
-        .get("colors")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "a theme needs a colors block".to_string())?;
-
-    let mut resolved = Vec::with_capacity(required.len());
-    for token in required {
-        let value = colors
-            .get(*token)
-            .ok_or_else(|| format!("missing color: {token}"))?;
-        let color = resolve(value, vars, &mut HashSet::new())
-            .map_err(|error| format!("{token}: {error}"))?;
-        resolved.push(((*token).to_string(), color));
-    }
-
+    let parsed = micro_theme::parse(contents, required)?;
     Ok(Parsed {
-        name: name.to_string(),
-        appearance,
-        colors: resolved,
+        name: parsed.name,
+        appearance: parsed.appearance,
+        colors: parsed
+            .colors
+            .into_iter()
+            .map(|(name, color)| (name, to_ratatui_color(color)))
+            .collect(),
     })
-}
-
-/// Follows a value to the color it names.
-fn resolve(
-    value: &Value,
-    vars: Option<&serde_json::Map<String, Value>>,
-    seen: &mut HashSet<String>,
-) -> Result<Color, String> {
-    if let Some(index) = value.as_u64() {
-        return u8::try_from(index)
-            .map(Color::Indexed)
-            .map_err(|_| format!("color index {index} is outside 0-255"));
-    }
-
-    let Some(text) = value.as_str() else {
-        return Err(format!("expected a color, found {value}"));
-    };
-
-    if text.is_empty() {
-        return Ok(Color::Reset);
-    }
-    if let Some(hex) = text.strip_prefix('#') {
-        return parse_hex(hex);
-    }
-    if let Some(color) = parse_function(text) {
-        return color;
-    }
-
-    if !seen.insert(text.to_string()) {
-        return Err(format!("circular variable reference: {text}"));
-    }
-    let next = vars
-        .and_then(|vars| vars.get(text))
-        .ok_or_else(|| format!("unknown variable: {text}"))?;
-    resolve(next, vars, seen)
 }
 
 /// A three- or six-digit hex color, without its `#`.
 pub(crate) fn parse_hex(hex: &str) -> Result<Color, String> {
-    if !matches!(hex.len(), 3 | 6) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("#{hex} is not a three- or six-digit hex color"));
-    }
-    let digits: String = match hex.len() {
-        3 => hex.chars().flat_map(|digit| [digit, digit]).collect(),
-        _ => hex.to_string(),
-    };
-    let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).unwrap_or_default();
-    Ok(Color::Rgb(channel(0), channel(2), channel(4)))
-}
-
-/// An `oklch(L C H)` or `okhsl(H S L)` color, when `text` is written as one. Lightness and
-/// saturation may be fractions or percentages, and a hue may carry `deg`.
-fn parse_function(text: &str) -> Option<Result<Color, String>> {
-    let lower = text.trim().to_ascii_lowercase();
-    let (kind, inner) = lower
-        .strip_prefix("oklch(")
-        .map(|rest| ("oklch", rest))
-        .or_else(|| lower.strip_prefix("okhsl(").map(|rest| ("okhsl", rest)))?;
-    let Some(inner) = inner.strip_suffix(')') else {
-        return Some(Err(format!("{text} is missing its closing parenthesis")));
-    };
-    let parts: Vec<&str> = inner.split_whitespace().collect();
-    if parts.len() != 3 {
-        return Some(Err(format!("{text} needs three values")));
-    }
-    let number = |part: &str| part.parse::<f64>().ok().filter(|value| value.is_finite());
-    let fraction = |part: &str| match part.strip_suffix('%') {
-        Some(percent) => number(percent).map(|value| value / 100.0),
-        None => number(part),
-    };
-    let degrees = |part: &str| number(part.strip_suffix("deg").unwrap_or(part));
-    let invalid = || Err(format!("{text} is not a valid {kind} color"));
-
-    let (r, g, b) = match kind {
-        "oklch" => {
-            let (Some(lightness), Some(chroma), Some(hue)) =
-                (fraction(parts[0]), number(parts[1]), degrees(parts[2]))
-            else {
-                return Some(invalid());
-            };
-            if !(0.0..=1.0).contains(&lightness) || chroma < 0.0 {
-                return Some(invalid());
-            }
-            oklab::oklch_to_rgb(lightness, chroma, hue)
-        }
-        _ => {
-            let (Some(hue), Some(saturation), Some(lightness)) =
-                (degrees(parts[0]), fraction(parts[1]), fraction(parts[2]))
-            else {
-                return Some(invalid());
-            };
-            if !(0.0..=1.0).contains(&saturation) || !(0.0..=1.0).contains(&lightness) {
-                return Some(invalid());
-            }
-            oklab::okhsl_to_rgb(hue, saturation, lightness)
-        }
-    };
-    Some(Ok(Color::Rgb(r, g, b)))
+    let (r, g, b) = micro_theme::parse_hex(hex)?;
+    Ok(Color::Rgb(r, g, b))
 }
 
 #[cfg(test)]
@@ -256,12 +111,16 @@ mod tests {
         assert_eq!(parsed.colors[1].1, Color::Rgb(255, 255, 255));
 
         assert_eq!(
-            parse_function("OKHSL(120 0.5 0.5)").map(|color| color.is_ok()),
+            micro_theme::parse_color_function("OKHSL(120 0.5 0.5)").map(|color| color.is_ok()),
             Some(true)
         );
-        assert!(parse_function("oklch(1.5 0.1 20)").unwrap().is_err());
-        assert!(parse_function("okhsl(10 50%)").unwrap().is_err());
-        assert!(parse_function("brand").is_none());
+        assert!(micro_theme::parse_color_function("oklch(1.5 0.1 20)")
+            .unwrap()
+            .is_err());
+        assert!(micro_theme::parse_color_function("okhsl(10 50%)")
+            .unwrap()
+            .is_err());
+        assert!(micro_theme::parse_color_function("brand").is_none());
     }
 
     #[test]

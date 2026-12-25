@@ -45,6 +45,12 @@ const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
 const MAX_STACK_BYTES: usize = 1024 * 1024;
 /// The stack of the thread the VM runs on.
 const THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+/// Hard cap on collected output items so a chatty script cannot exhaust host memory.
+const MAX_OUTPUT_ITEMS: usize = 4_096;
+/// Hard cap on total collected output bytes (text + base64 image data).
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+/// How long to wait for the VM thread to exit after signaling interruption.
+const VM_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// One item of a script's output, in the order the script produced it. `data` is base64.
 #[derive(Debug, Clone, PartialEq)]
@@ -231,17 +237,22 @@ pub async fn execute(code: &str, setup: Setup, host: &dyn Host) -> Execution {
     let _stop = StopOnDrop(Arc::clone(&interrupted));
 
     let mut output = Vec::new();
+    let mut output_bytes: usize = 0;
+    let mut output_capped = false;
     let mut calls: Vec<CallRecord> = Vec::new();
-    if let Err(error) = started {
-        return Execution {
-            outcome: Err(Failure::new(
-                FailureKind::Sandbox,
-                format!("cannot start the script: {error}"),
-            )),
-            output,
-            calls,
-        };
-    }
+    let handle = match started {
+        Ok(handle) => handle,
+        Err(error) => {
+            return Execution {
+                outcome: Err(Failure::new(
+                    FailureKind::Sandbox,
+                    format!("cannot start the script: {error}"),
+                )),
+                output,
+                calls,
+            };
+        }
+    };
 
     let deadline = setup.timeout.map(|timeout| Instant::now() + timeout);
     let mut pending: FuturesUnordered<Pending<'_>> = FuturesUnordered::new();
@@ -257,7 +268,22 @@ pub async fn execute(code: &str, setup: Setup, host: &dyn Host) -> Execution {
         };
         tokio::select! {
             message = from_script.recv() => match message {
-                Some(FromScript::Output(item)) => output.push(item),
+                Some(FromScript::Output(item)) => {
+                    if !output_capped {
+                        let item_bytes = output_item_bytes(&item);
+                        if output.len() < MAX_OUTPUT_ITEMS
+                            && output_bytes.saturating_add(item_bytes) <= MAX_OUTPUT_BYTES
+                        {
+                            output_bytes += item_bytes;
+                            output.push(item);
+                        } else {
+                            output_capped = true;
+                            output.push(OutputItem::Text(
+                                "[output limit reached; further output dropped]".to_string(),
+                            ));
+                        }
+                    }
+                }
                 Some(FromScript::Call { id, tool, name, arguments }) => {
                     let parsed = match arguments.as_deref().map(serde_json::from_str::<Value>) {
                         None => Ok(None),
@@ -318,11 +344,26 @@ pub async fn execute(code: &str, setup: Setup, host: &dyn Host) -> Execution {
 
     interrupted.store(true, Ordering::SeqCst);
     drop(to_script);
+    drop(from_script);
     drop(pending);
+    let _ = tokio::time::timeout(
+        VM_JOIN_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            let _ = handle.join();
+        }),
+    )
+    .await;
     Execution {
         outcome,
         output,
         calls,
+    }
+}
+
+fn output_item_bytes(item: &OutputItem) -> usize {
+    match item {
+        OutputItem::Text(text) => text.len(),
+        OutputItem::Image { data, mime_type } => data.len().saturating_add(mime_type.len()),
     }
 }
 

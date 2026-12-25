@@ -351,8 +351,10 @@ impl Transcript {
             return None;
         };
         tool.expanded = !tool.expanded;
+        let expanded = tool.expanded;
         self.version += 1;
-        Some(tool.expanded)
+        self.touched(index);
+        Some(expanded)
     }
 
     /// Record a summary that replaced a stretch of conversation.
@@ -503,7 +505,11 @@ impl Transcript {
             AgentEvent::AgentStart
             | AgentEvent::TurnStart
             | AgentEvent::TurnEnd { .. }
-            | AgentEvent::AgentSettled => {}
+            | AgentEvent::AgentSettled
+            | AgentEvent::ChildAgent { .. }
+            | AgentEvent::Compaction { .. }
+            | AgentEvent::ToolDeclined { .. }
+            | AgentEvent::ProviderRetry { .. } => {}
             AgentEvent::AgentEnd { .. } => self.close(),
         }
     }
@@ -1321,7 +1327,10 @@ mod tests {
         });
 
         assert_eq!(transcript.tool_positions(), vec![1]);
+        transcript.settled();
+        assert_eq!(transcript.dirty_from(), 2);
         assert_eq!(transcript.toggle_expanded(1), Some(true));
+        assert_eq!(transcript.dirty_from(), 1);
         assert_eq!(transcript.toggle_expanded(1), Some(false));
         assert_eq!(
             transcript.toggle_expanded(0),

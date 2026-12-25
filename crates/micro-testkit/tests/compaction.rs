@@ -22,6 +22,7 @@ use micro_types::Model;
 use micro_types::StopReason;
 use micro_types::ThinkingLevel;
 use micro_types::Usage;
+use micro_types::{AgentEvent, CompactionActivity, CompactionReason, CompactionStatus};
 use serde_json::json;
 
 fn model() -> Model {
@@ -376,10 +377,44 @@ async fn compaction_is_recorded_rather_than_only_applied() {
     assert!(!messages.iter().any(is_summary));
     assert_eq!(events.final_messages(), Some(messages.as_slice()));
 
+    let activities: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Compaction { activity } => Some(activity),
+            _ => None,
+        })
+        .collect();
+    let [running, completed] = activities.as_slice() else {
+        panic!("expected start and completion");
+    };
+    assert_eq!(running.id, completed.id);
+    assert_eq!(running.reason, CompactionReason::Automatic);
+    assert_eq!(running.status, CompactionStatus::Running);
+    let CompactionStatus::Completed {
+        summary,
+        tokens_after,
+    } = &completed.status
+    else {
+        panic!("expected a completed compaction");
+    };
+    assert_eq!(summary, "earlier work");
+    assert!(*tokens_after < completed.tokens_before);
+
     let mut persisted = Vec::new();
     while let Ok(record) = recorded.try_recv() {
         persisted.push(record);
     }
+
+    let saved: Vec<CompactionActivity> = persisted
+        .iter()
+        .filter_map(|record| match record {
+            micro_agent::Record::Custom { kind, data } if kind == CompactionActivity::RECORD => {
+                Some(serde_json::from_value(data.clone()).unwrap())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved.iter().collect::<Vec<_>>(), activities);
 
     let written: Vec<micro_types::Message> = persisted
         .iter()
@@ -421,6 +456,13 @@ async fn a_failing_summarizer_stops_the_turn_with_its_error() {
         0,
         "the oversized context must not be sent"
     );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::Compaction { activity } if matches!(
+            &activity.status,
+            CompactionStatus::Failed { error } if error == "summarization failed: the model said no"
+        )
+    )));
     let assistant = events.assistant_message_ends()[0];
     assert_eq!(assistant.stop_reason, StopReason::Error);
     assert_eq!(
@@ -461,7 +503,10 @@ async fn the_provider_summarizer_asks_the_model_for_a_summary() {
     let summarizer = ProviderSummarizer::new(Arc::new(provider.clone()), model(), "test-key");
 
     let summary = summarizer
-        .summarize(&[Message::user("find the bug"), assistant("found it")])
+        .summarize(
+            &[Message::user("find the bug"), assistant("found it")],
+            Some("Preserve the failing test name."),
+        )
         .await
         .unwrap();
 
@@ -479,6 +524,7 @@ async fn the_provider_summarizer_asks_the_model_for_a_summary() {
         .collect();
     assert!(asked.contains("find the bug"));
     assert!(asked.contains("found it"));
+    assert!(asked.contains("Preserve the failing test name."));
     assert!(asked.contains(micro_context::COMPACTION_PROMPT));
 }
 
@@ -489,7 +535,10 @@ async fn the_provider_summarizer_does_not_pay_for_thinking() {
     thinking_model.thinking = ThinkingLevel::High;
     let summarizer = ProviderSummarizer::new(Arc::new(provider.clone()), thinking_model, "k");
 
-    summarizer.summarize(&[Message::user("hi")]).await.unwrap();
+    summarizer
+        .summarize(&[Message::user("hi")], None)
+        .await
+        .unwrap();
 
     assert_eq!(provider.call(0).model.thinking, ThinkingLevel::Off);
 }
@@ -504,7 +553,10 @@ async fn the_provider_summarizer_keeps_a_model_reasoning_when_it_cannot_stop() {
     mandatory.compat.thinking.insert("minimal".into(), None);
     let summarizer = ProviderSummarizer::new(Arc::new(provider.clone()), mandatory, "k");
 
-    summarizer.summarize(&[Message::user("hi")]).await.unwrap();
+    summarizer
+        .summarize(&[Message::user("hi")], None)
+        .await
+        .unwrap();
 
     assert_eq!(provider.call(0).model.thinking, ThinkingLevel::Low);
 }
@@ -518,7 +570,7 @@ async fn the_provider_summarizer_asks_for_no_more_output_than_the_window_leaves(
         .with_context_window(100_000);
 
     summarizer
-        .summarize(&[Message::user("a".repeat(200_000))])
+        .summarize(&[Message::user("a".repeat(200_000))], None)
         .await
         .unwrap();
 
@@ -555,7 +607,10 @@ async fn the_provider_summarizer_asks_again_for_what_the_account_can_afford() {
     roomy.max_tokens = 90_000;
     let summarizer = ProviderSummarizer::new(Arc::new(provider.clone()), roomy, "k");
 
-    let summary = summarizer.summarize(&[Message::user("hi")]).await.unwrap();
+    let summary = summarizer
+        .summarize(&[Message::user("hi")], None)
+        .await
+        .unwrap();
 
     assert_eq!(summary.text, "a summary");
     assert_eq!(provider.call(1).model.max_tokens, 18_000);
@@ -567,7 +622,7 @@ async fn a_provider_failure_fails_summarization() {
     let summarizer = ProviderSummarizer::new(Arc::new(provider), model(), "test-key");
 
     let error = summarizer
-        .summarize(&[Message::user("hi")])
+        .summarize(&[Message::user("hi")], None)
         .await
         .unwrap_err();
 
@@ -579,7 +634,10 @@ async fn an_empty_summary_is_rejected() {
     let provider = FakeProvider::once(Turn::text("   "));
     let summarizer = ProviderSummarizer::new(Arc::new(provider), model(), "test-key");
 
-    assert!(summarizer.summarize(&[Message::user("hi")]).await.is_err());
+    assert!(summarizer
+        .summarize(&[Message::user("hi")], None)
+        .await
+        .is_err());
 }
 
 #[tokio::test]

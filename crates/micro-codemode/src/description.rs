@@ -61,7 +61,8 @@ const GLOBALS: &str = "Globals:
 - `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add \
 output; `exit()` ends the script.
 - `store(key, value)` and `load(key)` keep JSON values across codemode calls.
-- `ALL_TOOLS`, `searchTools(query, { limit?, namespace? })`, `describeTool(name)`, \
+- `api(nameOrNamespace)` or `api({ query, namespace? })` returns declarations. \
+Use `ALL_TOOLS`, `searchTools(query, { limit?, namespace? })`, `describeTool(name)`, \
 `describeNamespace(name)`: find unlisted tools, such as MCP tools.";
 
 /// What a script sees of a tool. Tools without an output schema resolve to their text.

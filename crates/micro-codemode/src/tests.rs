@@ -417,6 +417,27 @@ async fn scripts_find_tools_that_are_not_listed() {
 }
 
 #[tokio::test]
+async fn api_discovers_a_namespace_tool_and_filtered_search() {
+    let output = run(r#"
+        const namespace = await api("docs-site");
+        const selected = await api("docs-site.search");
+        const searched = await api({query: "documentation search", namespace: "docs-site"});
+        return {
+            namespace: namespace.includes("Search before reading."),
+            selected: selected.includes("mcp__docs_site__search(args:"),
+            searched: searched.includes("mcp__docs_site__search(args:"),
+        };
+    "#)
+    .await;
+    let value: Value =
+        serde_json::from_str(&said(&output)).unwrap_or_else(|_| panic!("{}", said(&output)));
+    assert_eq!(
+        value,
+        json!({"namespace": true, "selected": true, "searched": true})
+    );
+}
+
+#[tokio::test]
 async fn bad_input_is_explained_without_running_anything() {
     let tools = Tools::default();
     let output = run_with(
@@ -588,4 +609,24 @@ fn namespaces_are_named_in_every_spelling() {
         assert!(is_namespace_name("mcp__dev-radius", query), "{query}");
     }
     assert!(!is_namespace_name("mcp__dev-radius", "radius"));
+}
+
+#[tokio::test]
+async fn excessive_output_items_are_bounded() {
+    let execution = sandbox::execute(
+        "for (let i = 0; i < 5000; i++) { text('line ' + i); }",
+        sandbox::Setup::default(),
+        &ScriptHost::new(None, Vec::new(), None),
+    )
+    .await;
+    assert!(execution.outcome.is_ok());
+    assert!(
+        execution.output.len() <= 4_097,
+        "output should be bounded, got {}",
+        execution.output.len()
+    );
+    assert!(matches!(
+        execution.output.last(),
+        Some(OutputItem::Text(msg)) if msg.contains("output limit reached")
+    ));
 }

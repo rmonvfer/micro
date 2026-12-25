@@ -13,6 +13,9 @@ use std::collections::HashMap;
 pub fn name_of(event: &AgentEvent) -> Option<&'static str> {
     match event {
         AgentEvent::AgentStart => Some("agent_start"),
+        AgentEvent::ChildAgent { .. }
+        | AgentEvent::Compaction { .. }
+        | AgentEvent::ToolDeclined { .. } => None,
         AgentEvent::AgentEnd { .. } => Some("agent_end"),
         AgentEvent::TurnStart => Some("turn_start"),
         AgentEvent::TurnEnd { .. } => Some("turn_end"),
@@ -27,7 +30,7 @@ pub fn name_of(event: &AgentEvent) -> Option<&'static str> {
         AgentEvent::NestedToolUpdate { .. } => Some("tool_execution_update"),
         AgentEvent::NestedToolEnd { .. } => Some("tool_execution_end"),
 
-        AgentEvent::Retry { .. } => None,
+        AgentEvent::Retry { .. } | AgentEvent::ProviderRetry { .. } => None,
     }
 }
 
@@ -142,7 +145,10 @@ impl Translator {
                     "parentToolCallId": parent_id,
                 })
             }
-            AgentEvent::Retry { .. } => json!({}),
+            AgentEvent::Retry { .. } | AgentEvent::ProviderRetry { .. } => json!({}),
+            AgentEvent::ChildAgent { activity } => json!(activity),
+            AgentEvent::Compaction { activity } => json!(activity),
+            AgentEvent::ToolDeclined { decline } => json!(decline),
         }
     }
 
@@ -429,6 +435,10 @@ fn nested_calls_json(nested: &micro_types::NestedToolCalls) -> Value {
 pub fn content_json(block: &ContentBlock) -> Value {
     match block {
         ContentBlock::Text { text } => json!({ "type": "text", "text": text }),
+        ContentBlock::File { attachment } => json!({
+            "type": "file",
+            "attachment": attachment,
+        }),
         ContentBlock::Thinking {
             thinking,
             signature,
@@ -535,6 +545,9 @@ pub fn content_from_json(value: &Value) -> Option<ContentBlock> {
                 .and_then(Value::as_str)
                 .map(str::to_string),
         }),
+        "file" => Some(ContentBlock::File {
+            attachment: serde_json::from_value(value.get("attachment")?.clone()).ok()?,
+        }),
         "image" => Some(ContentBlock::Image {
             data: text(value, "data"),
             mime_type: text(value, "mimeType"),
@@ -562,7 +575,7 @@ fn usage_from_json(value: Option<&Value>) -> Usage {
         value
             .and_then(|value| value.get(name))
             .and_then(Value::as_u64)
-            .unwrap_or(0) as u32
+            .unwrap_or(0)
     };
     Usage {
         input: field("input"),

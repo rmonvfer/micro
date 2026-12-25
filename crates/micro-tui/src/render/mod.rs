@@ -50,11 +50,23 @@ fn activity_rows(app: &App) -> u16 {
 /// What this is called on its own first screen.
 const APP_NAME: &str = "micro";
 
-/// Lay the whole interface out on the frame.
-pub fn draw(frame: &mut Frame, app: &mut App) {
-    let area = margin(frame.area(), app.settings().interface_padding);
+/// Post-frame state updates and side effects collected during [`draw`] so rendering stays pure.
+#[derive(Debug, Default)]
+pub struct FrameEffects {
+    /// Where the "jump to bottom" label was drawn, for mouse click hit-testing.
+    pub jump_label: Option<Rect>,
+    /// Where images should be placed over the frame buffer after it flushes.
+    pub placements: Vec<crate::render::pictures::Placement>,
+    /// Selected text extracted from the frame buffer when a clipboard copy is pending.
+    pub pending_copy: Option<String>,
+}
+
+/// Update layout dimensions, transcript cache, search highlights, and background state before a
+/// frame is drawn.
+pub fn prepare_frame(frame_area: Rect, app: &mut App) {
+    app.poll_branch();
+    let area = margin(frame_area, app.settings().interface_padding);
     if area.width == 0 || area.height == 0 {
-        app.set_placements(Vec::new());
         return;
     }
     let theme = app.theme;
@@ -71,6 +83,37 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     app.refresh_lines();
     app.refresh_search();
+}
+
+/// Apply post-frame state updates and side effects (such as clipboard copies) outside [`draw`].
+pub fn apply_frame_effects(app: &mut App, effects: FrameEffects) {
+    app.set_jump_label(effects.jump_label);
+    app.set_placements(effects.placements);
+    if let Some(text) = effects.pending_copy {
+        app.copy_selection(&text);
+    }
+}
+
+/// Largest UTF-8 character boundary in `text` at or before `index`.
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut boundary = index.min(text.len());
+    while boundary > 0 && !text.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    boundary
+}
+
+/// Lay the whole interface out on the frame without mutating [`App`] or running external commands.
+pub fn draw(frame: &mut Frame, app: &App) -> FrameEffects {
+    let area = margin(frame.area(), app.settings().interface_padding);
+    if area.width == 0 || area.height == 0 {
+        return FrameEffects::default();
+    }
+    let theme = app.theme;
+
+    let content_padding = app.settings().content_padding;
+    let chrome = chrome(app, &theme, area.width, area.height);
+    let transcript_rows = area.height.saturating_sub(chrome.rows());
 
     let rows = chrome.stack(Some(area.height as usize)).allocation(0);
     let [transcript_area, _, activity_area, overlay_area, widgets_above_area, editor_area, widgets_below_area, menu_area, status_area] =
@@ -90,7 +133,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         true => draw_jump_label(frame, transcript_area, &theme),
         false => None,
     };
-    app.set_jump_label(jump_label);
     draw_rows(
         frame,
         overlay_area,
@@ -121,7 +163,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 let column = app
                     .editor_component_lines()
                     .get(row)
-                    .map(|line| text_width(&line[..byte]))
+                    .map(|line| text_width(&line[..floor_char_boundary(line, byte)]))
                     .unwrap_or(0);
                 (row, column)
             }),
@@ -157,10 +199,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     draw_status(frame, inset_by(status_area, content_padding), app, &theme);
 
+    let mut pending_copy = None;
     if let Some(selection) = app.selection().copied() {
         if selection.copy_pending.is_some() {
-            let text = selection::extract_text(frame.buffer_mut(), &selection);
-            app.copy_selection(&text);
+            pending_copy = Some(selection::extract_text(frame.buffer_mut(), &selection));
         }
         selection::apply_selection(frame.buffer_mut(), &selection);
     }
@@ -175,7 +217,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let placements = app
         .pictures()
         .placements(transcript_area, first_visible, transcript_area.y);
-    app.set_placements(placements);
+
+    FrameEffects {
+        jump_label,
+        placements,
+        pending_copy,
+    }
 }
 
 /// Columns left for content once both margins are taken off.
@@ -376,7 +423,7 @@ fn set_component_overlay_cursor(frame: &mut Frame, area: Rect, app: &App) {
     };
     let column = lines
         .get(row)
-        .map(|line| text_width(&line[..byte]))
+        .map(|line| text_width(&line[..floor_char_boundary(line, byte)]))
         .unwrap_or(0);
     if row < area.height as usize {
         frame.set_cursor_position((
@@ -927,9 +974,13 @@ mod tests {
                 if show {
                     app.handle(Action::ToggleFocused);
                 }
+                let area = terminal.get_frame().area();
+                prepare_frame(area, &mut app);
+                let mut effects = FrameEffects::default();
                 terminal
-                    .draw(|frame| draw(frame, &mut app))
+                    .draw(|frame| effects = draw(frame, &app))
                     .unwrap_or_else(|error| panic!("{width}x{height} failed: {error}"));
+                apply_frame_effects(&mut app, effects);
             }
         }
     }
@@ -953,7 +1004,7 @@ mod tests {
         app.ask_question(below);
 
         let mut terminal = Terminal::new(TestBackend::new(60, 20)).expect("backend");
-        terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+        render_frame(&mut terminal, &mut app);
         let rows = screen(&terminal);
 
         let above_row = rows
@@ -982,7 +1033,7 @@ mod tests {
         app.ask_question(request);
 
         let mut terminal = Terminal::new(TestBackend::new(60, 20)).expect("backend");
-        terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+        render_frame(&mut terminal, &mut app);
         let rows = screen(&terminal);
 
         assert!(
@@ -1011,7 +1062,7 @@ mod tests {
             let mut app = App::new(&[], TuiOptions::default());
             app.transcript.push_user("something said earlier");
             let mut terminal = Terminal::new(TestBackend::new(60, height)).expect("backend");
-            terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+            render_frame(&mut terminal, &mut app);
             let closed = rules(&terminal);
             assert_eq!(
                 closed, 2,
@@ -1020,7 +1071,7 @@ mod tests {
 
             app.handle(Action::Insert("/".into()));
             assert!(app.menu().is_some(), "typing a slash opens the menu");
-            terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+            render_frame(&mut terminal, &mut app);
             assert_eq!(
                 rules(&terminal),
                 closed,
@@ -1030,6 +1081,16 @@ mod tests {
     }
 
     /// Read the buffer back as rows of text, trailing blanks trimmed.
+    fn render_frame(terminal: &mut Terminal<TestBackend>, app: &mut App) {
+        let area = terminal.get_frame().area();
+        prepare_frame(area, app);
+        let mut effects = FrameEffects::default();
+        terminal
+            .draw(|frame| effects = draw(frame, app))
+            .expect("draws");
+        apply_frame_effects(app, effects);
+    }
+
     fn screen(terminal: &Terminal<TestBackend>) -> Vec<String> {
         let buffer = terminal.backend().buffer();
         (0..buffer.area.height)
@@ -1051,11 +1112,11 @@ mod tests {
             app.transcript.push_user(format!("prompt {index}"));
         }
         let mut terminal = Terminal::new(TestBackend::new(60, 20)).expect("backend");
-        terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+        render_frame(&mut terminal, &mut app);
         assert!(!screen(&terminal).join("\n").contains("Jump to latest"));
 
         app.handle(Action::PageUp);
-        terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+        render_frame(&mut terminal, &mut app);
         let rows = screen(&terminal);
         let row = rows
             .iter()
@@ -1086,7 +1147,7 @@ mod tests {
             options.settings.quiet_startup = quiet;
             let mut app = App::new(&[], options);
             let mut terminal = Terminal::new(TestBackend::new(70, 30)).expect("backend");
-            terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+            render_frame(&mut terminal, &mut app);
             screen(&terminal).join("\n")
         };
 
@@ -1121,7 +1182,7 @@ mod tests {
         );
         let mut terminal = Terminal::new(TestBackend::new(70, 30)).expect("backend");
 
-        terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+        render_frame(&mut terminal, &mut app);
         let closed = screen(&terminal).join("\n");
         assert!(closed.contains("[Skills]"), "{closed}");
         assert!(closed.contains("humanizer, shadcn"), "{closed}");
@@ -1132,7 +1193,7 @@ mod tests {
         assert!(!closed.contains("SKILL.md"), "closed it names, not locates");
 
         app.handle(Action::ToggleFocused);
-        terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+        render_frame(&mut terminal, &mut app);
         let opened = screen(&terminal).join("\n");
         assert!(
             opened.contains("~/.micro/skills/humanizer/SKILL.md"),
@@ -1144,7 +1205,7 @@ mod tests {
         );
 
         app.handle(Action::ToggleFocused);
-        terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+        render_frame(&mut terminal, &mut app);
         assert!(screen(&terminal).join("\n").contains("humanizer, shadcn"));
     }
 
@@ -1338,7 +1399,7 @@ mod tests {
         options.settings.quiet_startup = micro_config::QuietStartup::On;
         let mut app = App::new(&[], options);
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("backend");
-        terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+        render_frame(&mut terminal, &mut app);
         let rows = screen(&terminal);
         let rule = rows
             .iter()
@@ -1364,7 +1425,7 @@ mod tests {
             micro_commands::MessageKind::Info,
         );
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).expect("backend");
-        terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+        render_frame(&mut terminal, &mut app);
         let rows = screen(&terminal);
         println!("{}", rows.join("\n"));
         let at = |needle: &str| rows.iter().position(|row| row.contains(needle));
@@ -1392,7 +1453,7 @@ mod tests {
             app.transcript.push_user(format!("prompt {index}"));
         }
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("backend");
-        terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+        render_frame(&mut terminal, &mut app);
         let latest = screen(&terminal).join("\n");
         assert!(latest.contains("prompt 19"), "{latest}");
         assert!(!latest.contains("█"), "{latest}");
@@ -1400,7 +1461,7 @@ mod tests {
         for _ in 0..10 {
             app.handle(Action::PageUp);
         }
-        terminal.draw(|frame| draw(frame, &mut app)).expect("draws");
+        render_frame(&mut terminal, &mut app);
         let rows = screen(&terminal);
         let at = |needle: &str| rows.iter().position(|row| row.contains(needle));
         let mark = at("█").unwrap_or_else(|| panic!("the mark opens the scrollback: {rows:#?}"));
@@ -1626,7 +1687,7 @@ mod tests {
     /// it.
     fn paint(app: &mut App, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
-        terminal.draw(|frame| draw(frame, app)).expect("draw");
+        render_frame(&mut terminal, app);
         screen(&terminal)
     }
 

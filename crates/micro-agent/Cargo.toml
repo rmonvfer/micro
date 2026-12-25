@@ -19,5 +19,5 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { workspace = true, features = ["png"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

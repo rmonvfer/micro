@@ -1,21 +1,28 @@
 //! Entry point.
 
-use micro_cli::{
-    access, commands, extensions, headless, llama, mcp, model_registry, runtime, sandbox,
-    subcommands, update,
+use micro_cli::{headless, llama, subcommands, update};
+use micro_runtime::{
+    access, attachments, commands, extensions, mcp, model_registry, runtime, sandbox,
 };
 
 use anyhow::Result;
 use clap::Parser;
 use clap::Subcommand;
+use micro_types::ContentBlock;
 use micro_types::Message;
 use micro_types::ThinkingLevel;
 use runtime::Selection;
-use std::path::PathBuf;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use tokio::io::AsyncReadExt as _;
 
 #[derive(Parser)]
 #[command(name = "micro", version, about = "A small coding agent")]
 struct Cli {
+    /// Write a saved JSONL conversation as HTML and exit.
+    #[arg(long, value_name = "SESSION_JSONL")]
+    export: Option<PathBuf>,
+
     /// The prompt to run.
     prompt: Vec<String>,
 
@@ -25,6 +32,14 @@ struct Cli {
     /// Run the prompt and exit instead of opening the interface.
     #[arg(short = 'p', long)]
     print: bool,
+
+    /// Choose terminal text, JSONL events, or RPC.
+    #[arg(long, value_enum, conflicts_with_all = ["json", "rpc"])]
+    mode: Option<OutputMode>,
+
+    /// Run one prompt and write JSONL agent events to stdout.
+    #[arg(long, conflicts_with_all = ["print", "rpc"])]
+    json: bool,
 
     /// Take commands as JSON lines on stdin and answer on stdout, with no interface.
     #[arg(long, conflicts_with = "print")]
@@ -46,6 +61,14 @@ struct Cli {
     #[arg(short = 'C', long, default_value = ".")]
     cwd: PathBuf,
 
+    /// Keep the conversation in memory without saving a session log.
+    #[arg(long, global = true, conflicts_with = "session_dir")]
+    no_session: bool,
+
+    /// Store and find sessions under this directory for this invocation.
+    #[arg(long, global = true)]
+    session_dir: Option<PathBuf>,
+
     /// Resume a saved session by id, or choose one when no id is given.
     #[arg(
         short = 'r',
@@ -55,6 +78,14 @@ struct Cli {
         default_missing_value = ""
     )]
     resume: Option<String>,
+
+    /// Open a session by ID, unique ID prefix, or JSONL path.
+    #[arg(long, conflicts_with_all = ["resume", "continue_latest", "session_id", "fork"])]
+    session: Option<String>,
+
+    /// Copy a saved session into a fresh session in this workspace.
+    #[arg(long, conflicts_with_all = ["resume", "continue_latest", "session_id"])]
+    fork: Option<String>,
 
     /// Resume the most recent session for this workspace.
     #[arg(long = "continue", conflicts_with = "resume")]
@@ -146,8 +177,17 @@ struct Cli {
     config_override: Vec<String>,
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum OutputMode {
+    Text,
+    Json,
+    Rpc,
+}
+
 #[derive(Subcommand)]
 enum Command {
+    /// Open the desktop app (macOS).
+    App,
     /// Manage provider credentials.
     Auth {
         #[command(subcommand)]
@@ -492,18 +532,6 @@ fn parse_tui_mode(value: &str) -> Result<micro_config::TuiMode, String> {
     }
 }
 
-fn thinking_from_settings(level: micro_config::Thinking) -> ThinkingLevel {
-    match level {
-        micro_config::Thinking::Off => ThinkingLevel::Off,
-        micro_config::Thinking::Minimal => ThinkingLevel::Minimal,
-        micro_config::Thinking::Low => ThinkingLevel::Low,
-        micro_config::Thinking::Medium => ThinkingLevel::Medium,
-        micro_config::Thinking::High => ThinkingLevel::High,
-        micro_config::Thinking::XHigh => ThinkingLevel::XHigh,
-        micro_config::Thinking::Max => ThinkingLevel::Max,
-    }
-}
-
 fn parse_thinking(value: &str) -> Result<ThinkingLevel, String> {
     match value {
         "off" => Ok(ThinkingLevel::Off),
@@ -513,7 +541,10 @@ fn parse_thinking(value: &str) -> Result<ThinkingLevel, String> {
         "high" => Ok(ThinkingLevel::High),
         "xhigh" => Ok(ThinkingLevel::XHigh),
         "max" => Ok(ThinkingLevel::Max),
-        other => Err(format!("unknown thinking level: {other}; expected off, minimal, low, medium, high, xhigh, or max")),
+        "ultra" => Ok(ThinkingLevel::Ultra),
+        other => Err(format!(
+            "unknown thinking level: {other}; expected off, minimal, low, medium, high, xhigh, max, or ultra"
+        )),
     }
 }
 
@@ -561,34 +592,59 @@ fn own_flags(arguments: &[String]) -> (Vec<String>, Vec<String>) {
     (switches, valued)
 }
 
+#[derive(Debug)]
+struct ExitWithCode(i32);
+
+impl std::fmt::Display for ExitWithCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "exit code {}", self.0)
+    }
+}
+
+impl std::error::Error for ExitWithCode {}
+
 /// What a user settled once and left alone.
-fn settled(cli: &Cli) -> micro_config::Settings {
-    let mut settings = micro_config::Config::load_with(&cli.config_override)
-        .and_then(|config| {
+fn settled(cli: &Cli) -> Result<micro_config::Settings> {
+    let mut settings =
+        match micro_config::Config::load_with(&cli.config_override).and_then(|config| {
             config.resolve_from_env(&micro_config::Overrides {
                 model: cli.model.clone(),
                 provider: cli.provider.clone(),
                 theme: cli.theme.clone(),
                 ..micro_config::Overrides::default()
             })
-        })
-        .unwrap_or_else(|error| {
-            if matches!(error, micro_config::ConfigError::Override { .. }) {
-                eprintln!("micro: {error}");
-                std::process::exit(2);
+        }) {
+            Ok(settings) => settings,
+            Err(error) => {
+                if matches!(error, micro_config::ConfigError::Override { .. }) {
+                    eprintln!("micro: {error}");
+                    return Err(anyhow::Error::new(ExitWithCode(2)));
+                }
+                eprintln!("note: {error}; using defaults");
+                micro_config::Settings::default()
             }
-            eprintln!("note: {error}; using defaults");
-            micro_config::Settings::default()
-        });
+        };
 
     if let Some(budget) = cli.budget {
         settings.budget = budget.max(0.0);
     }
-    settings
+    Ok(settings)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
+    match entry() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            if let Some(code) = error.downcast_ref::<ExitWithCode>() {
+                return std::process::ExitCode::from((code.0 & 0xff) as u8);
+            }
+            eprintln!("Error: {error:?}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn entry() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         let mut arguments = std::env::args();
@@ -599,21 +655,88 @@ async fn main() -> Result<()> {
     }
 
     let arguments: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "macos")]
+    let arguments = {
+        let mut arguments = arguments;
+        if arguments.len() == 1
+            && std::env::current_exe().is_ok_and(|path| path.ends_with("Contents/MacOS/micro-app"))
+        {
+            arguments.push("app".to_string());
+        }
+        arguments
+    };
     let (switches, valued) = own_flags(&arguments);
     let (mine, given) = micro_extensions::split_unknown(
         arguments,
         &switches.iter().map(String::as_str).collect::<Vec<_>>(),
         &valued.iter().map(String::as_str).collect::<Vec<_>>(),
     );
-    let cli = Cli::parse_from(mine);
-    micro_config::apply_http_proxy(
-        micro_config::Config::load()
-            .ok()
-            .and_then(|config| config.http_proxy)
-            .as_deref(),
-    );
+    let mut cli = Cli::parse_from(mine);
+    if cli.no_session
+        && (cli.resume.is_some()
+            || cli.continue_latest
+            || cli.session.is_some()
+            || cli.session_id.is_some()
+            || cli.fork.is_some())
+    {
+        anyhow::bail!("--no-session cannot open or fork a saved session");
+    }
+    match cli.mode {
+        Some(OutputMode::Json) => cli.json = true,
+        Some(OutputMode::Rpc) if cli.print => {
+            anyhow::bail!("--mode rpc cannot be used with --print")
+        }
+        Some(OutputMode::Rpc) => cli.rpc = true,
+        Some(OutputMode::Text) | None => {}
+    }
+    match micro_config::Config::load_with(&cli.config_override) {
+        Ok(config) => micro_config::apply_http_proxy(config.http_proxy.as_deref()),
+        Err(error @ micro_config::ConfigError::Override { .. }) => {
+            eprintln!("micro: {error}");
+            return Err(anyhow::Error::new(ExitWithCode(2)));
+        }
+        Err(_) => {}
+    }
 
+    if matches!(cli.command, Some(Command::App)) {
+        #[cfg(target_os = "macos")]
+        {
+            return launch_desktop_app(&cli);
+        }
+        #[cfg(not(target_os = "macos"))]
+        anyhow::bail!("The desktop app is available on macOS");
+    }
+
+    run(cli, given)
+}
+
+#[cfg(target_os = "macos")]
+fn launch_desktop_app(cli: &Cli) -> Result<()> {
+    let sibling = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("micro-app")))
+        .filter(|path| path.is_file());
+    let binary = sibling.unwrap_or_else(|| PathBuf::from("micro-app"));
+    let mut command = std::process::Command::new(&binary);
+    if let Some(dir) = &cli.session_dir {
+        command.arg("--session-dir").arg(dir);
+    }
+    let status = command.status().map_err(|error| {
+        anyhow::anyhow!(
+            "Could not launch `{}` ({error}). Build or run it with `cargo run -p micro-app`.",
+            binary.display()
+        )
+    })?;
+    if !status.success() {
+        return Err(anyhow::Error::new(ExitWithCode(status.code().unwrap_or(1))));
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
     match &cli.command {
+        Some(Command::App) => unreachable!("the desktop app runs on the main thread"),
         Some(Command::Auth { action }) => {
             return match action {
                 AuthAction::Login { provider, method } => {
@@ -636,7 +759,11 @@ async fn main() -> Result<()> {
                         },
                     )
                     .await;
-                    std::process::exit(code)
+                    if code == 0 {
+                        Ok(())
+                    } else {
+                        Err(anyhow::Error::new(ExitWithCode(code)))
+                    }
                 }
                 AuthAction::PrintApiKey { target } => {
                     subcommands::auth_print_api_key(&target.target()).await
@@ -645,10 +772,10 @@ async fn main() -> Result<()> {
                     subcommands::auth_print_bearer_token(&target.target(), min_expiry.as_deref())
                         .await
                 }
-            }
+            };
         }
         Some(Command::Models { query, live, kind }) => {
-            return subcommands::models(query.as_deref(), *live, kind).await
+            return subcommands::models(query.as_deref(), *live, kind).await;
         }
         Some(Command::Llama { action }) => {
             return match action {
@@ -673,7 +800,10 @@ async fn main() -> Result<()> {
             let root = runtime::workspace(&cli.cwd)?;
             return subcommands::remove(source, *local, &root).await;
         }
-        Some(Command::List) => return subcommands::list_packages().await,
+        Some(Command::List) => {
+            let root = runtime::workspace(&cli.cwd)?;
+            return subcommands::list_packages(&root).await;
+        }
         Some(Command::Sessions { action }) => {
             let root = runtime::workspace(&cli.cwd)?;
             return match action {
@@ -690,11 +820,11 @@ async fn main() -> Result<()> {
             return subcommands::bill(session, *diff).await;
         }
         Some(Command::WhyMiss { session, turn }) => {
-            return subcommands::why_miss(session, *turn).await
+            return subcommands::why_miss(session, *turn).await;
         }
         Some(Command::Sandbox { action }) => {
             let root = runtime::workspace(&cli.cwd)?;
-            let settings = settled(&cli);
+            let settings = settled(&cli)?;
             return match action {
                 SandboxAction::Try { sandbox, command } => {
                     sandbox::try_command(&root, sandbox.as_deref(), &settings, command).await
@@ -723,7 +853,13 @@ async fn main() -> Result<()> {
                     mcp::add(&root, &add.name, add.local, &options).await
                 }
                 McpAction::Remove { name, local } => mcp::remove(&root, name, *local).await,
-                McpAction::List { json } => mcp::list(&root, *json).await,
+                McpAction::List { json } => {
+                    if mcp::list(&root, *json).await? {
+                        Ok(())
+                    } else {
+                        Err(anyhow::Error::new(ExitWithCode(1)))
+                    }
+                }
                 McpAction::Login { name, timeout } => mcp::login(&root, name, *timeout).await,
                 McpAction::Logout { name } => mcp::logout(&root, name).await,
             };
@@ -754,39 +890,75 @@ async fn main() -> Result<()> {
     }
 
     let root = runtime::workspace(&cli.cwd)?;
-    let settings = settled(&cli);
+    if let Some(source) = cli.export.as_deref() {
+        let source = root.join(source);
+        let target = match cli.prompt.as_slice() {
+            [] => source.with_extension("html"),
+            [output] => root.join(output),
+            _ => anyhow::bail!("--export takes at most one output path"),
+        };
+        if target
+            .extension()
+            .is_none_or(|extension| extension != "html")
+        {
+            anyhow::bail!("--export output must have an .html extension");
+        }
+        micro_session::export_html_file(&source, &target).await?;
+        println!("{}", target.display());
+        return Ok(());
+    }
+    if !cli.rpc && !cli.json && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+    {
+        cli.print = true;
+    }
+    let settings = settled(&cli)?;
 
     let arguments: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    if let Some(launcher) = update::automatic(
-        &arguments,
-        settings.auto_update,
-        settings.update_check_interval_hours,
-    )
-    .await
+    if !(cli.print || cli.json || cli.rpc)
+        && let Some(launcher) = update::automatic(
+            &arguments,
+            settings.auto_update,
+            settings.update_check_interval_hours,
+        )
+        .await
     {
-        std::process::exit(update::restart(&launcher, &arguments[1..])?);
+        let code = update::restart(&launcher, &arguments[1..])?;
+        return if code == 0 {
+            Ok(())
+        } else {
+            Err(anyhow::Error::new(ExitWithCode(code)))
+        };
     }
 
-    let (asker, questions) = match cli.print || cli.rpc {
+    let (prompt, opening_images) = if cli.rpc {
+        if cli.prompt.iter().any(|arg| arg.starts_with('@')) {
+            anyhow::bail!("RPC takes attachments on its input stream");
+        }
+        (String::new(), Vec::new())
+    } else {
+        initial_prompt(&root, &cli.prompt).await?
+    };
+    let has_ui = !(cli.print || cli.json || cli.rpc);
+    let (asker, questions) = match !has_ui {
         true => (None, None),
         false => {
-            let (asker, requests) = micro_tui::ui_channel();
+            let (asker, requests) = micro_commands::ui::ui_channel();
             (Some(asker), Some(requests))
         }
     };
 
-    let (terminal_input_asker, terminal_input_asks) = match cli.print || cli.rpc {
+    let (terminal_input_asker, terminal_input_asks) = match !has_ui {
         true => (None, None),
         false => {
-            let (asker, asks) = micro_tui::terminal_input_channel();
+            let (asker, asks) = micro_commands::ui::terminal_input_channel();
             (Some(asker), Some(asks))
         }
     };
 
-    let (host_asker, host_asks) = match cli.print || cli.rpc {
+    let (host_asker, host_asks) = match !has_ui {
         true => (None, None),
         false => {
-            let (asker, asks) = micro_tui::host_ask_channel();
+            let (asker, asks) = micro_commands::ui::host_ask_channel();
             (Some(asker), Some(asks))
         }
     };
@@ -799,10 +971,9 @@ async fn main() -> Result<()> {
         prompt_templates: cli.prompt_templates.clone(),
         no_prompt_templates: cli.no_prompt_templates,
         no_context_files: cli.no_context_files,
+        ..Default::default()
     };
-    let thinking = cli
-        .thinking
-        .unwrap_or_else(|| thinking_from_settings(settings.thinking));
+    let thinking = cli.thinking.unwrap_or(settings.thinking);
     let selection = Selection {
         resources: resources.clone(),
         model: settings.model.clone(),
@@ -812,23 +983,34 @@ async fn main() -> Result<()> {
         exclude_tools: cli.exclude_tools.clone(),
     };
 
+    let sessions = session_store(&cli)?;
     let opening = runtime::Opening {
-        resume: match (&cli.resume, cli.continue_latest) {
+        child_agents: false,
+        task_checklists: false,
+        device_access: None,
+        questionnaire: None,
+        browser: None,
+        store: Some(sessions.clone()),
+        fork: cli.fork.clone(),
+        resume: match (
+            cli.session.as_ref().or(cli.resume.as_ref()),
+            cli.continue_latest,
+        ) {
             // A bare `--resume` opens the session selector once the interface is up.
             (Some(id), _) if id.is_empty() => None,
             (Some(id), _) => Some(id.clone()),
-            (None, true) => Some(subcommands::latest_session(&root).await?),
+            (None, true) => Some(subcommands::latest_session(&sessions, &root).await?),
             (None, false) => None,
         },
         session_id: cli.session_id.clone(),
         name: cli.name.clone(),
+        hosts: None,
     };
 
-    let has_ui = !cli.print && !cli.rpc;
-
-    let mode = match (cli.rpc, cli.print) {
-        (true, _) => "rpc",
-        (_, true) => "print",
+    let mode = match (cli.rpc, cli.print, cli.json) {
+        (true, _, _) => "rpc",
+        (_, true, _) => "print",
+        (_, _, true) => "json",
         _ => "tui",
     };
     let told = match (cli.approve, cli.no_approve) {
@@ -977,16 +1159,14 @@ async fn main() -> Result<()> {
 
     let session = std::sync::Arc::clone(&built.session);
     let writer = runtime::persist(built.session, built.recorder);
+    built.commands.set_flusher(writer.flusher());
     let forwarder = built.forwarder;
-    let prompt = cli.prompt.join(" ");
 
     if cli.rpc {
-        let mut rpc = micro_rpc::Rpc::new(
-            built.agent,
-            session,
-            micro_models::Catalog::load().unwrap_or_else(|_| micro_models::Catalog::bundled()),
-            root.clone(),
-        );
+        let catalog = built.commands.catalog().clone();
+        let mut rpc = micro_rpc::Rpc::new(built.agent, session, catalog, root.clone())
+            .with_session_store(sessions)
+            .with_prompt_resources(built.commands);
         let outcome = rpc
             .run(tokio::io::stdin(), tokio::io::stdout())
             .await
@@ -999,12 +1179,19 @@ async fn main() -> Result<()> {
         return outcome;
     }
 
-    let result = if cli.print {
+    let result = if cli.print || cli.json {
         for warning in &built.warnings {
             eprintln!("note: {warning}");
         }
-        if prompt.trim().is_empty() {
-            anyhow::bail!("--print needs a prompt");
+        if prompt.trim().is_empty() && opening_images.is_empty() {
+            drop(built.agent);
+            finish_forwarder(forwarder).await;
+            writer.finish().await;
+            shut_down_extensions(extensions).await;
+            anyhow::bail!(
+                "{} needs a prompt",
+                if cli.json { "--json" } else { "--print" }
+            );
         }
 
         if let Some(notice) = &built.notice {
@@ -1026,51 +1213,41 @@ async fn main() -> Result<()> {
             }
         };
 
-        match run_command_headlessly(&mut built.commands, &prompt).await {
-            Some(said) => {
+        let action = run_command_headlessly(&mut built.commands, &prompt).await;
+        match action {
+            Some(HeadlessCommand::Notice { text, failed }) => {
                 drop(built.agent);
-                if said.failed {
-                    writer.finish().await;
-                    finish_forwarder(forwarder).await;
-                    shut_down_extensions(extensions).await;
-                    anyhow::bail!("{}", said.text);
+                if failed {
+                    Err(anyhow::anyhow!("{text}"))
+                } else if cli.json {
+                    headless::write_json(&serde_json::json!({
+                        "type": "command_result",
+                        "text": text,
+                    }))
+                } else {
+                    println!("{text}");
+                    Ok(())
                 }
-                println!("{}", said.text);
-                Ok(())
             }
-            None => headless::run(built.agent, Message::user(prompt), cli.quiet).await,
+            action => {
+                let prompt = match action {
+                    Some(HeadlessCommand::Send(expanded)) => expanded,
+                    _ => prompt,
+                };
+                let mut content = opening_images;
+                content.push(ContentBlock::text(prompt));
+                let message = Message::User {
+                    content,
+                    timestamp: micro_types::now_ms(),
+                };
+                headless::run(built.agent, message, cli.quiet, cli.json).await
+            }
         }
     } else {
+        micro_tui::Theme::load_package_themes(&built.theme_paths);
         let initial_observability =
-            micro_tui::Commands::session_observability(&mut built.commands).await;
-        let mut command_menu = built
-            .extensions
-            .as_ref()
-            .map(|host| {
-                host.loaded()
-                    .extensions
-                    .iter()
-                    .flat_map(|extension| extension.commands.iter())
-                    .map(|command| micro_tui::MenuItem {
-                        value: command.name.clone(),
-                        description: command.description.clone(),
-                        raw: None,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for skill in &built.skills {
-            if micro_commands::find(&skill.name).is_none()
-                && !command_menu.iter().any(|item| item.value == skill.name)
-            {
-                command_menu.push(micro_tui::MenuItem {
-                    value: skill.name.clone(),
-                    description: format!("skill — {}", skill.description),
-                    raw: None,
-                });
-            }
-        }
-
+            micro_commands::host::Commands::session_observability(&mut built.commands).await;
+        let command_menu = built.commands.command_menu();
         let options = micro_tui::TuiOptions {
             cwd: root.clone(),
             model: built.model.qualified_id(),
@@ -1092,7 +1269,11 @@ async fn main() -> Result<()> {
                 .resume
                 .as_deref()
                 .filter(|id| id.is_empty())
-                .map(|_| "/resume".to_string()),
+                .map(|_| "/resume".to_string())
+                .or_else(|| {
+                    (!prompt.trim().is_empty() || !opening_images.is_empty()).then_some(prompt)
+                }),
+            opening_images,
             notice: match (built.notice, built.warnings.join("\n")) {
                 (notice, said) if said.is_empty() => notice,
                 (None, said) => Some(said),
@@ -1122,7 +1303,7 @@ async fn main() -> Result<()> {
 
     finish_forwarder(forwarder).await;
     writer.finish().await;
-    if !cli.print && result.is_ok() {
+    if has_ui && result.is_ok() {
         let held = session.lock().await;
         if held.is_saved() {
             say_how_to_resume(held.id());
@@ -1130,6 +1311,74 @@ async fn main() -> Result<()> {
     }
     shut_down_extensions(extensions).await;
     result
+}
+
+async fn initial_prompt(root: &Path, arguments: &[String]) -> Result<(String, Vec<ContentBlock>)> {
+    use anyhow::Context as _;
+
+    let mut parts = Vec::new();
+    if !std::io::stdin().is_terminal() {
+        let mut piped = String::new();
+        tokio::io::stdin()
+            .read_to_string(&mut piped)
+            .await
+            .context("cannot read the piped prompt")?;
+        if !piped.is_empty() {
+            parts.push(piped);
+        }
+    }
+
+    let mut text = Vec::new();
+    let mut images = Vec::new();
+    for argument in arguments {
+        let Some(file) = argument.strip_prefix('@').filter(|file| !file.is_empty()) else {
+            text.push(argument.as_str());
+            continue;
+        };
+        let path = root.join(file);
+        let source = tokio::fs::File::open(&path)
+            .await
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        if let Some(mime) = attachments::mime_for_path(&path) {
+            let mut data = Vec::new();
+            source
+                .take(attachments::MAX_SOURCE_BYTES as u64 + 1)
+                .read_to_end(&mut data)
+                .await?;
+            let image = tokio::task::spawn_blocking(move || attachments::prepare(&data, mime))
+                .await?
+                .map_err(|error| anyhow::anyhow!("{}: {}", path.display(), error.message()))?;
+            images.push(ContentBlock::Image {
+                data: image.data,
+                mime_type: image.mime_type,
+            });
+        } else {
+            let mut data = String::new();
+            source
+                .take(attachments::MAX_SOURCE_BYTES as u64 + 1)
+                .read_to_string(&mut data)
+                .await
+                .with_context(|| format!("cannot read {} as UTF-8", path.display()))?;
+            if data.len() > attachments::MAX_SOURCE_BYTES {
+                anyhow::bail!("{} exceeds the attachment size limit", path.display());
+            }
+            parts.push(format!("Attached file {file}:\n{data}"));
+        }
+    }
+    if !text.is_empty() {
+        parts.push(text.join(" "));
+    }
+    Ok((parts.join("\n\n"), images))
+}
+
+fn session_store(cli: &Cli) -> Result<micro_session::SessionStore> {
+    Ok(if cli.no_session {
+        micro_session::SessionStore::in_memory()
+    } else if let Some(directory) = &cli.session_dir {
+        micro_session::SessionStore::new(std::path::absolute(directory)?)
+    } else {
+        micro_session::SessionStore::from_env()?
+    })
 }
 
 /// Leave the line that brings this conversation back.
@@ -1152,7 +1401,7 @@ async fn shut_down_extensions(extensions: Option<std::sync::Arc<micro_extensions
 /// Let lifecycle notifications already sent by the agent reach observers without allowing a
 /// stopped observer to hold process shutdown open indefinitely.
 async fn finish_forwarder(mut forwarder: tokio::task::JoinHandle<()>) {
-    if tokio::time::timeout(std::time::Duration::from_secs(2), &mut forwarder)
+    if tokio::time::timeout(std::time::Duration::from_secs(5), &mut forwarder)
         .await
         .is_err()
     {
@@ -1162,14 +1411,13 @@ async fn finish_forwarder(mut forwarder: tokio::task::JoinHandle<()>) {
 }
 
 /// Run a slash command with nobody watching, and say what it printed.
-use micro_tui::Commands as _;
+use micro_commands::host::Commands as _;
 
 /// What a headless slash command answered, and whether it should end the run the way an uncaught
 /// error would.
-struct HeadlessCommand {
-    text: String,
-    /// Set for a command that answered by erroring.
-    failed: bool,
+enum HeadlessCommand {
+    Send(String),
+    Notice { text: String, failed: bool },
 }
 
 async fn run_command_headlessly(
@@ -1181,29 +1429,37 @@ async fn run_command_headlessly(
         return None;
     }
 
-    let state = micro_tui::ConversationState {
+    let state = micro_commands::host::ConversationState {
         message_count: 0,
         usage: micro_types::Usage::default(),
     };
     let outcome = commands.dispatch(line, state).await?;
+    if let micro_commands::CommandOutcome::Send { prompt } = outcome {
+        return Some(HeadlessCommand::Send(prompt));
+    }
     if let Some(text) = outcome.text() {
-        return Some(HeadlessCommand {
+        return Some(HeadlessCommand::Notice {
             text: text.to_string(),
             failed: outcome.is_error(),
         });
     }
 
     let note = match commands.apply(outcome).await {
-        micro_tui::Applied::Note { text, .. } => Some(text),
-        micro_tui::Applied::Conversation { note, .. } => note,
-        micro_tui::Applied::SystemPrompt { note, .. } => note,
-        micro_tui::Applied::Model { note, .. } => note,
-        micro_tui::Applied::RunGrantedCommand { command } => {
+        micro_commands::host::Applied::Note { text, kind } => {
+            return Some(HeadlessCommand::Notice {
+                text,
+                failed: kind == micro_commands::MessageKind::Error,
+            });
+        }
+        micro_commands::host::Applied::Conversation { note, .. } => note,
+        micro_commands::host::Applied::SystemPrompt { note, .. } => note,
+        micro_commands::host::Applied::Model { note, .. } => note,
+        micro_commands::host::Applied::RunGrantedCommand { command } => {
             Some(format!("Approved command: {command}"))
         }
-        micro_tui::Applied::Nothing => None,
+        micro_commands::host::Applied::Nothing => None,
     };
-    note.map(|text| HeadlessCommand {
+    note.map(|text| HeadlessCommand::Notice {
         text,
         failed: false,
     })

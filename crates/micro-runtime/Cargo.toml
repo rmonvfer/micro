@@ -1,0 +1,48 @@
+[package]
+name = "micro-runtime"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+micro-agent = { workspace = true }
+micro-auth = { workspace = true }
+micro-codemode = { workspace = true }
+micro-commands = { workspace = true }
+micro-config = { workspace = true }
+micro-context = { workspace = true }
+micro-device = { workspace = true }
+micro-dirs = { workspace = true }
+micro-extensions = { workspace = true }
+micro-mcp = { workspace = true }
+micro-models = { workspace = true }
+micro-plugin = { workspace = true }
+micro-prompts = { workspace = true }
+micro-provider = { workspace = true }
+micro-remote = { workspace = true }
+micro-rpc = { workspace = true }
+micro-sandbox = { workspace = true }
+micro-session = { workspace = true }
+micro-skills = { workspace = true }
+micro-tools = { workspace = true }
+micro-types = { workspace = true }
+micro-ui-core = { workspace = true }
+
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+crc32fast = { workspace = true }
+flate2 = { workspace = true }
+futures = { workspace = true }
+libc = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+micro-testkit = { workspace = true }

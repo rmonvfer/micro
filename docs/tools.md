@@ -25,6 +25,20 @@ Reading a PNG, JPEG, GIF, WebP, or BMP hands the picture to the model rather tha
 
 Interactive sessions may also expose `request_sandbox_access`. After a denial, the model can ask for network access or temporary-directory writes for one exact command or the rest of the session. Noninteractive modes do not provide this tool because they cannot show its approval dialog.
 
+## Host and mode-specific tools
+
+Depending on the active frontend and session configuration, the runtime may also wire these built-in host tools:
+
+| Tool              | Purpose                                                               | Precondition |
+| ----------------- | --------------------------------------------------------------------- | ------------ |
+| `subagent`        | Delegate a bounded task to a child agent session.                     | Enabled when child agents are allowed and the session is persistent (not `--no-session`). |
+| `browser`         | Inspect and interact with an embedded or attached browser session.    | Enabled when the active frontend supplies a browser channel (such as `micro app`). |
+| `device`          | Inspect and drive connected iOS simulators or Android devices.        | Enabled when the active frontend provides device access alongside task checklists. |
+| `ask_user`        | Ask the user structured questions and return their selections.        | Enabled in interactive frontends that provide a questionnaire UI. |
+| `update_plan`     | Maintain a structured step-by-step task checklist for the session.    | Enabled when the active frontend supports task checklists. |
+| `propose_plan`    | Present an implementation plan for user review before execution.      | Enabled when the active frontend supports task checklists. |
+| `read_attachment` | Read files or images attached to a desktop session.                   | Enabled on macOS in `gui` and `harness` modes. |
+
 Tool output longer than 30,000 characters is truncated in the middle before it is returned to the model. When `bash` output is truncated, its full output is saved to a private `micro-bash-*.log` file in the temporary directory and the result ends with `[Output truncated. Full output: <path>]`, so the model can read or search the omitted part.
 
 ## Select tools

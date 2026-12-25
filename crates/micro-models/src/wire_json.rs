@@ -16,6 +16,7 @@ pub fn wire_api_name(api: WireApi) -> &'static str {
         WireApi::GoogleVertex => "google-vertex",
         WireApi::BedrockConverseStream => "bedrock-converse-stream",
         WireApi::OpenrouterImages => "openrouter-images",
+        WireApi::OpenrouterImageGenerations => "openrouter-image-generations",
         WireApi::TypesafeSystemOne => "typesafe-system-one",
         WireApi::CloudflareWorkersAiSystemOne => "cloudflare-workers-ai-system-one",
         WireApi::LlamaCppClassify => "llama-cpp-classify",

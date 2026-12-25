@@ -90,11 +90,16 @@ impl ProviderSummarizer {
 
 #[async_trait]
 impl Summarizer for ProviderSummarizer {
-    async fn summarize(&self, messages: &[Message]) -> Result<Summary> {
+    async fn summarize(&self, messages: &[Message], instructions: Option<&str>) -> Result<Summary> {
         let transcript = micro_context::render_transcript(messages);
+        let mut prompt = format!("{transcript}\n{COMPACTION_PROMPT}");
+        if let Some(instructions) = instructions.map(str::trim).filter(|text| !text.is_empty()) {
+            prompt.push_str("\n\nAdditional user instructions for this summary:\n");
+            prompt.push_str(instructions);
+        }
         let context = Context {
             system_prompt: None,
-            messages: vec![Message::user(format!("{transcript}\n{COMPACTION_PROMPT}"))],
+            messages: vec![Message::user(prompt)],
             tools: Vec::new(),
             headers: Vec::new(),
             cache_key: self.cache_key.clone(),

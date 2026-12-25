@@ -28,7 +28,7 @@ Disable instruction discovery for one run with:
 micro --no-context-files
 ```
 
-`/reload` reads instruction files and skill metadata again using the saved project-trust decision. Run-only approval from `--approve` is not retained for reload, and skill slash commands remain the set registered at startup. Restart micro after adding or removing a slash-invokable skill. The resulting prompt-prefix change is recorded in the session ledger.
+`/reload` reads instruction files, skills, and prompt templates again and refreshes the terminal and desktop slash menus. Project resources use the saved trust decision. The resulting prompt-prefix change is recorded in the session ledger.
 
 ## System prompts
 

@@ -303,7 +303,7 @@ impl<'a> Footer<'a> {
             None => "?".to_string(),
         };
         let reading = match detail < Detail::NoWindow {
-            true => format!("{share}/{}", format_tokens(self.context_window)),
+            true => format!("{share}/{}", format_tokens(u64::from(self.context_window))),
             false => share,
         };
 
@@ -415,11 +415,11 @@ fn context_percent(usage: &Usage, window: u32) -> Option<f64> {
 }
 
 /// Token counts, shortened so the footer stays one line.
-pub fn format_tokens(count: u32) -> String {
+pub fn format_tokens(count: u64) -> String {
     match count {
         0..=999 => count.to_string(),
         1_000..=9_999 => format!("{:.1}k", count as f64 / 1_000.0),
-        10_000..=999_999 => format!("{}k", (count as f64 / 1_000.0).round() as u32),
+        10_000..=999_999 => format!("{}k", (count as f64 / 1_000.0).round() as u64),
         _ => format!("{:.1}M", count as f64 / 1_000_000.0),
     }
 }
@@ -434,15 +434,8 @@ pub fn format_elapsed(elapsed: Duration) -> String {
 
 /// Replace the home prefix with `~` so a deep path still fits.
 pub fn shorten_home(path: &str) -> String {
-    let Some(home) = std::env::var_os("HOME") else {
-        return path.to_string();
-    };
-    let home = home.to_string_lossy();
-    let home = home.strip_suffix('/').unwrap_or(home.as_ref());
-    match path.strip_prefix(home) {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
-        _ => path.to_string(),
-    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    micro_text::shorten_home(std::path::Path::new(path), home.as_deref())
 }
 
 /// `text` shortened to `width` columns by cutting from the front, marking the cut with an
@@ -539,7 +532,7 @@ mod tests {
         }
     }
 
-    fn usage(input: u32, output: u32, cache_read: u32, cache_write: u32) -> Usage {
+    fn usage(input: u64, output: u64, cache_read: u64, cache_write: u64) -> Usage {
         Usage {
             input,
             output,
@@ -663,7 +656,7 @@ mod tests {
     #[test]
     fn the_context_reading_warns_as_the_window_fills() {
         let theme = Theme::dark();
-        let color = |used: u32| {
+        let color = |used: u64| {
             Footer {
                 last: usage(used, 0, 0, 0),
                 ..footer()

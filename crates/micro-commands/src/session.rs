@@ -357,9 +357,9 @@ pub(crate) async fn info(context: &CommandContext<'_>) -> CommandOutcome {
 
     let usage = context.usage;
     out.push_str("\nTokens\n");
-    out.push_str(&format!("Input: {}\n", thousands(usage.input as u64)));
-    let read_from_cache = usage.cache_read as u64;
-    let billed_input = usage.input as u64 + read_from_cache;
+    out.push_str(&format!("Input: {}\n", thousands(usage.input)));
+    let read_from_cache = usage.cache_read;
+    let billed_input = usage.input + read_from_cache;
     if read_from_cache > 0 {
         let share = (read_from_cache as f64 / billed_input.max(1) as f64) * 100.0;
         out.push_str(&format!(
@@ -368,15 +368,12 @@ pub(crate) async fn info(context: &CommandContext<'_>) -> CommandOutcome {
         ));
         out.push_str(&format!(
             "  Uncached: {} ({} written to cache)\n",
-            thousands(usage.input as u64),
-            thousands(usage.cache_write as u64)
+            thousands(usage.input),
+            thousands(usage.cache_write)
         ));
     }
-    out.push_str(&format!("Output: {}\n", thousands(usage.output as u64)));
-    out.push_str(&format!(
-        "Total: {}\n",
-        thousands(usage.total_tokens() as u64)
-    ));
+    out.push_str(&format!("Output: {}\n", thousands(usage.output)));
+    out.push_str(&format!("Total: {}\n", thousands(usage.total_tokens())));
 
     if let Some(warming) = &context.cache_warming {
         out.push_str("\nCache Warming\n");
@@ -406,12 +403,7 @@ pub(crate) async fn info(context: &CommandContext<'_>) -> CommandOutcome {
             }
         }
     } else if let Some(model) = context.model {
-        let spent = model
-            .price(
-                micro_models::TokenUsage::new(usage.input as u64, usage.output as u64)
-                    .with_cache(usage.cache_read as u64, usage.cache_write as u64),
-            )
-            .total();
+        let spent = model.price(usage).total();
         if spent > 0.0 {
             out.push_str("\nCost\n");
             out.push_str(&format!("Total: ${spent:.3}\n"));

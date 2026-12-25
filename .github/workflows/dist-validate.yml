@@ -8,10 +8,9 @@ on:
       - "Cargo.lock"
       - "Cargo.toml"
       - "LICENSE"
-      - "crates/micro-cli/**"
-      - "crates/micro-sandbox/LICENSE"
-      - "crates/micro-sandbox/NOTICE"
+      - "crates/**"
       - "scripts/install.sh"
+      - "scripts/stage-dist.sh"
       - ".github/workflows/release.yml"
       - ".github/workflows/dist-validate.yml"
 
@@ -33,24 +32,15 @@ jobs:
             target: linux-arm64
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        if: runner.os == 'macOS'
+        with:
+          version: 0.15.2
       - run: cargo build --release -p micro-cli
       - name: Build and smoke test archive
         shell: bash
-        run: |
-          mkdir -p dist/micro/bin dist/micro/licenses
-          cp target/release/micro dist/micro/bin/micro
-          cp LICENSE dist/micro/LICENSE
-          cp crates/micro-sandbox/LICENSE dist/micro/licenses/micro-sandbox-LICENSE
-          cp crates/micro-sandbox/NOTICE dist/micro/licenses/micro-sandbox-NOTICE
-          tar -czf "micro-${{ matrix.target }}.tar.gz" -C dist micro
-          root="$RUNNER_TEMP/micro-dist"
-          mkdir -p "$root"
-          tar -xzf "micro-${{ matrix.target }}.tar.gz" -C "$root"
-          test -f "$root/micro/LICENSE"
-          test -f "$root/micro/licenses/micro-sandbox-LICENSE"
-          test -f "$root/micro/licenses/micro-sandbox-NOTICE"
-          "$root/micro/bin/micro" --help
-          "$root/micro/bin/micro" --version
-      - run: bash -n scripts/install.sh
+        run: bash scripts/stage-dist.sh "${{ matrix.target }}"
+      - name: Validate shell scripts
+        run: bash -n scripts/install.sh && bash -n scripts/stage-dist.sh

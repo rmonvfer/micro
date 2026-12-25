@@ -239,6 +239,8 @@ export const deactivate = () => watcher.close();
 
 micro calls it when the package is removed. Registered tools, commands, and UI components are withdrawn whenever the extension host stops, including an unexpected host exit.
 
+Installed packages may declare `skills`, `prompts`, and `themes` alongside `extensions` in `package.json`. Paths and globs resolve within the package root. Prefix a glob with `!` to exclude it and use an empty array to disable a resource type.
+
 ## pi compatibility
 
 micro accepts `micro.extensions` and `pi.extensions` entries in `package.json`. Extensions may import the `@earendil-works/pi-*` and older `@mariozechner/*` package names supplied by the host compatibility layer.
@@ -256,3 +258,7 @@ note: <path> was not loaded: <reason>
 ```
 
 In `--print` mode, an invoked command whose extension handler throws causes a non-zero process exit and writes the error to stderr.
+
+## Unified TUI & GUI plugins
+
+For plugins that ship native GUI views (`@micro/ui`), brokered HTTP (`micro.fetch`), declarative auth (`micro.auth`), SQLite/KV storage (`micro.storage`), or harness/session links (`micro.harness`), see [Unified TUI & GUI Plugins](plugins.md).

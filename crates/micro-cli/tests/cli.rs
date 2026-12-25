@@ -43,6 +43,184 @@ fn nested_object_with<'a>(
 }
 
 #[test]
+fn json_mode_emits_only_jsonl_agent_events() {
+    let api = FakeApi::start([Reply::text("json answer")]);
+    let fixture = Fixture::new(&api);
+
+    let output = Output::run(fixture.micro().args(["--json", "-m", "test", "say hello"]));
+    output.expect_success("micro --json");
+    let events: Vec<serde_json::Value> = output
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an agent event on each line"))
+        .collect();
+    assert_eq!(events[0]["type"], "agent_start");
+    assert_eq!(events.last().unwrap()["type"], "agent_settled");
+    assert!(events.iter().any(|event| {
+        event["type"] == "message_delta" && event["event"]["delta"] == "json answer"
+    }));
+}
+
+#[test]
+fn no_session_keeps_transcript_and_ledger_off_disk() {
+    let api = FakeApi::start([Reply::text("ephemeral answer")]);
+    let fixture = Fixture::new(&api);
+
+    let output = Output::run(fixture.micro().args([
+        "--no-session",
+        "--mode",
+        "json",
+        "-m",
+        "test",
+        "say hello",
+    ]));
+    output.expect_success("micro --no-session --mode json");
+    assert!(output.stdout.contains("ephemeral answer"));
+    assert!(fixture.session_logs().is_empty());
+    assert!(!fixture.home().join("sessions").exists());
+}
+
+#[test]
+fn custom_session_directory_can_be_continued() {
+    let api = FakeApi::start([Reply::text("first answer"), Reply::text("second answer")]);
+    let fixture = Fixture::new(&api);
+    let directory = fixture.workspace().join("isolated-sessions");
+    let store = directory.to_str().unwrap();
+
+    Output::run(fixture.micro().args([
+        "--session-dir",
+        store,
+        "-p",
+        "-m",
+        "test",
+        "first question",
+    ]))
+    .expect_success("micro --session-dir");
+    Output::run(fixture.micro().args([
+        "--session-dir",
+        store,
+        "--continue",
+        "-p",
+        "-m",
+        "test",
+        "second question",
+    ]))
+    .expect_success("micro --session-dir --continue");
+    assert!(fixture.session_logs().is_empty());
+    assert!(transcript(&api.requests()[1]).contains("first question"));
+    assert!(transcript(&api.requests()[1]).contains("first answer"));
+}
+
+#[test]
+fn a_session_file_can_be_forked_and_exported() {
+    let api = FakeApi::start([Reply::text("answer <script>"), Reply::text("fork answer")]);
+    let fixture = Fixture::new(&api);
+    fixture
+        .print(&[
+            "--session-id",
+            "original",
+            "-m",
+            "test",
+            "original question",
+        ])
+        .expect_success("start the source session");
+    let source = fixture.home().join("sessions/original.jsonl");
+    let source = source.to_str().unwrap();
+    let fork = fixture.workspace().join("forks");
+    fixture
+        .print(&[
+            "--session-dir",
+            fork.to_str().unwrap(),
+            "--fork",
+            source,
+            "-m",
+            "test",
+            "follow-up",
+        ])
+        .expect_success("fork a session file");
+    assert!(transcript(&api.requests()[1]).contains("original question"));
+    assert_eq!(fixture.session_logs().len(), 1);
+    assert_eq!(micro_session_files(&fork), 1);
+
+    Output::run(
+        fixture
+            .micro()
+            .args(["--export", source, "conversation.html"]),
+    )
+    .expect_success("export HTML");
+    let html = std::fs::read_to_string(fixture.workspace().join("conversation.html")).unwrap();
+    assert!(html.contains("answer &lt;script&gt;"));
+}
+
+fn micro_session_files(directory: &std::path::Path) -> usize {
+    std::fs::read_dir(directory)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+        .count()
+}
+
+#[test]
+fn a_package_prompt_runs_in_json_mode_without_an_extension_entry() {
+    let api = FakeApi::start([Reply::text("package answer")]);
+    let fixture = Fixture::new(&api);
+    let package = fixture.workspace().join("package");
+    std::fs::create_dir_all(package.join("prompts")).unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        r#"{"pi":{"extensions":[],"prompts":["prompts/*.md"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(package.join("prompts/check.md"), "Package prompt for $1").unwrap();
+
+    Output::run(fixture.micro().args([
+        "--mode",
+        "json",
+        "-m",
+        "test",
+        "--extension",
+        package.to_str().unwrap(),
+        "/check sync",
+    ]))
+    .expect_success("expand the package prompt");
+    assert!(transcript(&api.requests()[0]).contains("Package prompt for sync"));
+}
+
+#[test]
+fn file_and_stdin_content_reach_the_initial_prompt() {
+    let api = FakeApi::start([Reply::text("read both")]);
+    let fixture = Fixture::new(&api);
+    std::fs::write(fixture.workspace().join("notes.md"), "attachment marker").unwrap();
+
+    let mut child = fixture
+        .micro()
+        .args(["-p", "-m", "test", "@notes.md", "prompt marker"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"stdin marker")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let prompt = transcript(&api.requests()[0]);
+    assert!(
+        prompt.contains("stdin marker")
+            && prompt.contains("attachment marker")
+            && prompt.contains("prompt marker")
+    );
+}
+
+#[test]
 fn print_streams_the_answer_to_stdout() {
     let api = FakeApi::start([Reply::Sse(vec![
         support::text_delta("Hello, "),
@@ -367,12 +545,12 @@ fn an_ambiguous_model_reports_the_candidates_rather_than_guessing() {
     let api = FakeApi::start([]);
     let fixture = Fixture::new(&api);
 
-    let output = fixture.print(&["-m", "claude-opus-5", "hello"]);
+    let output = fixture.print(&["-m", "claude-sonnet-5", "hello"]);
 
     output.expect_failure("micro --print with an ambiguous model");
     assert!(
-        output.stderr.contains("anthropic/claude-opus-5")
-            && output.stderr.contains("github-copilot/claude-opus-5"),
+        output.stderr.contains("anthropic/claude-sonnet-5")
+            && output.stderr.contains("github-copilot/claude-sonnet-5"),
         "both candidates should be named, got {:?}",
         output.stderr
     );
@@ -795,6 +973,27 @@ fn an_empty_stored_credential_fails_before_any_request() {
 
 /// The headless protocol answers each command, echoes the id it was given, and ends when stdin
 /// closes.
+#[test]
+fn rpc_lists_and_expands_prompt_resources() {
+    let api = FakeApi::start([Reply::text("answer")]);
+    let fixture = Fixture::new(&api);
+    let prompts = fixture.home().join("prompts");
+    std::fs::create_dir_all(&prompts).unwrap();
+    std::fs::write(prompts.join("inspect.md"), "Inspect the $1 example").unwrap();
+
+    let lines = fixture.rpc(&[
+        r#"{"type":"get_commands","id":"commands"}"#,
+        r#"{"type":"prompt","id":"prompt","message":"/inspect cache"}"#,
+    ]);
+    let commands = lines.iter().find(|line| line["id"] == "commands").unwrap();
+    assert!(commands["data"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|command| { command["name"] == "inspect" && command["source"] == "prompt" }));
+    assert!(transcript(&api.requests()[0]).contains("Inspect the cache example"));
+}
+
 #[test]
 fn rpc_answers_every_command_it_is_given() {
     let api = FakeApi::start([]);

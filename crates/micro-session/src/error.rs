@@ -13,6 +13,9 @@ pub enum SessionError {
     #[error("invalid session id: {0}")]
     InvalidId(String),
 
+    #[error("multiple sessions match {0}")]
+    AmbiguousId(String),
+
     #[error("{path}: invalid session graph: {reason}")]
     InvalidGraph { path: PathBuf, reason: String },
 

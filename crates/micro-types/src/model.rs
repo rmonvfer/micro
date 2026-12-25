@@ -15,11 +15,12 @@ pub enum ThinkingLevel {
     #[serde(rename = "xhigh", alias = "x_high")]
     XHigh,
     Max,
+    Ultra,
 }
 
 impl ThinkingLevel {
     /// Every level, from no reasoning to the most a model can be asked for.
-    pub const ALL: [ThinkingLevel; 7] = [
+    pub const ALL: [ThinkingLevel; 8] = [
         ThinkingLevel::Off,
         ThinkingLevel::Minimal,
         ThinkingLevel::Low,
@@ -27,7 +28,16 @@ impl ThinkingLevel {
         ThinkingLevel::High,
         ThinkingLevel::XHigh,
         ThinkingLevel::Max,
+        ThinkingLevel::Ultra,
     ];
+
+    /// Levels selectable before a model's capabilities are known.
+    pub fn without_model() -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|level| *level != Self::Ultra)
+            .collect()
+    }
 
     /// The level a wire name stands for.
     pub fn named(name: &str) -> Option<ThinkingLevel> {
@@ -46,6 +56,7 @@ impl ThinkingLevel {
             ThinkingLevel::High => "high",
             ThinkingLevel::XHigh => "xhigh",
             ThinkingLevel::Max => "max",
+            ThinkingLevel::Ultra => "ultra",
         }
     }
 
@@ -58,7 +69,7 @@ impl ThinkingLevel {
             ThinkingLevel::Medium => Some(12_000),
             ThinkingLevel::High => Some(32_000),
             ThinkingLevel::XHigh => Some(64_000),
-            ThinkingLevel::Max => Some(128_000),
+            ThinkingLevel::Max | ThinkingLevel::Ultra => Some(128_000),
         }
     }
 }
@@ -66,7 +77,7 @@ impl ThinkingLevel {
 /// The levels a model can be asked for, from least to most reasoning.
 ///
 /// A model that does not reason offers only `off`. One that does offers every level its thinking
-/// map does not mark unsupported with `null`, except `xhigh` and `max`, which it offers only when
+/// map does not mark unsupported with `null`, except `xhigh`, `max`, and `ultra`, which it offers only when
 /// the map names them.
 pub fn supported_thinking_levels(
     reasoning: bool,
@@ -80,7 +91,10 @@ pub fn supported_thinking_levels(
         .filter(|level| match map.get(level.as_str()) {
             Some(None) => false,
             Some(Some(_)) => true,
-            None => !matches!(level, ThinkingLevel::XHigh | ThinkingLevel::Max),
+            None => !matches!(
+                level,
+                ThinkingLevel::XHigh | ThinkingLevel::Max | ThinkingLevel::Ultra
+            ),
         })
         .collect()
 }
@@ -184,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn xhigh_and_max_are_offered_only_when_the_map_names_them() {
+    fn extended_levels_are_offered_only_when_the_map_names_them() {
         use ThinkingLevel::*;
         assert_eq!(
             supported_thinking_levels(true, &BTreeMap::new()),
@@ -196,11 +210,25 @@ mod tests {
                 &map(&[
                     ("off", None),
                     ("xhigh", Some("xhigh")),
-                    ("max", Some("max"))
+                    ("max", Some("max")),
+                    ("ultra", Some("ultra")),
                 ])
             ),
-            vec![Minimal, Low, Medium, High, XHigh, Max]
+            vec![Minimal, Low, Medium, High, XHigh, Max, Ultra]
         );
+    }
+
+    #[test]
+    fn ultra_is_hidden_without_an_explicit_supported_effort() {
+        let map = map(&[("max", Some("max")), ("ultra", None)]);
+        assert!(!ThinkingLevel::without_model().contains(&ThinkingLevel::Ultra));
+        assert_eq!(
+            clamp_thinking_level(&supported_thinking_levels(true, &map), ThinkingLevel::Ultra),
+            ThinkingLevel::Max
+        );
+        assert!(crate::Compat::default()
+            .level(ThinkingLevel::Ultra)
+            .is_none());
     }
 
     #[test]

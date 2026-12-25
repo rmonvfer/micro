@@ -64,6 +64,7 @@ const CHARS_PER_TOKEN: usize = 4;
 const RESERVED_GLOBALS: &[&str] = &[
     "tools",
     "ALL_TOOLS",
+    "api",
     "console",
     "text",
     "image",
@@ -273,6 +274,7 @@ impl Tool for Codemode {
         let host = ScriptHost::new(caller, callable, self.globals.clone());
 
         let mut globals = vec![
+            "api".to_string(),
             "searchTools".to_string(),
             "describeTool".to_string(),
             "describeNamespace".to_string(),
@@ -335,6 +337,7 @@ fn reaches_for_unlisted_tools(code: &str) -> bool {
     [
         "mcp__",
         "ALL_TOOLS",
+        "api(",
         "searchTools",
         "describeTool",
         "describeNamespace",
@@ -388,9 +391,20 @@ impl<'a> ScriptHost<'a> {
     }
 
     fn find(&self, name: &str) -> Option<&CallableTool> {
+        let dotted = name.replace('.', "__");
         self.callable
             .iter()
             .find(|tool| tool.definition.name == name || identifier(&tool.definition.name) == name)
+            .or_else(|| {
+                let bare = identifier(&dotted).to_ascii_lowercase();
+                let prefixed = format!("mcp__{bare}");
+                let mut candidates = self.callable.iter().filter(|tool| {
+                    let id = identifier(&tool.definition.name).to_ascii_lowercase();
+                    id == bare || id == prefixed
+                });
+                let one = candidates.next()?;
+                candidates.next().is_none().then_some(one)
+            })
     }
 
     /// `{ name, description }` as `ALL_TOOLS` lists a tool.
@@ -445,6 +459,73 @@ impl<'a> ScriptHost<'a> {
             .map(|tool| self.listing(tool))
             .collect();
         Ok(Some(Value::Array(found)))
+    }
+
+    fn discover(&self, arguments: &[Value]) -> Result<Option<Value>, String> {
+        match arguments.first() {
+            Some(Value::String(name)) => {
+                if let Some(tool) = self.find(name) {
+                    return Ok(Some(json!(self.samples[&tool.definition.name])));
+                }
+                let mut declarations = self
+                    .callable
+                    .iter()
+                    .filter(|tool| {
+                        tool.namespace
+                            .as_ref()
+                            .is_some_and(|namespace| is_namespace_name(&namespace.name, name))
+                    })
+                    .peekable();
+                let Some(first) = declarations.peek() else {
+                    return Ok(None);
+                };
+                let namespace = first
+                    .namespace
+                    .as_ref()
+                    .expect("only namespaced tools are selected");
+                let mut output = namespace.description.clone().unwrap_or_default();
+                if let Some(instructions) = &namespace.instructions {
+                    if !output.is_empty() {
+                        output.push('\n');
+                    }
+                    output.push_str(instructions);
+                }
+                let tools: Vec<_> = declarations.collect();
+                let compact = tools.len() > search::DEFAULT_LIMIT;
+                for tool in tools {
+                    if !output.is_empty() {
+                        output.push('\n');
+                    }
+                    if compact {
+                        output.push_str(&identifier(&tool.definition.name));
+                        output.push_str(": ");
+                        output.push_str(
+                            tool.definition
+                                .description
+                                .lines()
+                                .next()
+                                .unwrap_or_default(),
+                        );
+                    } else {
+                        output.push_str(&self.samples[&tool.definition.name]);
+                    }
+                }
+                Ok(Some(Value::String(output)))
+            }
+            Some(options @ Value::Object(_)) => {
+                let found = self.search_tools(&[options["query"].clone(), options.clone()])?;
+                let output = found
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|tool| tool["description"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(Some(Value::String(output)))
+            }
+            _ => Err("api() expects a tool name, namespace, or { query, namespace? }".to_string()),
+        }
     }
 
     fn describe_tool(&self, arguments: &[Value]) -> Result<Option<Value>, String> {
@@ -522,6 +603,7 @@ impl sandbox::Host for ScriptHost<'_> {
     async fn call_global(&self, name: &str, arguments: Value) -> Result<Option<Value>, String> {
         let listed = arguments.as_array().cloned().unwrap_or_default();
         match name {
+            "api" => self.discover(&listed),
             "searchTools" => self.search_tools(&listed),
             "describeTool" => self.describe_tool(&listed),
             "describeNamespace" => self.describe_namespace(&listed),

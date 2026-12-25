@@ -146,7 +146,17 @@ fn transmit_kitty(data: &str, id: u32) -> String {
     let mut offset = 0;
     let mut first = true;
     while offset < bytes.len() {
-        let end = (offset + CHUNK).min(bytes.len());
+        let mut end = (offset + CHUNK).min(bytes.len());
+        while end > offset && !data.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == offset {
+            end = data[offset..]
+                .chars()
+                .next()
+                .map(|c| offset + c.len_utf8())
+                .unwrap_or(bytes.len());
+        }
         let chunk = &data[offset..end];
         let last = end == bytes.len();
         match (first, last) {

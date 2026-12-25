@@ -142,13 +142,13 @@ pub async fn download(model: &str) -> Result<()> {
     let repository = model.split(':').next().unwrap_or(model);
     let hugging_face =
         huggingface::HuggingFace::new(huggingface::DEFAULT_URL, huggingface::find_token());
-    if let Ok(details) = hugging_face.details(repository).await {
-        if let Some(how) = details.gated {
-            println!(
-                "{repository} is gated ({how}). The router downloads it, so its process needs HF_TOKEN \
-                 for an account with access: https://huggingface.co/{repository}"
-            );
-        }
+    if let Ok(details) = hugging_face.details(repository).await
+        && let Some(how) = details.gated
+    {
+        println!(
+            "{repository} is gated ({how}). The router downloads it, so its process needs HF_TOKEN \
+             for an account with access: https://huggingface.co/{repository}"
+        );
     }
     let client = client()?;
     let listed = client

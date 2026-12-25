@@ -56,12 +56,21 @@ impl Disposition {
     }
 }
 
+/// Prompt resources available to a session's client.
+#[async_trait::async_trait]
+pub trait PromptResources: Send + Sync {
+    fn commands(&self) -> Vec<SlashCommand>;
+    async fn expand(&self, input: &str) -> Result<Option<String>, String>;
+}
+
 /// Everything the mode needs to answer a command.
 pub struct Rpc {
     agent: Agent,
     auth: Result<Arc<AuthStore>, String>,
     session: Arc<Mutex<Session>>,
     catalog: Catalog,
+    session_store: Result<micro_session::SessionStore, String>,
+    prompt_resources: Option<Box<dyn PromptResources>>,
     /// Prompts waiting behind the turn in flight, with what each was sent as.
     pending: Vec<(Queued, Message)>,
     auto_compaction: bool,
@@ -81,6 +90,9 @@ impl Rpc {
                 .map_err(|error| error.to_string()),
             session,
             catalog,
+            session_store: micro_session::SessionStore::from_env()
+                .map_err(|error| error.to_string()),
+            prompt_resources: None,
             pending: Vec::new(),
             auto_compaction: true,
         }
@@ -89,6 +101,16 @@ impl Rpc {
     /// Use a specific credential store when the caller already has one open.
     pub fn with_auth_store(mut self, auth: Arc<AuthStore>) -> Self {
         self.auth = Ok(auth);
+        self
+    }
+
+    pub fn with_session_store(mut self, store: micro_session::SessionStore) -> Self {
+        self.session_store = Ok(store);
+        self
+    }
+
+    pub fn with_prompt_resources(mut self, resources: impl PromptResources + 'static) -> Self {
+        self.prompt_resources = Some(Box::new(resources));
         self
     }
 
@@ -159,7 +181,14 @@ impl Rpc {
             Command::Prompt {
                 message, images, ..
             } => {
-                let prompt = build_prompt(&message, images);
+                let prompt =
+                    match resource_prompt(self.prompt_resources.as_deref(), &message, images).await
+                    {
+                        Ok(prompt) => prompt,
+                        Err(error) => {
+                            return self.answer(Response::failed(id, name, error), output).await
+                        }
+                    };
                 let answer = Disposition::Started.answer(id, name);
                 output.write_all(line(&answer).as_bytes()).await?;
                 output.flush().await?;
@@ -169,8 +198,15 @@ impl Rpc {
             Command::Steer {
                 message, images, ..
             } => {
-                self.pending
-                    .push((Queued::Steer, build_prompt(&message, images)));
+                let prompt =
+                    match resource_prompt(self.prompt_resources.as_deref(), &message, images).await
+                    {
+                        Ok(prompt) => prompt,
+                        Err(error) => {
+                            return self.answer(Response::failed(id, name, error), output).await
+                        }
+                    };
+                self.pending.push((Queued::Steer, prompt));
                 let answer = Disposition::Queued.answer(id, name);
                 output.write_all(line(&answer).as_bytes()).await?;
                 output.flush().await?;
@@ -178,8 +214,15 @@ impl Rpc {
             Command::FollowUp {
                 message, images, ..
             } => {
-                self.pending
-                    .push((Queued::FollowUp, build_prompt(&message, images)));
+                let prompt =
+                    match resource_prompt(self.prompt_resources.as_deref(), &message, images).await
+                    {
+                        Ok(prompt) => prompt,
+                        Err(error) => {
+                            return self.answer(Response::failed(id, name, error), output).await
+                        }
+                    };
+                self.pending.push((Queued::FollowUp, prompt));
                 let answer = Disposition::Queued.answer(id, name);
                 output.write_all(line(&answer).as_bytes()).await?;
                 output.flush().await?;
@@ -294,8 +337,12 @@ impl Rpc {
                 .await?;
             }
 
-            Command::Compact { .. } => {
-                let answer = match self.agent.compact_now().await {
+            Command::Compact { instructions, .. } => {
+                let answer = match self
+                    .agent
+                    .compact_now_with_instructions(instructions.as_deref())
+                    .await
+                {
                     Ok(summary) => {
                         Response::with(id, name, json!({ "summary": summary_text(&summary) }))
                     }
@@ -448,6 +495,49 @@ impl Rpc {
                     .await?;
             }
 
+            Command::ExportHtml { output_path, .. } => {
+                let session = self.session.lock().await;
+                let output_path =
+                    output_path.unwrap_or_else(|| format!("micro-{}.html", session.id()));
+                let path = session.meta().workspace.join(output_path);
+                let result = if path.extension().is_none_or(|extension| extension != "html") {
+                    Response::failed(id, name, "Choose an .html export path")
+                } else {
+                    match session.export_html(&path).await {
+                        Ok(()) => Response::with(id, name, json!({"path": path})),
+                        Err(error) => Response::failed(id, name, error.to_string()),
+                    }
+                };
+                drop(session);
+                self.answer(result, output).await?;
+            }
+
+            Command::GetForkMessages { .. } => {
+                let session = self.session.lock().await;
+                let entries: Vec<Value> = session
+                    .tree()
+                    .entries()
+                    .iter()
+                    .filter_map(|entry| match &entry.message {
+                        Message::User { content, .. } => {
+                            let text = content
+                                .iter()
+                                .map(ContentBlock::as_text)
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            Some(json!({"entryId": entry.id, "text": text}))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                drop(session);
+                self.answer(
+                    Response::with(id, name, json!({"messages": entries})),
+                    output,
+                )
+                .await?;
+            }
+
             Command::GetLastAssistantText { .. } => {
                 let text = self
                     .agent
@@ -488,7 +578,19 @@ impl Rpc {
             }
 
             Command::GetCommands { .. } => {
-                let commands: Vec<SlashCommand> = micro_commands_list();
+                let mut commands = micro_commands_list();
+                if let Some(resources) = &self.prompt_resources {
+                    let mut known: std::collections::HashSet<String> = commands
+                        .iter()
+                        .map(|command| command.name.clone())
+                        .collect();
+                    commands.extend(
+                        resources
+                            .commands()
+                            .into_iter()
+                            .filter(|command| known.insert(command.name.clone())),
+                    );
+                }
                 let data = serde_json::to_value(&commands).unwrap_or(Value::Null);
                 self.answer(
                     Response::with(id, name, json!({ "commands": data })),
@@ -545,22 +647,35 @@ impl Rpc {
                             }
 
                             Ok(Command::Steer { id, message, images }) => {
-                                steering.steer(build_prompt(&message, images));
-                                let answer = Disposition::Queued.answer(id.as_deref(), "steer");
+                                let answer = match resource_prompt(self.prompt_resources.as_deref(), &message, images).await {
+                                    Ok(prompt) => {
+                                        steering.steer(prompt);
+                                        Disposition::Queued.answer(id.as_deref(), "steer")
+                                    }
+                                    Err(error) => Response::failed(id.as_deref(), "steer", error),
+                                };
                                 output.write_all(line(&answer).as_bytes()).await?;
                                 output.flush().await?;
                             }
                             Ok(Command::FollowUp { id, message, images }) => {
-                                steering.follow_up(build_prompt(&message, images));
-                                let answer =
-                                    Disposition::Queued.answer(id.as_deref(), "follow_up");
+                                let answer = match resource_prompt(self.prompt_resources.as_deref(), &message, images).await {
+                                    Ok(prompt) => {
+                                        steering.follow_up(prompt);
+                                        Disposition::Queued.answer(id.as_deref(), "follow_up")
+                                    }
+                                    Err(error) => Response::failed(id.as_deref(), "follow_up", error),
+                                };
                                 output.write_all(line(&answer).as_bytes()).await?;
                                 output.flush().await?;
                             }
                             Ok(Command::Prompt { id, message, images }) => {
-                                self.pending
-                                    .push((Queued::FollowUp, build_prompt(&message, images)));
-                                let answer = Disposition::Queued.answer(id.as_deref(), "prompt");
+                                let answer = match resource_prompt(self.prompt_resources.as_deref(), &message, images).await {
+                                    Ok(prompt) => {
+                                        self.pending.push((Queued::FollowUp, prompt));
+                                        Disposition::Queued.answer(id.as_deref(), "prompt")
+                                    }
+                                    Err(error) => Response::failed(id.as_deref(), "prompt", error),
+                                };
                                 output.write_all(line(&answer).as_bytes()).await?;
                                 output.flush().await?;
                             }
@@ -586,7 +701,17 @@ impl Rpc {
         output.flush().await?;
 
         if aborted {
+            self.pending.clear();
             let _ = steering.take_all();
+            deferred.retain(|raw| {
+                !matches!(
+                    serde_json::from_str::<Command>(raw),
+                    Ok(Command::Prompt { .. }
+                        | Command::Steer { .. }
+                        | Command::FollowUp { .. }
+                        | Command::Bash { .. })
+                )
+            });
         }
 
         for raw in deferred {
@@ -613,7 +738,8 @@ impl Rpc {
             is_streaming: false,
             is_compacting: false,
             session_id: meta.id.clone(),
-            session_file: Some(session.path().display().to_string()),
+            session_file: (!session.path().as_os_str().is_empty())
+                .then(|| session.path().display().to_string()),
             session_name: (!meta.title.is_empty()).then(|| meta.title.clone()),
             auto_compaction_enabled: self.auto_compaction,
             message_count: self.agent.messages().len(),
@@ -694,7 +820,7 @@ impl Rpc {
                 session.meta().model_id.clone(),
             )
         };
-        let store = micro_session::SessionStore::from_env().map_err(|error| error.to_string())?;
+        let store = self.session_store.as_ref().map_err(Clone::clone)?;
         let started = store
             .create(&workspace, model_id)
             .await
@@ -710,12 +836,13 @@ impl Rpc {
     }
 
     async fn switch_session(&mut self, path: &str) -> Result<usize, String> {
-        let id = std::path::Path::new(path)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(path);
-        let store = micro_session::SessionStore::from_env().map_err(|error| error.to_string())?;
-        let loaded = store.load(id).await.map_err(|error| error.to_string())?;
+        let cwd = self.session.lock().await.meta().workspace.clone();
+        let store = self.session_store.as_ref().map_err(Clone::clone)?;
+        let (source, id) = store
+            .resolve_reference(path, &cwd)
+            .await
+            .map_err(|error| error.to_string())?;
+        let loaded = source.load(&id).await.map_err(|error| error.to_string())?;
 
         let count = loaded.messages.len();
         self.agent.set_messages(loaded.messages);
@@ -749,7 +876,7 @@ impl Rpc {
             session.id().to_string()
         };
 
-        let store = micro_session::SessionStore::from_env().map_err(|error| error.to_string())?;
+        let store = self.session_store.as_ref().map_err(Clone::clone)?;
         let forked = store
             .fork(&id, Some(entry_id))
             .await
@@ -775,7 +902,7 @@ impl Rpc {
             return Err("nothing to clone yet".to_string());
         };
 
-        let store = micro_session::SessionStore::from_env().map_err(|error| error.to_string())?;
+        let store = self.session_store.as_ref().map_err(Clone::clone)?;
         let cloned = store
             .fork(&id, Some(&head))
             .await
@@ -790,8 +917,9 @@ impl Rpc {
 
     async fn bash(&self, command: &str) -> BashResult {
         match self.agent.execute_bash(command).await {
-            Ok(content) => BashResult {
-                output: match content
+            Ok(content) => BashResult::from_exit(
+                0,
+                match content
                     .iter()
                     .map(ContentBlock::as_text)
                     .collect::<Vec<_>>()
@@ -800,9 +928,7 @@ impl Rpc {
                     output if output == "(no output)" => String::new(),
                     output => output,
                 },
-                code: 0,
-                failed: false,
-            },
+            ),
             Err(error) => BashResult::failed(error),
         }
     }
@@ -815,26 +941,64 @@ struct BashResult {
 }
 
 impl BashResult {
-    fn failed(error: String) -> Self {
-        let code = error
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .windows(3)
-            .find_map(|words| match words {
-                ["exit", "code", code] => code.parse().ok(),
-                _ => None,
-            })
-            .unwrap_or(-1);
-        let output = error
-            .strip_prefix("exit code ")
-            .and_then(|failure| {
-                failure
-                    .split_once('\n')
-                    .map(|(_, output)| output.to_string())
-            })
-            .unwrap_or(error);
+    fn from_exit(code: i32, output: String) -> Self {
         BashResult {
             output,
+            code,
+            failed: code != 0,
+        }
+    }
+
+    fn failed(error: String) -> Self {
+        // Prefer structured metadata if the tool returned a JSON error payload.
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&error) {
+            if let Some(code) = map
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .and_then(|value| i32::try_from(value).ok())
+            {
+                let output = map
+                    .get("output")
+                    .or_else(|| map.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                return BashResult {
+                    output,
+                    code,
+                    failed: true,
+                };
+            }
+        }
+
+        // Fall back to parsing only the header line so command output cannot spoof exit codes.
+        let (first_line, rest) = match error.split_once('\n') {
+            Some((head, tail)) => (head, Some(tail)),
+            None => (error.as_str(), None),
+        };
+
+        if let Some(after) = first_line.strip_prefix("exit code ") {
+            let code = after
+                .split_whitespace()
+                .next()
+                .and_then(|token| token.parse::<i32>().ok())
+                .unwrap_or(-1);
+            let output = rest.map(str::to_string).unwrap_or_else(|| error.clone());
+            return BashResult {
+                output,
+                code,
+                failed: true,
+            };
+        }
+
+        let code = first_line
+            .split_once(": exit code ")
+            .and_then(|(_, after)| after.split_whitespace().next())
+            .and_then(|token| token.parse::<i32>().ok())
+            .unwrap_or(-1);
+
+        BashResult {
+            output: error,
             code,
             failed: true,
         }
@@ -851,6 +1015,20 @@ fn micro_commands_list() -> Vec<SlashCommand> {
             source: "builtin".to_string(),
         })
         .collect()
+}
+
+async fn resource_prompt(
+    resources: Option<&dyn PromptResources>,
+    message: &str,
+    images: Vec<Image>,
+) -> Result<Message, String> {
+    let expanded = match resources {
+        Some(resources) if message.trim_start().starts_with('/') => {
+            resources.expand(message).await?
+        }
+        _ => None,
+    };
+    Ok(build_prompt(expanded.as_deref().unwrap_or(message), images))
 }
 
 fn build_prompt(message: &str, images: Vec<Image>) -> Message {
@@ -1129,6 +1307,83 @@ mod tests {
             network.output.contains("denied by policy workspace-write"),
             "{}",
             network.output
+        );
+    }
+
+    #[test]
+    fn bash_result_prefers_structured_metadata_and_ignores_body_text() {
+        let structured = BashResult::failed(
+            json!({ "exit_code": 127, "output": "command not found" }).to_string(),
+        );
+        assert!(structured.failed);
+        assert_eq!(structured.code, 127);
+        assert_eq!(structured.output, "command not found");
+
+        let from_exit = BashResult::from_exit(0, "ok".into());
+        assert!(!from_exit.failed);
+        assert_eq!(from_exit.code, 0);
+
+        let body_spoof = BashResult::failed("permission denied\nstdout said exit code 42".into());
+        assert!(body_spoof.failed);
+        assert_eq!(body_spoof.code, -1);
+
+        let header = BashResult::failed("exit code 2\nstderr details".into());
+        assert!(header.failed);
+        assert_eq!(header.code, 2);
+        assert_eq!(header.output, "stderr details");
+    }
+
+    #[tokio::test]
+    async fn mid_turn_abort_clears_pending_prompts_and_deferred_starts() {
+        let root = scratch("mid-turn-abort");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let provider = FakeProvider::builder()
+            .name("anthropic")
+            .turn(micro_testkit::Turn::text("slow").with_pacing(std::time::Duration::from_secs(30)))
+            .build();
+        let catalog = catalog();
+        let current = catalog.get("anthropic", "shared").unwrap();
+        let sessions = micro_session::SessionStore::new(root.join("sessions"));
+        let session = sessions
+            .create(&root, current.qualified_id())
+            .await
+            .unwrap();
+        let agent = Agent::new(
+            Arc::new(provider),
+            Vec::new(),
+            current.to_runtime(ThinkingLevel::Low),
+            "anthropic-key",
+        );
+        let mut rpc = Rpc::new(agent, Arc::new(Mutex::new(session)), catalog, &root);
+
+        // Queue a prompt, a bash command (deferred), a get_state (deferred), and an abort.
+        tx.send(r#"{"id":"p2","type":"prompt","message":"should not run"}"#.into())
+            .unwrap();
+        tx.send(r#"{"id":"b1","type":"bash","command":"echo nope"}"#.into())
+            .unwrap();
+        tx.send(r#"{"id":"s1","type":"get_state"}"#.into()).unwrap();
+        tx.send(r#"{"id":"a1","type":"abort"}"#.into()).unwrap();
+        drop(tx);
+
+        let mut output = Vec::new();
+        rpc.turn(Message::user("first"), &mut output, &mut rx)
+            .await
+            .unwrap();
+
+        assert!(
+            rpc.pending.is_empty(),
+            "pending prompts must be cleared on abort"
+        );
+        assert_eq!(rpc.agent.steering().waiting(), 0);
+        let written = String::from_utf8(output).unwrap();
+        assert!(written.contains(r#""id":"a1""#), "abort response written");
+        assert!(
+            written.contains(r#""id":"s1""#),
+            "non-start deferred command still answered"
+        );
+        assert!(
+            !written.contains(r#""id":"b1""#),
+            "deferred bash start command must be dropped on abort"
         );
     }
 }

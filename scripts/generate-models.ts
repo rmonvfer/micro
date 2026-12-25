@@ -880,38 +880,46 @@ function typedModalities(names: string[] | undefined): string[] {
  * for by what it returns. Image models share the provider's credential; decision models answer
  * TypeSafe's System One protocol.
  */
+const FETCH_TIMEOUT_MS = 30_000;
+
+async function fetchJson<T>(url: string, label: string): Promise<T> {
+	const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+	if (!response.ok) {
+		throw new Error(`${label} (${url}) failed with HTTP ${response.status} ${response.statusText}`);
+	}
+	return (await response.json()) as T;
+}
+
 async function fetchOpenRouterTypedModels(): Promise<TypedModel[]> {
 	const typed: TypedModel[] = [];
 	for (const [query, api] of [
 		["image", "openrouter-images"],
 		["decisions", "typesafe-system-one"],
 	] as const) {
-		try {
-			const response = await fetch(`https://openrouter.ai/api/v1/models?output_modalities=${query}`);
-			const data = await response.json();
-			for (const model of data.data ?? []) {
-				if (!model.architecture?.output_modalities?.includes(query)) continue;
-				if (typed.some((known) => known.api === api && known.id === model.id)) continue;
-				const input = typedModalities(model.architecture?.input_modalities);
-				typed.push({
-					provider: "openrouter",
-					id: model.id,
-					name: model.name,
-					api,
-					input: input.length > 0 ? input : ["text"],
-					...(api === "openrouter-images"
-						? { output: ["image", ...(model.architecture.output_modalities.includes("text") ? ["text"] : [])] }
-						: { context_window: model.top_provider?.context_length || model.context_length || 4096 }),
-					cost: {
-						input: roundCost(parseFloat(model.pricing?.prompt || "0") * 1_000_000),
-						output: roundCost(parseFloat(model.pricing?.completion || "0") * 1_000_000),
-						cache_read: roundCost(parseFloat(model.pricing?.input_cache_read || "0") * 1_000_000),
-						cache_write: roundCost(parseFloat(model.pricing?.input_cache_write || "0") * 1_000_000),
-					},
-				});
-			}
-		} catch (error) {
-			console.error(`Failed to fetch OpenRouter ${query} models:`, error);
+		const data = await fetchJson<{ data?: any[] }>(
+			`https://openrouter.ai/api/v1/models?output_modalities=${query}`,
+			`OpenRouter ${query} models`,
+		);
+		for (const model of data.data ?? []) {
+			if (!model.architecture?.output_modalities?.includes(query)) continue;
+			if (typed.some((known) => known.api === api && known.id === model.id)) continue;
+			const input = typedModalities(model.architecture?.input_modalities);
+			typed.push({
+				provider: "openrouter",
+				id: model.id,
+				name: model.name,
+				api,
+				input: input.length > 0 ? input : ["text"],
+				...(api === "openrouter-images"
+					? { output: ["image", ...(model.architecture.output_modalities.includes("text") ? ["text"] : [])] }
+					: { context_window: model.top_provider?.context_length || model.context_length || 4096 }),
+				cost: {
+					input: roundCost(parseFloat(model.pricing?.prompt || "0") * 1_000_000),
+					output: roundCost(parseFloat(model.pricing?.completion || "0") * 1_000_000),
+					cache_read: roundCost(parseFloat(model.pricing?.input_cache_read || "0") * 1_000_000),
+					cache_write: roundCost(parseFloat(model.pricing?.input_cache_write || "0") * 1_000_000),
+				},
+			});
 		}
 	}
 	console.log(`Fetched ${typed.length} image and decision models from OpenRouter`);
@@ -920,30 +928,27 @@ async function fetchOpenRouterTypedModels(): Promise<TypedModel[]> {
 
 /** Vercel AI Gateway's evaluation models, which answer System One on the gateway's TypeSafe path. */
 async function fetchAiGatewayClassifiers(): Promise<TypedModel[]> {
-	try {
-		const response = await fetch(`${AI_GATEWAY_MODELS_URL}/models`);
-		const data = await response.json();
-		return (data.data ?? [])
-			.filter((model: { type?: string; id: string }) => model.type === "evaluation" && model.id.startsWith("typesafe-ai/"))
-			.map((model: AiGatewayModel) => ({
-				provider: "vercel-ai-gateway",
-				id: model.id,
-				name: model.name || model.id,
-				api: "typesafe-system-one" as const,
-				base_url: AI_GATEWAY_TYPESAFE_BASE_URL,
-				input: ["text"],
-				context_window: model.context_window || 4096,
-				cost: {
-					input: roundCost(parseFloat(String(model.pricing?.input ?? "0")) * 1_000_000),
-					output: roundCost(parseFloat(String(model.pricing?.output ?? "0")) * 1_000_000),
-					cache_read: 0,
-					cache_write: 0,
-				},
-			}));
-	} catch (error) {
-		console.error("Failed to fetch Vercel AI Gateway classifiers:", error);
-		return [];
-	}
+	const data = await fetchJson<{ data?: AiGatewayModel[] }>(
+		`${AI_GATEWAY_MODELS_URL}/models`,
+		"Vercel AI Gateway classifiers",
+	);
+	return (data.data ?? [])
+		.filter((model: { type?: string; id: string }) => model.type === "evaluation" && model.id.startsWith("typesafe-ai/"))
+		.map((model: AiGatewayModel) => ({
+			provider: "vercel-ai-gateway",
+			id: model.id,
+			name: model.name || model.id,
+			api: "typesafe-system-one" as const,
+			base_url: AI_GATEWAY_TYPESAFE_BASE_URL,
+			input: ["text"],
+			context_window: model.context_window || 4096,
+			cost: {
+				input: roundCost(parseFloat(String(model.pricing?.input ?? "0")) * 1_000_000),
+				output: roundCost(parseFloat(String(model.pricing?.output ?? "0")) * 1_000_000),
+				cache_read: 0,
+				cache_write: 0,
+			},
+		}));
 }
 
 /** A typed model as one entry of its provider's `models` list. */
@@ -957,153 +962,145 @@ function typedEntry(model: TypedModel, providerBaseUrl: string | undefined): Rec
 }
 
 async function fetchNvidiaNimModelIds(): Promise<Map<string, string>> {
-	try {
-		console.log("Fetching models from NVIDIA NIM API...");
-		const response = await fetch(`${NVIDIA_BASE_URL}/models`);
-		const data = (await response.json()) as { data?: NvidiaNimModelListItem[] };
-		const modelIds = new Map<string, string>();
+	console.log("Fetching models from NVIDIA NIM API...");
+	const data = await fetchJson<{ data?: NvidiaNimModelListItem[] }>(
+		`${NVIDIA_BASE_URL}/models`,
+		"NVIDIA NIM models",
+	);
+	const modelIds = new Map<string, string>();
 
-		for (const model of data.data ?? []) {
-			modelIds.set(model.id, model.id);
-			modelIds.set(normalizeNvidiaModelId(model.id), model.id);
-		}
-
-		console.log(`Fetched ${data.data?.length ?? 0} model IDs from NVIDIA NIM`);
-		return modelIds;
-	} catch (error) {
-		console.error("Failed to fetch NVIDIA NIM models:", error);
-		return new Map();
+	for (const model of data.data ?? []) {
+		modelIds.set(model.id, model.id);
+		modelIds.set(normalizeNvidiaModelId(model.id), model.id);
 	}
+
+	console.log(`Fetched ${data.data?.length ?? 0} model IDs from NVIDIA NIM`);
+	return modelIds;
 }
 
 async function fetchOpenRouterModels(): Promise<Model<any>[]> {
-	try {
-		console.log("Fetching models from OpenRouter API...");
-		const response = await fetch("https://openrouter.ai/api/v1/models");
-		const data = await response.json();
+	console.log("Fetching models from OpenRouter API...");
+	const data = await fetchJson<{ data?: any[] }>(
+		"https://openrouter.ai/api/v1/models",
+		"OpenRouter models",
+	);
 
-		const models: Model<any>[] = [];
+	const models: Model<any>[] = [];
 
-		for (const model of data.data) {
-			// Only include models that support tools
-			if (!model.supported_parameters?.includes("tools")) continue;
+	for (const model of data.data ?? []) {
+		// Only include models that support tools
+		if (!model.supported_parameters?.includes("tools")) continue;
 
-			// Parse provider from model ID
-			let provider: KnownProvider = "openrouter";
-			let modelKey = model.id;
+		// Parse provider from model ID
+		let provider: KnownProvider = "openrouter";
+		let modelKey = model.id;
 
-			modelKey = model.id; // Keep full ID for OpenRouter
+		modelKey = model.id; // Keep full ID for OpenRouter
 
-			// Parse input modalities
-			const input: ("text" | "image")[] = ["text"];
-			if (model.architecture?.modality?.includes("image")) {
-				input.push("image");
-			}
-
-			// Convert pricing from $/token to $/million tokens
-			const inputCost = roundCost(parseFloat(model.pricing?.prompt || "0") * 1_000_000);
-			const outputCost = roundCost(parseFloat(model.pricing?.completion || "0") * 1_000_000);
-			const cacheReadCost = roundCost(parseFloat(model.pricing?.input_cache_read || "0") * 1_000_000);
-			const cacheWriteCost = roundCost(parseFloat(model.pricing?.input_cache_write || "0") * 1_000_000);
-
-			const contextWindow = model.top_provider?.context_length || model.context_length || 4096;
-
-			const thinkingLevelMap = getOpenRouterThinkingLevelMap(model.reasoning);
-
-			const normalizedModel: Model<any> = {
-				id: modelKey,
-				name: model.name,
-				api: "openai-completions",
-				baseUrl: "https://openrouter.ai/api/v1",
-				provider,
-				reasoning: model.supported_parameters?.includes("reasoning") || false,
-				...(thinkingLevelMap && { thinkingLevelMap }),
-				input,
-				cost: {
-					input: inputCost,
-					output: outputCost,
-					cacheRead: cacheReadCost,
-					cacheWrite: cacheWriteCost,
-				},
-				contextWindow,
-				maxTokens: model.top_provider?.max_completion_tokens || 4096,
-			};
-			models.push(normalizedModel);
+		// Parse input modalities
+		const input: ("text" | "image")[] = ["text"];
+		if (model.architecture?.modality?.includes("image")) {
+			input.push("image");
 		}
 
-		console.log(`Fetched ${models.length} tool-capable models from OpenRouter`);
-		return models;
-	} catch (error) {
-		console.error("Failed to fetch OpenRouter models:", error);
-		return [];
+		// Convert pricing from $/token to $/million tokens
+		const inputCost = roundCost(parseFloat(model.pricing?.prompt || "0") * 1_000_000);
+		const outputCost = roundCost(parseFloat(model.pricing?.completion || "0") * 1_000_000);
+		const cacheReadCost = roundCost(parseFloat(model.pricing?.input_cache_read || "0") * 1_000_000);
+		const cacheWriteCost = roundCost(parseFloat(model.pricing?.input_cache_write || "0") * 1_000_000);
+
+		const contextWindow = model.top_provider?.context_length || model.context_length || 4096;
+
+		const thinkingLevelMap = getOpenRouterThinkingLevelMap(model.reasoning);
+
+		const normalizedModel: Model<any> = {
+			id: modelKey,
+			name: model.name,
+			api: "openai-completions",
+			baseUrl: "https://openrouter.ai/api/v1",
+			provider,
+			reasoning: model.supported_parameters?.includes("reasoning") || false,
+			...(thinkingLevelMap && { thinkingLevelMap }),
+			input,
+			cost: {
+				input: inputCost,
+				output: outputCost,
+				cacheRead: cacheReadCost,
+				cacheWrite: cacheWriteCost,
+			},
+			contextWindow,
+			maxTokens: model.top_provider?.max_completion_tokens || 4096,
+		};
+		models.push(normalizedModel);
 	}
+
+	console.log(`Fetched ${models.length} tool-capable models from OpenRouter`);
+	return models;
 }
 
 async function fetchAiGatewayModels(): Promise<Model<any>[]> {
-	try {
-		console.log("Fetching models from Vercel AI Gateway API...");
-		const response = await fetch(`${AI_GATEWAY_MODELS_URL}/models`);
-		const data = await response.json();
-		const models: Model<any>[] = [];
+	console.log("Fetching models from Vercel AI Gateway API...");
+	const data = await fetchJson<{ data?: AiGatewayModel[] }>(
+		`${AI_GATEWAY_MODELS_URL}/models`,
+		"Vercel AI Gateway models",
+	);
+	const models: Model<any>[] = [];
 
-		const toNumber = (value: string | number | undefined): number => {
-			if (typeof value === "number") {
-				return Number.isFinite(value) ? value : 0;
-			}
-			const parsed = parseFloat(value ?? "0");
-			return Number.isFinite(parsed) ? parsed : 0;
-		};
+	const toNumber = (value: string | number | undefined): number => {
+		if (typeof value === "number") {
+			return Number.isFinite(value) ? value : 0;
+		}
+		const parsed = parseFloat(value ?? "0");
+		return Number.isFinite(parsed) ? parsed : 0;
+	};
 
-		const items = Array.isArray(data.data) ? (data.data as AiGatewayModel[]) : [];
-		for (const model of items) {
-			const tags = Array.isArray(model.tags) ? model.tags : [];
-			// Only include models that support tools
-			if (!tags.includes("tool-use")) continue;
+	const items = Array.isArray(data.data) ? (data.data as AiGatewayModel[]) : [];
+	for (const model of items) {
+		const tags = Array.isArray(model.tags) ? model.tags : [];
+		// Only include models that support tools
+		if (!tags.includes("tool-use")) continue;
 
-			const input: ("text" | "image")[] = ["text"];
-			if (tags.includes("vision")) {
-				input.push("image");
-			}
-
-			const inputCost = roundCost(toNumber(model.pricing?.input) * 1_000_000);
-			const outputCost = roundCost(toNumber(model.pricing?.output) * 1_000_000);
-			const cacheReadCost = roundCost(toNumber(model.pricing?.input_cache_read) * 1_000_000);
-			const cacheWriteCost = roundCost(toNumber(model.pricing?.input_cache_write) * 1_000_000);
-
-			models.push({
-				id: model.id,
-				name: model.name || model.id,
-				api: "anthropic-messages",
-				baseUrl: AI_GATEWAY_BASE_URL,
-				provider: "vercel-ai-gateway",
-				reasoning: tags.includes("reasoning"),
-				input,
-				cost: {
-					input: inputCost,
-					output: outputCost,
-					cacheRead: cacheReadCost,
-					cacheWrite: cacheWriteCost,
-				},
-				contextWindow: model.context_window || 4096,
-				maxTokens: model.max_tokens || 4096,
-			});
+		const input: ("text" | "image")[] = ["text"];
+		if (tags.includes("vision")) {
+			input.push("image");
 		}
 
-		console.log(`Fetched ${models.length} tool-capable models from Vercel AI Gateway`);
-		return models;
-	} catch (error) {
-		console.error("Failed to fetch Vercel AI Gateway models:", error);
-		return [];
+		const inputCost = roundCost(toNumber(model.pricing?.input) * 1_000_000);
+		const outputCost = roundCost(toNumber(model.pricing?.output) * 1_000_000);
+		const cacheReadCost = roundCost(toNumber(model.pricing?.input_cache_read) * 1_000_000);
+		const cacheWriteCost = roundCost(toNumber(model.pricing?.input_cache_write) * 1_000_000);
+
+		models.push({
+			id: model.id,
+			name: model.name || model.id,
+			api: "anthropic-messages",
+			baseUrl: AI_GATEWAY_BASE_URL,
+			provider: "vercel-ai-gateway",
+			reasoning: tags.includes("reasoning"),
+			input,
+			cost: {
+				input: inputCost,
+				output: outputCost,
+				cacheRead: cacheReadCost,
+				cacheWrite: cacheWriteCost,
+			},
+			contextWindow: model.context_window || 4096,
+			maxTokens: model.max_tokens || 4096,
+		});
 	}
+
+	console.log(`Fetched ${models.length} tool-capable models from Vercel AI Gateway`);
+	return models;
 }
 
 async function loadModelsDevData(): Promise<Model<any>[]> {
-	try {
-		console.log("Fetching models from models.dev API...");
-		const response = await fetch("https://models.dev/api.json");
-		const data = await response.json();
+	console.log("Fetching models from models.dev API...");
+	const data = await fetchJson<Record<string, any>>(
+		"https://models.dev/api.json",
+		"models.dev catalog",
+	);
 
-		const models: Model<any>[] = [];
+	const models: Model<any>[] = [];
 		const nvidiaNimModelIds = data.nvidia?.models ? await fetchNvidiaNimModelIds() : new Map<string, string>();
 
 		// Process Amazon Bedrock models
@@ -1993,12 +1990,8 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 			}
 		}
 
-		console.log(`Loaded ${models.length} tool-capable models from models.dev`);
-		return models;
-	} catch (error) {
-		console.error("Failed to load models.dev data:", error);
-		return [];
-	}
+	console.log(`Loaded ${models.length} tool-capable models from models.dev`);
+	return models;
 }
 
 async function generateModels() {
@@ -2704,6 +2697,17 @@ async function generateModels() {
 		entry.models.push(typedEntry(model, entry.base_url));
 	}
 
+	if (
+		modelsDevModels.length === 0 ||
+		openRouterModels.length === 0 ||
+		Object.keys(catalog).length === 0 ||
+		table.length === 0
+	) {
+		throw new Error(
+			`Refusing to overwrite catalog/providers with incomplete data (models.dev=${modelsDevModels.length}, openrouter=${openRouterModels.length}, catalogProviders=${Object.keys(catalog).length}, tableProviders=${table.length})`,
+		);
+	}
+
 	writeFileSync(
 		join(repoRoot, "crates/micro-models/data/catalog.json"),
 		`${JSON.stringify({ providers: catalog }, undefined, "\t")}\n`,
@@ -2736,4 +2740,7 @@ async function generateModels() {
 }
 
 // Run the generator
-generateModels().catch(console.error);
+generateModels().catch((error) => {
+	console.error("Model generation failed:", error);
+	process.exitCode = 1;
+});

@@ -5,7 +5,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use micro_models::{Catalog, Resolution, TokenUsage, WireApi, COPILOT_BASE_URL};
+use micro_models::{
+    token_usage, Catalog, Resolution, TokenUsage, TokenUsageExt, WireApi, COPILOT_BASE_URL,
+};
 
 const COPILOT_LISTING: &str = include_str!("../testdata/copilot-models.json");
 const OPENROUTER_LISTING: &str = include_str!("../testdata/openrouter-models.json");
@@ -47,7 +49,7 @@ fn the_bundled_catalog_is_usable_with_no_setup() {
     assert!(!catalog.is_empty());
     let model = catalog.resolve("anthropic/claude-opus-5").model().unwrap();
     assert_eq!(model.api, WireApi::AnthropicMessages);
-    assert!(model.price(TokenUsage::new(1_000, 1_000)).total() > 0.0);
+    assert!(model.price(token_usage(1_000, 1_000)).total() > 0.0);
 }
 
 #[test]
@@ -124,12 +126,13 @@ fn a_copilot_listing_narrows_the_catalog_to_the_entitled_models() {
     catalog.retain_providers(&["github-copilot"]);
 
     let entitled: Vec<&str> = listed.iter().map(|m| m.id.as_str()).collect();
-    let usable: Vec<&str> = catalog
+    let mut usable: Vec<&str> = catalog
         .models()
         .iter()
         .filter(|m| entitled.contains(&m.id.as_str()))
         .map(|m| m.id.as_str())
         .collect();
+    usable.sort();
 
     assert_eq!(usable, vec!["claude-opus-5", "gpt-5.6-terra", "kimi-k3"]);
 }
@@ -138,17 +141,17 @@ fn a_copilot_listing_narrows_the_catalog_to_the_entitled_models() {
 fn an_ambiguous_query_reports_its_candidates() {
     let catalog = Catalog::bundled();
 
-    let Resolution::Ambiguous(candidates) = catalog.resolve("claude-opus-5") else {
-        panic!("`claude-opus-5` is served by more than one provider");
+    let Resolution::Ambiguous(candidates) = catalog.resolve("claude-sonnet-5") else {
+        panic!("`claude-sonnet-5` is served by more than one provider");
     };
 
     let qualified: Vec<String> = candidates.iter().map(|m| m.qualified_id()).collect();
     assert!(
-        qualified.contains(&"anthropic/claude-opus-5".to_string()),
+        qualified.contains(&"anthropic/claude-sonnet-5".to_string()),
         "{qualified:?}"
     );
     assert!(
-        qualified.contains(&"github-copilot/claude-opus-5".to_string()),
+        qualified.contains(&"github-copilot/claude-sonnet-5".to_string()),
         "{qualified:?}"
     );
 }
@@ -176,9 +179,9 @@ fn a_session_total_is_the_sum_of_its_requests() {
     let model = catalog.resolve("anthropic/claude-opus-5").model().unwrap();
 
     let turns = [
-        TokenUsage::new(2_000, 500),
-        TokenUsage::new(1_000, 400).with_cache(2_000, 2_000),
-        TokenUsage::new(800, 1_200).with_cache(3_000, 0),
+        token_usage(2_000, 500),
+        token_usage(1_000, 400).with_cache(2_000, 2_000),
+        token_usage(800, 1_200).with_cache(3_000, 0),
     ];
 
     let total: f64 = turns.iter().map(|t| model.price(*t).total()).sum();

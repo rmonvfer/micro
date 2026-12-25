@@ -19,7 +19,7 @@ The installer verifies the release checksum, installs versioned distributions un
 
 Managed installations check for updates once every 24 hours when starting an interactive session. Run `micro update` to update immediately, set `auto_update` to `false` in the configuration, or set `MICRO_NO_AUTO_UPDATE=1` for one launch.
 
-To install from a source checkout instead:
+To install from a source checkout instead, install Zig 0.15.2 for macOS builds, then run:
 
 ```bash
 cargo install --path crates/micro-cli
@@ -30,6 +30,10 @@ Source installations are not managed by the release updater. Run the checkout wi
 ```bash
 cargo run --bin micro -- "explain this repository"
 ```
+
+On macOS, run `micro app` to open the desktop interface. Run
+`scripts/bundle-mac` to build `target/release/Harness.app` for launching from
+Finder and receiving system notifications.
 
 After installation, connect a provider and start a session:
 
@@ -146,8 +150,11 @@ Read the [documentation site](https://rmonvfer.github.io/micro/) or browse the M
 - [Local models with llama.cpp](docs/llama-cpp.md)
 - [Configuration](docs/configuration.md)
 - [Security model](docs/security.md)
+- [Command sandbox](docs/sandbox.md)
 - [Extensions](docs/extensions.md)
+- [Unified TUI & GUI plugins](docs/plugins.md)
 - [Virtual models](docs/virtual-models.md)
+- [Testing extensions](docs/extension-testing.md)
 - [Remote control](docs/remote-control.md)
 - [RPC mode](docs/rpc.md)
 - [Ledger format](docs/ledger.md)
