@@ -67,6 +67,60 @@ mod chosen_model {
         assert!(can_restore(&catalog, "openai-codex/gpt-5", false));
     }
 
+    /// A conversation's model is matched exactly, so one that is gone never becomes the model its
+    /// name happens to be part of.
+    #[test]
+    fn a_held_model_is_never_matched_loosely() {
+        let catalog = Catalog::bundled();
+        let held = |model: &str| Selection {
+            model_origin: ModelOrigin::Held,
+            ..selection(model, None)
+        };
+
+        for gone in ["router/free", "router/fusion", "router/auto"] {
+            assert!(listed_model(&catalog, &held(gone)).is_err(), "{gone}");
+            assert!(assumed_model(&catalog, &held(gone)).is_none(), "{gone}");
+            assert!(may_give_way(&catalog, &held(gone)), "{gone}");
+        }
+        assert!(pick_model(&catalog, &held("router/free")).is_ok());
+        assert_eq!(
+            listed_model(&catalog, &held("anthropic/claude-opus-5"))
+                .unwrap()
+                .qualified_id(),
+            "anthropic/claude-opus-5"
+        );
+    }
+
+    /// The settings may name a model as loosely as `/model` allows, by its vendor or by part of its
+    /// name, so only a qualifier that belongs to nothing here says the model is gone.
+    #[test]
+    fn a_configured_model_is_matched_loosely_unless_its_provider_is_gone() {
+        let catalog = Catalog::bundled();
+        let configured = |model: &str| Selection {
+            model_origin: ModelOrigin::Configured,
+            ..selection(model, None)
+        };
+
+        assert!(listed_model(&catalog, &configured("router/free")).is_err());
+        assert!(may_give_way(&catalog, &configured("router/free")));
+
+        let by_vendor = catalog
+            .by_provider("openrouter")
+            .find(|model| model.id.starts_with("moonshotai/"))
+            .expect("the bundled catalog lists this vendor");
+        assert!(!is_gone(&catalog, &by_vendor.id));
+        assert_eq!(
+            catalog.resolve(&by_vendor.id).model().cloned(),
+            listed_model(&catalog, &configured(&by_vendor.id)).ok()
+        );
+
+        let ambiguous = configured("claude-sonnet-5");
+        let error = listed_model(&catalog, &ambiguous).unwrap_err().to_string();
+        assert!(error.contains("anthropic/claude-sonnet-5"), "{error}");
+        assert!(!may_give_way(&catalog, &ambiguous));
+        assert!(!may_give_way(&catalog, &selection("router/free", None)));
+    }
+
     #[test]
     fn a_saved_model_gives_way_to_the_one_the_settings_name() {
         let catalog = Catalog::bundled();

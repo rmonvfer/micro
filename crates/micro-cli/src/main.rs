@@ -11,6 +11,7 @@ use clap::Subcommand;
 use micro_types::ContentBlock;
 use micro_types::Message;
 use micro_types::ThinkingLevel;
+use runtime::ModelOrigin;
 use runtime::Selection;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -943,7 +944,10 @@ async fn run(mut cli: Cli, given: Vec<micro_extensions::Given>) -> Result<()> {
     let selection = Selection {
         resources: resources.clone(),
         model: settings.model.clone(),
-        model_is_saved: !names_a_model(&cli),
+        model_origin: match names_a_model(&cli) {
+            true => ModelOrigin::Named,
+            false => ModelOrigin::Configured,
+        },
         provider: settings.provider.clone(),
         thinking,
         tools: cli.tools.clone(),

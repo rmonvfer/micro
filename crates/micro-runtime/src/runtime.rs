@@ -38,13 +38,25 @@ Use Typst math syntax, such as `frac(a, b)`, `sqrt(x)`, and `sum_(i=1)^n i`, not
 Graphical terminals draw pictures: reading an image file puts it on the user's screen as well as \
 in front of you, so read one to show it to them";
 
+/// Where a run's model comes from, which decides how it is looked up and what happens when it
+/// cannot be used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModelOrigin {
+    /// Named for this run, as loosely as `/model` allows. It has to resolve.
+    #[default]
+    Named,
+    /// Written in the settings, as loosely as `/model` allows. It gives way to the default when it
+    /// is gone.
+    Configured,
+    /// The exact model a conversation was held with. It gives way to the default when it is gone.
+    Held,
+}
+
 /// How the user asked for a model and provider before anything was resolved.
 #[derive(Debug, Clone, Default)]
 pub struct Selection {
     pub model: Option<String>,
-    /// Whether `model` was saved earlier rather than named for this run. A saved model that can no
-    /// longer be used gives way to the default; one named for this run is an error.
-    pub model_is_saved: bool,
+    pub model_origin: ModelOrigin,
     pub provider: Option<String>,
     pub thinking: ThinkingLevel,
     /// When this names anything, only these tools are offered to the model.
@@ -351,6 +363,61 @@ fn can_converse(model: &ModelDef, has_extensions: bool) -> bool {
         && (model.api != micro_models::WireApi::Virtual || has_extensions)
 }
 
+/// Whether micro knows `provider`, from its own table or because the catalog lists models of it.
+fn knows_provider(catalog: &Catalog, provider: &str) -> bool {
+    micro_auth::providers().contains(&provider) || catalog.by_provider(provider).next().is_some()
+}
+
+/// Whether `query` is qualified by a name that belongs to nothing here: neither a provider nor, as
+/// in `moonshotai/kimi-k3`, the vendor a provider lists models under. Matching such a query loosely
+/// would find a model it was never the name of.
+fn is_gone(catalog: &Catalog, query: &str) -> bool {
+    let Some((owner, _)) = query.trim().split_once('/') else {
+        return false;
+    };
+    let is_vendor = |id: &str| {
+        id.split_once('/')
+            .is_some_and(|(vendor, _)| vendor.eq_ignore_ascii_case(owner))
+    };
+    !knows_provider(catalog, micro_auth::canonical_provider(owner))
+        && !catalog.models().iter().any(|model| {
+            model.provider.eq_ignore_ascii_case(owner)
+                || is_vendor(&model.id)
+                || model.aliases.iter().any(|alias| is_vendor(alias))
+        })
+}
+
+/// The catalog's entry for the model a run asked for, looked up as its origin allows.
+fn listed_model(catalog: &Catalog, selection: &Selection) -> Result<ModelDef> {
+    let Some(query) = selection.model.as_deref() else {
+        return pick_model(catalog, selection);
+    };
+    let found = match selection.model_origin {
+        ModelOrigin::Held => query
+            .split_once('/')
+            .and_then(|(provider, id)| catalog.get(micro_auth::canonical_provider(provider), id))
+            .cloned(),
+        ModelOrigin::Configured if is_gone(catalog, query) => None,
+        _ => return pick_model(catalog, selection),
+    };
+    found.ok_or_else(|| anyhow!("nothing here lists `{query}`"))
+}
+
+/// Whether the model a run asked for may give way to the default. One named for the run may not,
+/// nor may a configured name several models answer to, since only the user can say which was meant.
+fn may_give_way(catalog: &Catalog, selection: &Selection) -> bool {
+    let Some(query) = selection.model.as_deref() else {
+        return false;
+    };
+    match selection.model_origin {
+        ModelOrigin::Named => false,
+        ModelOrigin::Held => true,
+        ModelOrigin::Configured => {
+            is_gone(catalog, query) || catalog.resolve(query).candidates().len() < 2
+        }
+    }
+}
+
 /// Whether the model a session was held with, by its qualified id, belongs to a provider that can
 /// still be reached.
 fn can_restore(catalog: &Catalog, model_id: &str, has_extensions: bool) -> bool {
@@ -360,10 +427,7 @@ fn can_restore(catalog: &Catalog, model_id: &str, has_extensions: bool) -> bool 
     let provider = micro_auth::canonical_provider(provider);
     match catalog.get(provider, id) {
         Some(model) => can_converse(model, has_extensions),
-        None => {
-            micro_auth::providers().contains(&provider)
-                || catalog.by_provider(provider).next().is_some()
-        }
+        None => knows_provider(catalog, provider),
     }
 }
 
@@ -376,10 +440,11 @@ fn model_without_saved(
 ) -> Result<ModelDef> {
     let configured = Selection {
         model: settings.model.clone(),
+        model_origin: ModelOrigin::Configured,
         provider: settings.provider.clone(),
         ..Selection::default()
     };
-    let model = pick_model(catalog, &configured)
+    let model = listed_model(catalog, &configured)
         .ok()
         .or_else(|| assumed_model(catalog, &configured))
         .filter(|model| can_converse(model, has_extensions));
@@ -515,7 +580,7 @@ pub async fn build(
     };
     if let Err(error) = listing {
         catalog.apply_codex_listing(&[]);
-        if codex_selected && pick_model(&catalog, selection).is_err() {
+        if codex_selected && listed_model(&catalog, selection).is_err() {
             return Err(error.context("Could not load Codex models"));
         }
         eprintln!("note: could not refresh Codex models: {error}");
@@ -526,7 +591,7 @@ pub async fn build(
     // to use it. When neither the catalog on hand nor the provider's own listing has heard of the
     // name, the name is still taken at its word rather than kept from starting.
     let mut taken_at_its_word = None;
-    let picked = match pick_model(&catalog, selection) {
+    let picked = match listed_model(&catalog, selection) {
         Ok(model) => Ok(model),
 
         Err(unknown) => {
@@ -537,7 +602,7 @@ pub async fn build(
                 }
                 crate::virtual_models::add_to_catalog(&mut catalog, extensions.as_deref());
             }
-            match pick_model(&catalog, selection) {
+            match listed_model(&catalog, selection) {
                 Ok(model) => Ok(model),
                 Err(_) => match assumed_model(&catalog, selection) {
                     Some(model) => {
@@ -557,7 +622,7 @@ pub async fn build(
     let saved = selection
         .model
         .as_deref()
-        .filter(|_| selection.model_is_saved);
+        .filter(|_| may_give_way(&catalog, selection));
     let mut model_notice = None;
     let model = match (picked, saved) {
         (Ok(model), None) => model,
@@ -666,7 +731,7 @@ pub async fn build(
     // said once.
     let held_with = session.meta().model_id.clone();
     if resumed
-        && selection.model_is_saved
+        && selection.model_origin != ModelOrigin::Named
         && !held_with.is_empty()
         && !can_restore(&catalog, &held_with, extensions.is_some())
     {

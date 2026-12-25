@@ -557,29 +557,26 @@ fn an_ambiguous_model_reports_the_candidates_rather_than_guessing() {
     assert_eq!(api.request_count(), 0, "no request should go out");
 }
 
-/// A saved model may belong to a provider that is gone. The run opens on the model it would use with
-/// nothing saved, and says so.
-#[test]
-fn a_saved_model_that_is_gone_gives_way_to_the_default_with_a_notice() {
-    let api = FakeApi::start([Reply::text("still answering")]);
-    let fixture = Fixture::new(&api);
-    std::fs::write(
-        fixture.home().join("config.json"),
+/// Save `model` as the default, with `local/test-model`, served by `api`, the only model there is a
+/// credential for.
+fn save_default_model(fixture: &Fixture, api: &FakeApi, model: &str) {
+    let write = |name: &str, contents: serde_json::Value| {
+        std::fs::write(fixture.home().join(name), contents.to_string()).unwrap();
+    };
+    write(
+        "config.json",
         json!({
             "default_project_trust": "always",
-            "model": "router/auto",
+            "model": model,
             "provider": "local",
-        })
-        .to_string(),
-    )
-    .unwrap();
-    std::fs::write(
-        fixture.home().join("auth.json"),
-        json!({ "local": { "type": "api_key", "key": "test-key" } }).to_string(),
-    )
-    .unwrap();
-    std::fs::write(
-        fixture.home().join("models.json"),
+        }),
+    );
+    write(
+        "auth.json",
+        json!({ "local": { "type": "api_key", "key": "test-key" } }),
+    );
+    write(
+        "models.json",
         json!({
             "providers": {
                 "local": {
@@ -593,10 +590,17 @@ fn a_saved_model_that_is_gone_gives_way_to_the_default_with_a_notice() {
                     }],
                 },
             },
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
+}
+
+/// A saved model may belong to a provider that is gone. The run opens on the model it would use with
+/// nothing saved, and says so.
+#[test]
+fn a_saved_model_that_is_gone_gives_way_to_the_default_with_a_notice() {
+    let api = FakeApi::start([Reply::text("still answering")]);
+    let fixture = Fixture::new(&api);
+    save_default_model(&fixture, &api, "router/auto");
 
     let output = fixture.print(&["hello"]);
 
@@ -614,6 +618,54 @@ fn a_saved_model_that_is_gone_gives_way_to_the_default_with_a_notice() {
     asked.expect_failure("micro --print with a model that is gone, named for this run");
     assert!(asked.stderr.contains("`router/auto` matches"));
     assert_eq!(api.request_count(), 1, "no request should go out");
+}
+
+/// `router/free` is part of `openrouter/openrouter/free`, which is another provider's model and not
+/// the one that was saved.
+#[test]
+fn a_saved_model_that_is_gone_is_not_replaced_by_one_its_name_is_part_of() {
+    let api = FakeApi::start([Reply::text("first answer"), Reply::text("second answer")]);
+    let fixture = Fixture::new(&api);
+    save_default_model(&fixture, &api, "router/free");
+    let notice = "Could not restore model router/free. Using local/test-model.";
+
+    let launched = fixture.print(&["--session-id", "routed", "hello"]);
+    launched.expect_success("micro --print with a saved model that is gone");
+    assert!(launched.stderr.contains(notice), "{:?}", launched.stderr);
+    assert_eq!(api.request(0)["model"], "test-model");
+
+    let meta = fixture.home().join("sessions/routed.meta.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&meta).unwrap()).unwrap();
+    saved["model_id"] = json!("router/free");
+    std::fs::write(&meta, saved.to_string()).unwrap();
+
+    let resumed = fixture.print(&["--resume", "routed", "a follow-up"]);
+    resumed.expect_success("the resumed run");
+    assert!(resumed.stderr.contains(notice), "{:?}", resumed.stderr);
+    assert_eq!(api.request(1)["model"], "test-model");
+}
+
+#[test]
+fn an_ambiguous_model_in_the_config_reports_the_candidates() {
+    let api = FakeApi::start([]);
+    let fixture = Fixture::new(&api);
+    std::fs::write(
+        fixture.home().join("config.json"),
+        json!({ "default_project_trust": "always", "model": "claude-sonnet-5" }).to_string(),
+    )
+    .unwrap();
+
+    let output = fixture.print(&["hello"]);
+
+    output.expect_failure("micro --print with an ambiguous saved model");
+    assert!(
+        output.stderr.contains("anthropic/claude-sonnet-5")
+            && output.stderr.contains("github-copilot/claude-sonnet-5"),
+        "both candidates should be named, got {:?}",
+        output.stderr
+    );
+    assert_eq!(api.request_count(), 0, "no request should go out");
 }
 
 /// The model a session was held with is looked for when the session is carried on, and the session

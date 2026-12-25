@@ -561,7 +561,10 @@ fn model_selection(
         model: selected
             .map(|(provider, id)| format!("{provider}/{id}"))
             .or_else(|| settings.model.clone()),
-        model_is_saved: true,
+        model_origin: match selected {
+            Some(_) => runtime::ModelOrigin::Held,
+            None => runtime::ModelOrigin::Configured,
+        },
         provider: selected
             .map(|(provider, _)| provider.clone())
             .or_else(|| settings.provider.clone()),
@@ -2193,6 +2196,7 @@ mod tests {
             (chosen.id.clone(), chosen.provider.clone())
         );
         assert_eq!(selection.thinking, ThinkingLevel::High);
+        assert_eq!(selection.model_origin, runtime::ModelOrigin::Configured);
         assert_eq!(
             draft_access(folder.path(), &settings),
             Some(Access::ReadOnly)
@@ -2259,6 +2263,7 @@ mod tests {
             .unwrap()
             .to_runtime(target.thinking);
         assert_eq!(target.model, Some(model.qualified_id()));
+        assert_eq!(target.model_origin, runtime::ModelOrigin::Held);
         assert_eq!(
             (draft.provider, draft.id),
             (runtime.provider.clone(), runtime.id.clone())
