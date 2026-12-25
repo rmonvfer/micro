@@ -142,10 +142,6 @@ pub enum CommandOutcome {
     RemoteControl {
         action: RemoteAction,
     },
-    /// Configure command sandbox access in the interactive host.
-    Sandbox {
-        argument: Option<String>,
-    },
     /// Inspect MCP servers, sign in to them, or reconnect them, in the interactive host.
     Mcp {
         argument: String,
@@ -470,10 +466,6 @@ impl fmt::Debug for CommandOutcome {
             CommandOutcome::Export { path } => formatter
                 .debug_struct("Export")
                 .field("path", path)
-                .finish(),
-            CommandOutcome::Sandbox { argument } => formatter
-                .debug_struct("Sandbox")
-                .field("argument", argument)
                 .finish(),
             CommandOutcome::Mcp { argument } => formatter
                 .debug_struct("Mcp")

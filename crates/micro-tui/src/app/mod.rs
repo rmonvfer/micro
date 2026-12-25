@@ -56,7 +56,7 @@ pub struct TuiOptions {
     pub thinking: ThinkingLevel,
     /// The palette to paint in.
     pub theme: Option<Theme>,
-    /// Where tool calls come to be approved, when anything is gating them.
+    /// Where what the runtime wants said arrives, when anything has something to say.
     pub questions: Option<crate::ui::UiRequests>,
     /// How a slash command is run.
     pub commands: Option<Box<dyn Commands + 'static>>,
@@ -270,8 +270,6 @@ pub struct App {
     /// The sessions `/resume` offers to continue, while they are being chosen from.
     session_selector: Option<SessionSelector>,
     key_prompt: Option<KeyPrompt>,
-    /// A question the user has been asked, waiting for the picker that is showing it.
-    question: Option<crate::ui::UiRequest>,
     /// The workspace's files, for completing a name after `@`.
     file_index: Option<Vec<String>>,
 
@@ -424,7 +422,6 @@ impl App {
             fork_selector: None,
             session_selector: None,
             key_prompt: None,
-            question: None,
             file_index: None,
             handed_over: 0,
             subscription: options.subscription,
@@ -1092,7 +1089,6 @@ impl App {
     /// Take in what the host did with a command.
     pub fn apply_result(&mut self, applied: Applied) {
         match applied {
-            Applied::RunGrantedCommand { command } => self.queue_line(format!("!{command}")),
             Applied::Nothing => {}
 
             Applied::Model { .. } | Applied::SystemPrompt { .. } => {}

@@ -23,7 +23,6 @@ micro-models = { workspace = true }
 micro-provider = { workspace = true }
 micro-rpc = { workspace = true }
 micro-runtime = { workspace = true }
-micro-sandbox = { workspace = true }
 micro-session = { workspace = true }
 micro-text = { workspace = true }
 micro-theme = { workspace = true }

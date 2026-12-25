@@ -98,7 +98,7 @@ pub enum Action {
         col: u16,
         row: u16,
     },
-    /// Back out of whatever is asking: an approval, a picker, the command menu.
+    /// Back out of whatever is asking: a picker, the command menu.
     Cancel,
     /// Ctrl+R: rename what a list has chosen.
     Rename,

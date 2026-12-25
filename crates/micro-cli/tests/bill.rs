@@ -240,6 +240,64 @@ fn blocks(report: &str) -> Vec<Block> {
     read
 }
 
+/// A log that holds a kind of line and a span source nothing writes resumes, bills and explains a
+/// cache miss like any other.
+#[test]
+fn a_session_that_recorded_sandbox_decisions_resumes_and_bills() {
+    let api = FakeApi::start([
+        answer("the first answer", 1_000, 0, 200),
+        answer("the second answer", 1_500, 0, 100),
+    ]);
+    let fixture = Fixture::new(&api);
+    priced(&fixture, &api);
+    fixture
+        .print(&["-m", "test", "the original question"])
+        .expect_success("the first run");
+
+    let id = session_id(&fixture);
+    let log = fixture.home().join("sessions").join(format!("{id}.jsonl"));
+    let spans = "\"prefix_spans\":[";
+    let recorded = std::fs::read_to_string(&log).expect("read the session log");
+    assert!(recorded.contains(spans), "{recorded}");
+    let decision = json!({
+        "v": 1, "seq": 100, "ts": 1_786_000_000_000u64,
+        "event": {
+            "type": "sandbox_decision", "policy": "workspace-write", "operation": "write",
+            "path_or_host": "/etc/hosts", "allowed": false,
+        },
+    });
+    let from_sandbox = json!({ "source": "sandbox", "bytes": 40, "hash": "ab" });
+    std::fs::write(
+        &log,
+        format!(
+            "{}{decision}\n",
+            recorded.replacen(spans, &format!("{spans}{from_sandbox},"), 1)
+        ),
+    )
+    .expect("write the session log");
+
+    let recorded_bill = fixture.micro_run(&["bill", &id]);
+    recorded_bill.expect_success("micro bill");
+    assert!(
+        recorded_bill.stdout.contains("sandbox"),
+        "{}",
+        recorded_bill.stdout
+    );
+
+    fixture
+        .print(&["-m", "test", "--resume", &id, "a follow-up"])
+        .expect_success("the resumed run");
+    assert!(support::transcript(&api.request(1)).contains("the original question"));
+
+    let billed = fixture.micro_run(&["bill", &id]);
+    billed.expect_success("micro bill");
+    assert_eq!(blocks(&billed.stdout).len(), 2, "{}", billed.stdout);
+
+    fixture
+        .micro_run(&["why-miss", &id, "1"])
+        .expect_success("micro why-miss");
+}
+
 /// `micro bill <session>` against a ledger written by hand: every figure in it is known in advance.
 #[test]
 fn the_bill_subcommand_reads_a_recorded_ledger() {

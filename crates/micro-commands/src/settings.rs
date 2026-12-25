@@ -84,17 +84,6 @@ fn numeric_choices(
     )
 }
 
-/// The sandbox policy in force, as a name to show.
-pub(crate) fn policy_name(settings: &micro_config::Settings) -> &str {
-    let Some(written) = &settings.sandbox else {
-        return "workspace-write";
-    };
-    written
-        .as_str()
-        .or_else(|| written.get("mode").and_then(serde_json::Value::as_str))
-        .unwrap_or("workspace-write")
-}
-
 /// What a session may spend, as an amount to show.
 pub(crate) fn spending_limit(budget: f64) -> String {
     match budget > 0.0 {
@@ -684,46 +673,6 @@ pub const SETTINGS: &[SettingSpec] = &[
         },
     },
     bool_setting!("clear_on_shrink", "Clear on shrink", clear_on_shrink),
-    SettingSpec {
-        key: "sandbox",
-        label: "Sandbox",
-        format_value: |now| policy_name(now).to_string(),
-        choices: |now| {
-            let cur = policy_name(now);
-            picker_items(
-                "sandbox",
-                &[
-                    (
-                        "read-only",
-                        "read anything, write nothing",
-                        cur == "read-only",
-                    ),
-                    (
-                        "workspace-write",
-                        "write inside this workspace only",
-                        cur == "workspace-write",
-                    ),
-                    ("full", "no confinement at all", cur == "full"),
-                ],
-            )
-        },
-        describe: |now| {
-            format!(
-                "sandbox is {} (read-only, workspace-write or full)",
-                policy_name(now)
-            )
-        },
-        assign: |config, value| {
-            let policy = value.to_ascii_lowercase();
-            if !["read-only", "workspace-write", "full"].contains(&policy.as_str()) {
-                return Err(format!(
-                    "`{value}` is not read-only, workspace-write or full"
-                ));
-            }
-            config.sandbox = Some(policy.into());
-            Ok(())
-        },
-    },
     SettingSpec {
         key: "budget",
         label: "Budget",

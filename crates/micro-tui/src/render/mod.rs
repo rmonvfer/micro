@@ -1223,7 +1223,7 @@ mod tests {
         assert!(rows[..rule].iter().all(|row| row.is_empty()), "{rows:#?}");
     }
 
-    /// A note pushed while the session starts, such as the warning that the sandbox is off, is
+    /// A note pushed while the session starts, such as a server that did not start, is
     /// drawn under the first screen rather than in place of it.
     #[test]
     fn a_notice_at_startup_sits_under_the_first_screen() {
@@ -1236,7 +1236,7 @@ mod tests {
         );
         app.set_tui_mode(crate::TuiMode::Fullscreen);
         app.notice(
-            "the sandbox is off: commands run under `full` can reach anything you can.",
+            "the MCP server `files` did not start: no such command.",
             micro_commands::MessageKind::Info,
         );
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).expect("backend");
@@ -1247,7 +1247,7 @@ mod tests {
 
         let mark = at("█").unwrap_or_else(|| panic!("the mark is drawn: {rows:#?}"));
         let skills = at("[Skills]").expect("what loaded is listed");
-        let notice = at("the sandbox is off").expect("the notice is drawn");
+        let notice = at("did not start").expect("the notice is drawn");
         assert!(rows[mark].contains(env!("CARGO_PKG_VERSION")), "{rows:#?}");
         assert!(mark < skills && skills < notice, "{rows:#?}");
     }

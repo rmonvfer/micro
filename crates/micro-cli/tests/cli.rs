@@ -708,13 +708,7 @@ fn the_tools_reach_outside_the_workspace_root() {
     std::fs::write(fixture.workspace().join("../outside.txt"), "found me").expect("write outside");
 
     fixture
-        .print(&[
-            "-m",
-            "test",
-            "--sandbox",
-            "full",
-            "copy a note into my home directory",
-        ])
+        .print(&["-m", "test", "copy a note into my home directory"])
         .expect_success("micro --print with paths outside the workspace");
 
     let results = tool_results(&api.request(1));
@@ -723,6 +717,28 @@ fn the_tools_reach_outside_the_workspace_root() {
     assert_eq!(
         std::fs::read_to_string(fixture.home().join("notes/kept.txt")).unwrap_or_default(),
         "from the model"
+    );
+}
+
+#[test]
+fn the_workspace_is_writable_by_commands() {
+    let api = FakeApi::start([
+        Reply::tool_call(
+            "call_1",
+            "bash",
+            json!({ "command": "echo kept > notes.txt" }),
+        ),
+        Reply::text("written"),
+    ]);
+    let fixture = Fixture::new(&api);
+
+    fixture
+        .print(&["-m", "test", "write a note"])
+        .expect_success("micro --print");
+
+    assert_eq!(
+        std::fs::read_to_string(fixture.workspace().join("notes.txt")).unwrap_or_default(),
+        "kept\n"
     );
 }
 

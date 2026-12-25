@@ -35,8 +35,7 @@ use micro_runtime::{
     browser_tool::{BrowserChannel, BrowserRequest},
     commands::CliCommands,
 };
-use micro_runtime::{remote, runtime, sandbox};
-use micro_sandbox::SandboxPolicy;
+use micro_runtime::{remote, runtime};
 use micro_session::{Session, SessionStore};
 use micro_types::{
     AgentEvent, CompactionActivity, CompactionReason, CompactionStatus, ContentBlock, Message,
@@ -1597,9 +1596,6 @@ async fn apply(live: &mut Live, applied: Applied, events: &async_channel::Sender
                 notice(events, note).await;
             }
         }
-        Applied::RunGrantedCommand { command } => {
-            log::info!("micro granted a command harness does not run: {command}");
-        }
     }
 }
 
@@ -1776,18 +1772,9 @@ async fn boot(
         name: None,
     };
     let trusted = project_trusted(&root, &settings, &asker).await;
-    let mut built = runtime::build(
-        &root,
-        &selection,
-        &opening,
-        &settings,
-        trusted,
-        sandbox::around(SandboxPolicy::Full, &root),
-        None,
-        false,
-    )
-    .await
-    .context("micro could not start a session")?;
+    let mut built = runtime::build(&root, &selection, &opening, &settings, trusted)
+        .await
+        .context("micro could not start a session")?;
     built.commands.set_notifier(asker.clone());
 
     tokio::spawn(remote::follow_selection(

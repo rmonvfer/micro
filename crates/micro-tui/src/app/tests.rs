@@ -1296,27 +1296,6 @@ fn ask(
     answered.try_recv().expect("ask_question answers at once")
 }
 
-/// A command that needs more access is put to the user, and what they pick is the answer.
-#[test]
-fn an_access_question_is_answered_with_the_choice_picked() {
-    let mut app = app();
-    let (request, mut answered) = crate::ui::UiRequest::for_test(
-        "sandbox_access",
-        "Allow the network?",
-        None,
-        vec!["Allow once".to_string(), "Deny".to_string()],
-    );
-    app.ask_question(request);
-    assert!(app.overlay_is_open());
-    assert!(answered.try_recv().is_err(), "nothing is answered yet");
-
-    app.handle(Action::MoveDown);
-    app.handle(Action::Submit);
-
-    assert!(!app.overlay_is_open());
-    assert_eq!(answered.try_recv().unwrap()["value"], "Deny");
-}
-
 /// A request the interface has no way to show is cancelled, so nothing waits on it.
 #[test]
 fn a_request_that_cannot_be_shown_is_cancelled() {

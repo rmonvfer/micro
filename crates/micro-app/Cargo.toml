@@ -23,7 +23,6 @@ micro-mcp = { workspace = true }
 micro-models = { workspace = true }
 micro-prompts = { workspace = true }
 micro-runtime = { workspace = true }
-micro-sandbox = { workspace = true }
 micro-session = { workspace = true }
 micro-skills = { workspace = true }
 micro-text = { workspace = true }

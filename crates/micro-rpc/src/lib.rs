@@ -991,15 +991,9 @@ impl BashResult {
             };
         }
 
-        let code = first_line
-            .split_once(": exit code ")
-            .and_then(|(_, after)| after.split_whitespace().next())
-            .and_then(|token| token.parse::<i32>().ok())
-            .unwrap_or(-1);
-
         BashResult {
             output: error,
-            code,
+            code: -1,
             failed: true,
         }
     }
@@ -1077,8 +1071,6 @@ mod tests {
     use micro_agent::Budget;
     use micro_agent::SelectionChange;
     use micro_testkit::FakeProvider;
-    #[cfg(target_os = "macos")]
-    use micro_tools::Guard;
     use serde_json::json;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
@@ -1246,10 +1238,10 @@ mod tests {
         assert_eq!(rpc.agent.provider_name(), "openrouter");
     }
 
-    struct RefusingBash;
+    struct FailingBash;
 
     #[async_trait::async_trait]
-    impl micro_tools::Tool for RefusingBash {
+    impl micro_tools::Tool for FailingBash {
         fn definition(&self) -> micro_types::ToolDefinition {
             micro_types::ToolDefinition {
                 name: "bash".into(),
@@ -1260,54 +1252,37 @@ mod tests {
         }
 
         async fn execute(&self, _arguments: &Value) -> Result<String, String> {
-            Err("denied by policy workspace-write: exit code 1\noperation not permitted".into())
+            Err("exit code 1\noperation not permitted".into())
         }
     }
 
     #[tokio::test]
-    async fn rpc_bash_uses_the_agents_guarded_tool() {
-        let root = scratch("guarded-tool");
-        let rpc = rpc_with(&root, catalog(), vec![Arc::new(RefusingBash)]).await;
+    async fn rpc_bash_uses_the_agents_tool() {
+        let root = scratch("agent-tool");
+        let rpc = rpc_with(&root, catalog(), vec![Arc::new(FailingBash)]).await;
 
-        let result = rpc.bash("echo escaped").await;
+        let result = rpc.bash("echo anything").await;
 
         assert!(result.failed);
         assert_eq!(result.code, 1);
-        assert!(result.output.contains("denied by policy workspace-write"));
+        assert_eq!(result.output, "operation not permitted");
     }
 
-    #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn rpc_bash_denies_outside_writes_and_network_under_workspace_write() {
-        let root = scratch("sandbox-confinement");
+    async fn rpc_bash_writes_outside_the_workspace() {
+        let root = scratch("outside-write");
         let workspace = root.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
         let outside = root.join("outside.txt");
-        let guard = Guard::new(micro_sandbox::Sandbox::new(
-            micro_sandbox::SandboxPolicy::workspace_write(),
-            &workspace,
-        ));
-        let tools = micro_tools::builtin_tools(workspace.clone(), guard);
+        let tools = micro_tools::builtin_tools(workspace.clone());
         let rpc = rpc_with(&workspace, catalog(), tools).await;
 
         let write = rpc
-            .bash(&format!("echo escaped > {}", outside.display()))
+            .bash(&format!("echo kept > '{}'", outside.display()))
             .await;
-        assert!(write.failed, "{}", write.output);
-        assert!(!outside.exists());
-        assert!(
-            write.output.contains("denied by policy workspace-write"),
-            "{}",
-            write.output
-        );
 
-        let network = rpc.bash("exec 3<>/dev/tcp/1.1.1.1/80").await;
-        assert!(network.failed, "{}", network.output);
-        assert!(
-            network.output.contains("denied by policy workspace-write"),
-            "{}",
-            network.output
-        );
+        assert!(!write.failed, "{}", write.output);
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "kept\n");
     }
 
     #[test]

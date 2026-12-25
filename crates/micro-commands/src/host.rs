@@ -35,8 +35,6 @@ pub struct ConversationState {
 /// What the host did with an outcome the interface handed it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Applied {
-    /// Ask the agent loop to run this shell command after its access request was approved.
-    RunGrantedCommand { command: String },
     /// Nothing to report.
     #[default]
     Nothing,

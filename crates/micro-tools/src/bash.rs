@@ -2,7 +2,6 @@
 
 use crate::required_str;
 use crate::truncate;
-use crate::Guard;
 use crate::Tool;
 use crate::ToolContext;
 use crate::ToolOutput;
@@ -91,23 +90,19 @@ async fn shown(output: &str, saved: Option<&Path>) -> String {
 
 pub struct Bash {
     root: PathBuf,
-    guard: Guard,
 }
 
 /// A command that ran to its end, whatever it exited with.
 struct Ran {
-    command: String,
     /// Everything it printed, stdout and stderr interleaved by line.
     combined: String,
     status: ExitStatus,
-    /// Whether the sandbox confined it.
-    confined: bool,
     elapsed: Duration,
 }
 
 impl Bash {
-    pub fn new(root: PathBuf, guard: Guard) -> Self {
-        Bash { root, guard }
+    pub fn new(root: PathBuf) -> Self {
+        Bash { root }
     }
 
     /// Run the command to its end, or fail to.
@@ -116,18 +111,10 @@ impl Bash {
         let command = required_str(arguments, "command")?;
         let timeout_ms = timeout_for(arguments)?;
 
-        let shell = shell();
-        let sandbox = match self.guard.take_one_time_sandbox(&command) {
-            Some(granted) => granted,
-            None => self.guard.sandbox(),
-        };
-        let wrapped = sandbox.wrap(
-            &shell.to_string_lossy(),
-            ["-c".to_string(), command.clone()],
-            &self.root,
-        );
-        let confined = wrapped.enforced;
-        let child = tokio::process::Command::from(wrapped.to_std_command())
+        let child = tokio::process::Command::new(shell())
+            .arg("-c")
+            .arg(&command)
+            .current_dir(&self.root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -198,10 +185,8 @@ impl Bash {
 
         let combined = collected.lock().await.clone();
         Ok(Ran {
-            command,
             combined,
             status,
-            confined,
             elapsed: started.elapsed(),
         })
     }
@@ -215,24 +200,11 @@ impl Bash {
             shown(ran.combined.trim_end(), saved).await
         };
 
-        let failure = match ran.status.code() {
-            Some(0) => return Ok(body),
-            Some(code) => format!("exit code {code}\n{body}"),
-            None => format!("terminated by signal\n{body}"),
-        };
-
-        if !micro_sandbox::is_likely_denied(&ran.status, &body) {
-            return Err(failure);
+        match ran.status.code() {
+            Some(0) => Ok(body),
+            Some(code) => Err(format!("exit code {code}\n{body}")),
+            None => Err(format!("terminated by signal\n{body}")),
         }
-        if !ran.confined {
-            self.guard.record("exec", ran.command.clone(), true);
-            return Err(failure);
-        }
-        self.guard.record("exec", ran.command.clone(), false);
-        Err(format!(
-            "denied by policy {}: {failure}",
-            self.guard.policy()
-        ))
     }
 }
 
@@ -354,8 +326,6 @@ impl Tool for Bash {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use micro_sandbox::Sandbox;
-    use micro_sandbox::SandboxPolicy;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("micro-bash-{name}"));
@@ -364,15 +334,9 @@ mod tests {
         dir.canonicalize().unwrap()
     }
 
-    /// A shell with nothing confining it.
-    fn unconfined(root: PathBuf) -> Bash {
-        let guard = Guard::new(Sandbox::new(SandboxPolicy::Full, root.clone()));
-        Bash::new(root, guard)
-    }
-
     #[tokio::test]
     async fn long_output_keeps_its_ends_and_saves_the_whole_of_it() {
-        let output = unconfined(scratch("long"))
+        let output = Bash::new(scratch("long"))
             .execute(&json!({ "command": "echo first; seq 1 20000; echo last" }))
             .await
             .unwrap();
@@ -395,7 +359,7 @@ mod tests {
 
     #[tokio::test]
     async fn short_output_names_no_file() {
-        let output = unconfined(scratch("short"))
+        let output = Bash::new(scratch("short"))
             .execute(&json!({ "command": "echo brief" }))
             .await
             .unwrap();
@@ -404,7 +368,7 @@ mod tests {
 
     #[tokio::test]
     async fn captures_stdout() {
-        let output = unconfined(scratch("stdout"))
+        let output = Bash::new(scratch("stdout"))
             .execute(&json!({ "command": "echo hello" }))
             .await
             .unwrap();
@@ -413,7 +377,7 @@ mod tests {
 
     #[tokio::test]
     async fn reports_a_non_zero_exit_code_as_an_error() {
-        let error = unconfined(scratch("exit"))
+        let error = Bash::new(scratch("exit"))
             .execute(&json!({ "command": "echo oops >&2; exit 3" }))
             .await
             .unwrap_err();
@@ -422,11 +386,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failing_command_reports_its_exit_code() {
+        let root = scratch("exit-code");
+        let error = Bash::new(root)
+            .execute(&json!({ "command": "exit 3" }))
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("exit code 3"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_command_writes_outside_the_workspace() {
+        let base = scratch("outside");
+        let workspace = base.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let outside = base.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let made = outside.join("made");
+
+        Bash::new(workspace)
+            .execute(&json!({ "command": format!("touch '{}'", made.display()) }))
+            .await
+            .expect("the command runs");
+        assert!(made.exists());
+    }
+
+    #[tokio::test]
     async fn runs_in_the_workspace_root() {
         let root = scratch("cwd");
         std::fs::write(root.join("marker.txt"), "").unwrap();
 
-        let output = unconfined(root)
+        let output = Bash::new(root)
             .execute(&json!({ "command": "ls" }))
             .await
             .unwrap();
@@ -435,7 +425,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_hanging_command_hits_the_timeout() {
-        let error = unconfined(scratch("timeout"))
+        let error = Bash::new(scratch("timeout"))
             .execute(&json!({ "command": "sleep 30", "timeout": 0.25 }))
             .await
             .unwrap_err();
@@ -447,7 +437,7 @@ mod tests {
     #[tokio::test]
     async fn a_running_command_says_what_it_has_printed() {
         let root = scratch("reporting");
-        let bash = unconfined(root.clone());
+        let bash = Bash::new(root.clone());
         let (sender, mut reported) = tokio::sync::mpsc::unbounded_channel();
 
         let output = bash
@@ -480,7 +470,7 @@ mod tests {
     #[tokio::test]
     async fn a_called_command_answers_with_data_as_well_as_text() {
         let root = scratch("structured");
-        let bash = unconfined(root.clone());
+        let bash = Bash::new(root.clone());
         let output = bash
             .call(
                 &json!({ "command": "echo out; echo err >&2; exit 4" }),
@@ -503,7 +493,7 @@ mod tests {
     #[tokio::test]
     async fn a_command_that_printed_nothing_answers_with_empty_output() {
         let root = scratch("structured-empty");
-        let output = unconfined(root.clone())
+        let output = Bash::new(root.clone())
             .call(
                 &json!({ "command": "true" }),
                 &ToolContext::new("call_1", crate::Progress::default()),
@@ -544,7 +534,7 @@ mod tests {
     #[tokio::test]
     async fn a_silent_command_reports_nothing() {
         let root = scratch("silent");
-        let bash = unconfined(root.clone());
+        let bash = Bash::new(root.clone());
         let (sender, mut reported) = tokio::sync::mpsc::unbounded_channel();
 
         bash.execute_reporting(&json!({ "command": "true" }), &crate::Progress::new(sender))
@@ -553,93 +543,5 @@ mod tests {
 
         assert!(reported.try_recv().is_err());
         let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
-/// What the policy does to a command, run against the real thing.
-#[cfg(all(test, target_os = "macos"))]
-mod sandboxed {
-    use super::*;
-    use micro_sandbox::Sandbox;
-    use micro_sandbox::SandboxPolicy;
-    use micro_types::LedgerEvent;
-
-    fn workspace(name: &str) -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("micro-bash-policy-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        let workspace = dir.join("workspace");
-        std::fs::create_dir_all(&workspace).unwrap();
-        (
-            dir.canonicalize().unwrap(),
-            workspace.canonicalize().unwrap(),
-        )
-    }
-
-    #[tokio::test]
-    async fn a_write_outside_the_workspace_is_refused_in_the_name_of_the_policy() {
-        let (dir, workspace) = workspace("outside");
-        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
-        let guard = Guard::new(Sandbox::new(SandboxPolicy::workspace_write(), &workspace))
-            .recording(sender);
-        let target = dir.join("loot.txt");
-
-        let error = Bash::new(workspace, guard)
-            .execute(&json!({ "command": format!("echo taken > {}", target.display()) }))
-            .await
-            .expect_err("the policy does not allow this");
-
-        assert!(
-            error.contains("denied by policy workspace-write"),
-            "the model is told which policy refused: {error}"
-        );
-        assert!(
-            error.contains("exit code"),
-            "and what the command itself said: {error}"
-        );
-        assert!(!target.exists(), "nothing was written");
-
-        match events.try_recv().expect("the refusal was recorded") {
-            LedgerEvent::SandboxDecision {
-                policy,
-                operation,
-                allowed,
-                ..
-            } => {
-                assert_eq!(policy, "workspace-write");
-                assert_eq!(operation, "exec");
-                assert!(!allowed);
-            }
-            other => panic!("expected a sandbox decision, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn a_write_inside_the_workspace_goes_through() {
-        let (_dir, workspace) = workspace("inside");
-        let guard = Guard::new(Sandbox::new(SandboxPolicy::workspace_write(), &workspace));
-
-        Bash::new(workspace.clone(), guard)
-            .execute(&json!({ "command": "echo kept > notes.txt" }))
-            .await
-            .expect("the workspace is writable");
-
-        assert_eq!(
-            std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),
-            "kept\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn read_only_refuses_a_write_to_the_workspace_itself() {
-        let (_dir, workspace) = workspace("read-only");
-        let guard = Guard::new(Sandbox::new(SandboxPolicy::ReadOnly, &workspace));
-
-        let error = Bash::new(workspace.clone(), guard)
-            .execute(&json!({ "command": "echo nope > notes.txt" }))
-            .await
-            .expect_err("read-only writes nothing");
-
-        assert!(error.contains("denied by policy read-only"), "{error}");
-        assert!(!workspace.join("notes.txt").exists());
     }
 }

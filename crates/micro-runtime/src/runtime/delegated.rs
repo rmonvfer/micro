@@ -106,9 +106,8 @@ mod tests {
     use crate::runtime::{persist, stop_child, watch_child};
     use micro_agent::{Agent, ChildSessionHost, SubagentTool};
     use micro_provider::Provider;
-    use micro_sandbox::{Sandbox, SandboxPolicy};
     use micro_testkit::{FakeProvider, Turn};
-    use micro_tools::{Guard, Tool};
+    use micro_tools::Tool;
     use micro_types::{
         AgentEvent, ChildAgentActivity, ChildAgentStatus, ContentBlock, Context as ProviderContext,
         Message, Model, StreamEvent, ToolDefinition,
@@ -601,7 +600,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delegated_agent_writes_real_child_transcript_inherits_read_only_tools_and_returns_its_answer(
+    async fn delegated_agent_writes_real_child_transcript_with_its_failed_call_and_returns_its_answer(
     ) {
         let directory = tempdir().unwrap();
         let workspace = directory.path();
@@ -622,7 +621,7 @@ mod tests {
                     Turn::new().with_tool_call(
                         "child-write",
                         "write",
-                        json!({"path":"blocked.txt","content":"denied"}),
+                        json!({"path":"task.txt/blocked.txt","content":"unwritten"}),
                     ),
                     Turn::text("Read task.txt in the child session."),
                     Turn::text("Parent received the child result."),
@@ -631,8 +630,7 @@ mod tests {
         );
         let (records, receiver) = mpsc::unbounded_channel();
         let writer = persist(parent.clone(), receiver);
-        let policy = Guard::new(Sandbox::new(SandboxPolicy::ReadOnly, workspace));
-        let mut tools = micro_tools::builtin_tools(workspace.to_owned(), policy);
+        let mut tools = micro_tools::builtin_tools(workspace.to_owned());
         tools.push(Arc::new(SubagentTool) as Arc<dyn Tool>);
         let mut agent = Agent::new(
             provider.clone(),
@@ -680,7 +678,10 @@ mod tests {
         assert!(saved.messages.iter().any(|message| matches!(message, Message::ToolResult{tool_call_id,content,is_error:false,..}
             if tool_call_id == "child-read" && content.iter().any(|b| b.as_text().contains("child file contents")))));
         assert!(saved.messages.iter().any(|message| matches!(message, Message::ToolResult{tool_call_id,is_error:true,..} if tool_call_id=="child-write")));
-        assert!(!workspace.join("blocked.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("task.txt")).unwrap(),
+            "child file contents"
+        );
         assert!(messages.iter().any(|message| matches!(message, Message::ToolResult{tool_call_id,content,..} if tool_call_id == "delegate-1" && content.iter().any(|b| b.as_text().contains("Read task.txt in the child session.")))));
         let child_request = provider.call(1);
         assert_eq!(child_request.model.id, "local-model");

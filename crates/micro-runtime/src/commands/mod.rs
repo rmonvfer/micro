@@ -14,11 +14,8 @@ use micro_commands::MenuItem;
 use micro_commands::Picker;
 use micro_models::Catalog;
 use micro_models::ModelDef;
-use micro_sandbox::SandboxPolicy;
 use micro_session::Session;
 use micro_session::SessionStore;
-use serde_json::Value;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -87,12 +84,8 @@ pub struct CliCommands {
     default_tools: crate::default_tools::DefaultTools,
     /// The agent's list of the tools it offers the model.
     offered_tools: Arc<std::sync::RwLock<Option<Vec<String>>>>,
-    /// The policy that commands in this session currently use.
-    sandbox: micro_tools::Guard,
     /// Whether this workspace was trusted when the session started.
     project_trusted: bool,
-    /// Whether a command-line policy overrides settings for this run.
-    sandbox_overridden: bool,
 }
 
 /// What `/session` says about the prompt-cache warmer.
@@ -143,9 +136,7 @@ pub struct HostParts {
     pub available_tools: Vec<String>,
     pub default_tools: crate::default_tools::DefaultTools,
     pub offered_tools: Arc<std::sync::RwLock<Option<Vec<String>>>>,
-    pub sandbox: micro_tools::Guard,
     pub project_trusted: bool,
-    pub sandbox_overridden: bool,
     /// How a phone reaches the interface, once this session has been handed to one.
     pub seam: crate::remote::Seam,
     /// Where the run is copied to while a phone is watching.
@@ -227,9 +218,7 @@ impl CliCommands {
             available_tools: parts.available_tools,
             default_tools: parts.default_tools,
             offered_tools: parts.offered_tools,
-            sandbox: parts.sandbox,
             project_trusted: parts.project_trusted,
-            sandbox_overridden: parts.sandbox_overridden,
         }
     }
 
@@ -274,197 +263,6 @@ impl CliCommands {
         config
             .save_to(&path)
             .map_err(|error| format!("cannot write the settings: {error}"))
-    }
-
-    /// Open sandbox controls or apply a selected scope and policy.
-    fn sandbox_command(&self, argument: Option<&str>) -> CommandOutcome {
-        let requested = argument.unwrap_or_default().trim();
-        if requested.is_empty() {
-            let policy = self.sandbox.sandbox().policy().name();
-            let source = if self.sandbox_overridden {
-                "command line"
-            } else if self.project_trusted
-                && micro_config::ProjectConfig::load(&self.workspace, true)
-                    .ok()
-                    .and_then(|config| config.sandbox)
-                    .is_some()
-            {
-                "project settings"
-            } else {
-                "user settings or default"
-            };
-            return CommandOutcome::Choose(
-                Picker::new(
-                    format!("Sandbox: {policy} ({source})"),
-                    vec![
-                        micro_commands::PickerItem::new(
-                            "Session access",
-                            "change access for commands in this session",
-                            "/sandbox session",
-                        ),
-                        micro_commands::PickerItem::new(
-                            "User default",
-                            "choose the policy new sessions use",
-                            "/sandbox user",
-                        ),
-                        micro_commands::PickerItem::new(
-                            "Project policy",
-                            match self.project_trusted {
-                                true => "choose the policy this trusted project uses",
-                                false => "trust this project before saving a project policy",
-                            },
-                            "/sandbox project",
-                        ),
-                    ],
-                )
-                .titled(),
-            );
-        }
-
-        let scope = requested.split_whitespace().next().unwrap_or_default();
-        if !["session", "user", "project"].contains(&scope) {
-            return CommandOutcome::error("Usage: /sandbox [session|user|project]");
-        }
-        let selected = requested[scope.len()..].trim();
-        if selected.is_empty() {
-            let current = match scope {
-                "session" => self.sandbox.sandbox().policy().name().to_string(),
-                "user" => {
-                    micro_config::Config::load_from(self.config_home.join(micro_config::FILE_NAME))
-                        .ok()
-                        .and_then(|config| config.sandbox)
-                        .and_then(|value| value.as_str().map(str::to_string))
-                        .unwrap_or_else(|| "workspace-write".to_string())
-                }
-                "project" => {
-                    micro_config::ProjectConfig::load(&self.workspace, self.project_trusted)
-                        .ok()
-                        .and_then(|config| config.sandbox)
-                        .and_then(|value| value.as_str().map(str::to_string))
-                        .unwrap_or_else(|| "workspace-write".to_string())
-                }
-                _ => unreachable!(),
-            };
-            return CommandOutcome::Choose(
-                Picker::new(
-                    match scope {
-                        "session" => "Session sandbox",
-                        "user" => "User sandbox default",
-                        "project" => "Project sandbox policy",
-                        _ => unreachable!(),
-                    },
-                    [
-                        ("read-only", "read anything, write nothing"),
-                        ("workspace-write", "write inside the workspace only"),
-                        ("full", "no command confinement"),
-                    ]
-                    .into_iter()
-                    .map(|(policy, detail)| {
-                        micro_commands::PickerItem::new(
-                            policy,
-                            detail,
-                            format!("/sandbox {scope} {policy}"),
-                        )
-                        .current(policy == current)
-                    })
-                    .collect(),
-                )
-                .titled(),
-            );
-        }
-
-        CommandOutcome::Sandbox {
-            argument: Some(requested.to_string()),
-        }
-    }
-
-    /// Apply a sandbox choice selected from the configuration UI.
-    async fn sandbox(&mut self, argument: Option<&str>) -> Applied {
-        let Some(argument) = argument else {
-            return Applied::error("Choose a sandbox scope and policy.");
-        };
-        let mut parts = argument.split_whitespace();
-        let (Some(scope), Some(policy), None) = (parts.next(), parts.next(), parts.next()) else {
-            return Applied::error("Usage: /sandbox <session|user|project> <policy>");
-        };
-        let policy = match policy.parse::<SandboxPolicy>() {
-            Ok(policy) => policy,
-            Err(error) => return Applied::error(error.to_string()),
-        };
-
-        match scope {
-            "session" => {
-                self.sandbox
-                    .set_sandbox(self.sandbox.sandbox_with_policy(policy.clone()));
-                Applied::note(format!(
-                    "Session sandbox is now {}. This grant ends when the session ends.",
-                    policy.name()
-                ))
-            }
-            "user" => {
-                let path = self.config_home.join(micro_config::FILE_NAME);
-                let mut config = match micro_config::Config::load_from(&path) {
-                    Ok(config) => config,
-                    Err(error) => {
-                        return Applied::error(format!("Cannot read the settings: {error}"));
-                    }
-                };
-                config.sandbox =
-                    Some(serde_json::to_value(policy).expect("sandbox policy serializes"));
-                match config.save_to(&path) {
-                    Ok(()) => Applied::note("Saved the user sandbox default for new sessions."),
-                    Err(error) => Applied::error(format!("Could not save the settings: {error}")),
-                }
-            }
-            "project" => {
-                if !self.project_trusted {
-                    return Applied::error(
-                        "Trust this project with `/trust on` before saving a project sandbox policy.",
-                    );
-                }
-                let path = micro_config::ProjectConfig::path(&self.workspace);
-                let mut settings = match fs::read_to_string(&path) {
-                    Ok(contents) if !contents.trim().is_empty() => {
-                        match serde_json::from_str::<serde_json::Map<String, Value>>(&contents) {
-                            Ok(settings) => settings,
-                            Err(error) => {
-                                return Applied::error(format!(
-                                    "Cannot read the project settings: {error}"
-                                ));
-                            }
-                        }
-                    }
-                    Ok(_) => serde_json::Map::new(),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        serde_json::Map::new()
-                    }
-                    Err(error) => {
-                        return Applied::error(format!(
-                            "Cannot read the project settings: {error}"
-                        ));
-                    }
-                };
-                settings.insert(
-                    "sandbox".to_string(),
-                    serde_json::to_value(policy).expect("sandbox policy serializes"),
-                );
-                let Some(parent) = path.parent() else {
-                    return Applied::error("Cannot find the project settings directory.");
-                };
-                if let Err(error) = fs::create_dir_all(parent)
-                    .and_then(|()| {
-                        serde_json::to_string_pretty(&settings).map_err(std::io::Error::other)
-                    })
-                    .and_then(|contents| fs::write(&path, format!("{contents}\n")))
-                {
-                    return Applied::error(format!("Could not save the project settings: {error}"));
-                }
-                Applied::note(
-                    "Saved the sandbox policy for this trusted project. New sessions will use it.",
-                )
-            }
-            _ => Applied::error("Usage: /sandbox <session|user|project> <policy>"),
-        }
     }
 
     /// Run one of the user's own prompt files, if the line names one.

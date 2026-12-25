@@ -1,7 +1,7 @@
 //! Entry point.
 
 use micro_cli::{headless, subcommands, update};
-use micro_runtime::{access, attachments, commands, mcp, remote, runtime, sandbox};
+use micro_runtime::{attachments, commands, mcp, remote, runtime};
 
 use anyhow::Result;
 use clap::Parser;
@@ -150,10 +150,6 @@ struct Cli {
     #[arg(long = "no-approve", conflicts_with = "approve")]
     no_approve: bool,
 
-    /// What commands may touch: read-only, workspace-write, or full.
-    #[arg(long = "sandbox", value_name = "POLICY")]
-    sandbox: Option<String>,
-
     /// Stop this session once it has spent this many dollars.
     #[arg(long = "budget", value_name = "AMOUNT")]
     budget: Option<f64>,
@@ -214,11 +210,6 @@ enum Command {
         session: String,
         /// Which turn to compare with its parent turn.
         turn: u64,
-    },
-    /// Try the sandbox out.
-    Sandbox {
-        #[command(subcommand)]
-        action: SandboxAction,
     },
     /// Check the latest release and update this managed installation.
     Update,
@@ -300,19 +291,6 @@ enum McpAction {
     },
     /// Forget a server's stored sign-in.
     Logout { name: String },
-}
-
-#[derive(Subcommand)]
-enum SandboxAction {
-    /// Run a command the way a session's own tools would, and say what became of it.
-    Try {
-        /// The policy to try, in place of the one this workspace would run under.
-        #[arg(long = "sandbox", value_name = "POLICY")]
-        sandbox: Option<String>,
-        /// The command to run, after `--`.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
-        command: Vec<String>,
-    },
 }
 
 #[derive(Subcommand)]
@@ -555,15 +533,6 @@ fn main() -> std::process::ExitCode {
 }
 
 fn entry() -> Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        let mut arguments = std::env::args();
-        let program = arguments.next();
-        if program.is_some() && arguments.next().as_deref() == Some(micro_sandbox::HELPER_ARG) {
-            micro_sandbox::run_linux_helper(arguments);
-        }
-    }
-
     let arguments: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "macos")]
     let arguments = {
@@ -698,15 +667,6 @@ async fn run(mut cli: Cli) -> Result<()> {
         }
         Some(Command::WhyMiss { session, turn }) => {
             return subcommands::why_miss(session, *turn).await;
-        }
-        Some(Command::Sandbox { action }) => {
-            let root = runtime::workspace(&cli.cwd)?;
-            let settings = settled(&cli)?;
-            return match action {
-                SandboxAction::Try { sandbox, command } => {
-                    sandbox::try_command(&root, sandbox.as_deref(), &settings, command).await
-                }
-            };
         }
         Some(Command::Mcp { action }) => {
             let root = runtime::workspace(&cli.cwd)?;
@@ -876,24 +836,7 @@ async fn run(mut cli: Cli) -> Result<()> {
     };
     let trusted = project_trusted(&root, &settings, has_ui, told).await;
 
-    let confined = sandbox::around(
-        sandbox::policy(cli.sandbox.as_deref(), &root, trusted, &settings)?,
-        &root,
-    );
-    let mut built = runtime::build(
-        &root,
-        &selection,
-        &opening,
-        &settings,
-        trusted,
-        confined.clone(),
-        asker.as_ref().map(|asker| {
-            std::sync::Arc::new(access::TerminalAccessApprover::new(asker.clone()))
-                as std::sync::Arc<dyn micro_tools::AccessApprover>
-        }),
-        cli.sandbox.is_some(),
-    )
-    .await?;
+    let mut built = runtime::build(&root, &selection, &opening, &settings, trusted).await?;
 
     if let Some(asker) = &asker {
         built.commands.set_notifier(asker.clone());
@@ -1187,9 +1130,6 @@ async fn run_command_headlessly(
         micro_commands::host::Applied::Conversation { note, .. } => note,
         micro_commands::host::Applied::SystemPrompt { note, .. } => note,
         micro_commands::host::Applied::Model { note, .. } => note,
-        micro_commands::host::Applied::RunGrantedCommand { command } => {
-            Some(format!("Approved command: {command}"))
-        }
         micro_commands::host::Applied::Nothing => None,
     };
     note.map(|text| HeadlessCommand::Notice {

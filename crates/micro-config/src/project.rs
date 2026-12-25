@@ -4,7 +4,6 @@ use crate::ConfigError;
 use crate::Result;
 use crate::PROJECT_DIR;
 use serde::Deserialize;
-use serde_json::Value;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -15,7 +14,6 @@ pub const PROJECT_SETTINGS_FILE: &str = "settings.json";
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ProjectConfig {
-    pub sandbox: Option<Value>,
     /// Laid over the user's `default_tools`; see [`crate::merge_default_tools`].
     pub default_tools: Option<Vec<String>>,
 }
@@ -78,17 +76,17 @@ mod tests {
     #[test]
     fn a_trusted_project_is_read() {
         let workspace = scratch("trusted");
-        write(&workspace, r#"{"sandbox":"read-only"}"#);
+        write(&workspace, r#"{"default_tools":["read"]}"#);
 
         let project = ProjectConfig::load(&workspace, true).unwrap();
-        assert_eq!(project.sandbox, Some(Value::from("read-only")));
+        assert_eq!(project.default_tools, Some(vec!["read".to_string()]));
     }
 
     /// An untrusted project is not read at all.
     #[test]
     fn an_untrusted_project_is_not_read() {
         let workspace = scratch("untrusted");
-        write(&workspace, r#"{"sandbox":"full"}"#);
+        write(&workspace, r#"{"default_tools":["read"]}"#);
 
         assert_eq!(
             ProjectConfig::load(&workspace, false).unwrap(),
@@ -108,10 +106,10 @@ mod tests {
     #[test]
     fn a_key_from_a_later_build_does_not_cost_the_rest_of_the_file() {
         let workspace = scratch("unknown-key");
-        write(&workspace, r#"{"sandbox":"read-only","telepathy":true}"#);
+        write(&workspace, r#"{"default_tools":["read"],"telepathy":true}"#);
 
         let project = ProjectConfig::load(&workspace, true).unwrap();
-        assert_eq!(project.sandbox, Some(Value::from("read-only")));
+        assert_eq!(project.default_tools, Some(vec!["read".to_string()]));
     }
 
     #[test]

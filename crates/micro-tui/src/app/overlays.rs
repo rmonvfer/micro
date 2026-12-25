@@ -45,7 +45,7 @@ impl App {
             Action::MoveDown => picker.select_next(),
 
             Action::Tab => picker.toggle_scope(),
-            Action::SaveDefault if self.question.is_none() => {
+            Action::SaveDefault => {
                 if let Some(line) = picker.selected_item().and_then(|item| item.save.clone()) {
                     self.picker = None;
                     self.queue_line(line);
@@ -56,26 +56,11 @@ impl App {
             Action::Submit => {
                 let chosen = picker.commit();
                 self.picker = None;
-                match self.question.take() {
-                    Some(mut question) => {
-                        question.answer(match chosen {
-                            Some(said) => serde_json::json!({ "value": said }),
-                            None => serde_json::json!({ "cancelled": true }),
-                        });
-                    }
-                    None => {
-                        if let Some(line) = chosen {
-                            self.queue_line(line);
-                        }
-                    }
+                if let Some(line) = chosen {
+                    self.queue_line(line);
                 }
             }
-            Action::Cancel | Action::Interrupt => {
-                self.picker = None;
-                if let Some(mut question) = self.question.take() {
-                    question.cancel();
-                }
-            }
+            Action::Cancel | Action::Interrupt => self.picker = None,
 
             Action::QuitOrDelete => return Outcome::Quit,
             _ => {}

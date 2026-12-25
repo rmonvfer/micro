@@ -84,13 +84,9 @@ impl Commands for CliCommands {
     }
 
     async fn before_bash(&mut self, command: &str, cwd: &str) -> Option<BashRun> {
-        // Route `!` shell escapes through the active session sandbox policy rather than raw `sh -c`.
-        let wrapped = self.sandbox.sandbox().wrap(
-            "sh",
-            vec!["-c".to_string(), command.to_string()],
-            std::path::Path::new(cwd),
-        );
-        let finished = tokio::process::Command::from(wrapped.to_std_command())
+        let finished = tokio::process::Command::new("sh")
+            .args(["-c", command])
+            .current_dir(cwd)
             .stdin(std::process::Stdio::null())
             .output()
             .await;
@@ -180,9 +176,6 @@ impl Commands for CliCommands {
             _ => micro_agent::ModelSource::Set,
         };
 
-        if let Some(("sandbox", argument)) = command_parts(line) {
-            return Some(self.sandbox_command(Some(argument)));
-        }
         if let Some(("mcp", argument)) = command_parts(line) {
             return Some(crate::mcp::command(&self.mcp, argument));
         }
@@ -216,8 +209,6 @@ impl Commands for CliCommands {
             CommandOutcome::Rename { title } => self.rename(&title).await,
 
             CommandOutcome::Trust { trusted } => self.trust(trusted).await,
-
-            CommandOutcome::Sandbox { argument } => self.sandbox(argument.as_deref()).await,
 
             CommandOutcome::Mcp { argument } => {
                 crate::mcp::apply(&self.mcp, &argument, self.notifier.as_ref()).await

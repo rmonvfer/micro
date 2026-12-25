@@ -11,11 +11,9 @@ micro-auth = { workspace = true }
 micro-commands = { workspace = true }
 micro-config = { workspace = true }
 micro-context = { workspace = true }
-micro-dirs = { workspace = true }
 micro-mermaid = { workspace = true }
 micro-models = { workspace = true }
 micro-runtime = { workspace = true }
-micro-sandbox = { workspace = true }
 micro-session = { workspace = true }
 micro-text = { workspace = true }
 micro-theme = { workspace = true }

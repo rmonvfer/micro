@@ -1204,7 +1204,7 @@ mod tests {
     /// The failure this guards was a live 400 from Gemini: `required[0]: property is not defined`.
     #[test]
     fn a_parameter_named_after_a_keyword_survives() {
-        let grep = micro_tools::builtin_tools("/work", micro_tools::Guard::for_workspace("/work"))
+        let grep = micro_tools::builtin_tools("/work")
             .into_iter()
             .find(|tool| tool.definition().name == "grep")
             .expect("grep is a builtin tool");
@@ -1341,7 +1341,7 @@ mod tests {
             }
         }
 
-        let tools = micro_tools::builtin_tools("/work", micro_tools::Guard::for_workspace("/work"));
+        let tools = micro_tools::builtin_tools("/work");
         assert!(!tools.is_empty(), "there are builtin tools to check");
         for tool in tools {
             let definition = tool.definition();

@@ -28,7 +28,7 @@ const BASE_PROMPT: &str = "You are micro, an agent working in a terminal. Use th
 provided tools to inspect and change the workspace in order to complete tasks. \
 Read a file before editing it. Prefer the search tools over shell commands for finding code. \
 Be concise: report what you did and what the user should do next. \
-For questions about micro itself (its configuration, tools, sandbox, architecture, \
+For questions about micro itself (its configuration, tools, architecture, \
 or usage—use the micro_docs tool to consult its built-in documentation. \
 For display mathematics, use a Typst math block delimited by `$$` on its own lines. \
 Use Typst math syntax, such as `frac(a, b)`, `sqrt(x)`, and `sum_(i=1)^n i`, not LaTeX and not inside backticks. \
@@ -165,7 +165,6 @@ pub struct Runtime {
 
     pub subscription: bool,
     pub recorder: tokio::sync::mpsc::UnboundedReceiver<micro_agent::Record>,
-    pub activity_recorder: tokio::sync::mpsc::WeakUnboundedSender<micro_agent::Record>,
     /// Delivers agent lifecycle events to remote observers.
     pub forwarder: tokio::task::JoinHandle<()>,
     /// Every time the agent's model or reasoning level is set.
@@ -393,16 +392,12 @@ fn default_model(catalog: &Catalog, provider: Option<&str>) -> Result<ModelDef> 
 }
 
 /// Build the agent, opening or resuming a session and wiring durable persistence.
-#[allow(clippy::too_many_arguments)]
 pub async fn build(
     root: &Path,
     selection: &Selection,
     opening: &Opening,
     settings: &micro_config::Settings,
     trusted: bool,
-    sandbox: micro_sandbox::Sandbox,
-    access_approver: Option<Arc<dyn micro_tools::AccessApprover>>,
-    sandbox_overridden: bool,
 ) -> Result<Runtime> {
     micro_provider::set_idle_timeout(settings.http_idle_timeout);
 
@@ -564,9 +559,7 @@ pub async fn build(
     let session_id = session.id().to_string();
     let session = Arc::new(Mutex::new(session));
 
-    let (decisions, refusals) = tokio::sync::mpsc::unbounded_channel();
-    let guard = crate::sandbox::guard(&sandbox, Some(decisions));
-    let mut tools = micro_tools::builtin_tools(root.to_path_buf(), guard.clone());
+    let mut tools = micro_tools::builtin_tools(root.to_path_buf());
     let attachment_reader = opening.file_attachments.then(|| {
         let reader = Arc::new(attachment_read::ReadAttachment::new(
             sessions.root(),
@@ -578,12 +571,6 @@ pub async fn build(
     let child_agents = opening.child_agents && !sessions.is_in_memory();
     if child_agents {
         tools.push(Arc::new(micro_agent::SubagentTool));
-    }
-    if let Some(approver) = access_approver {
-        tools.push(Arc::new(micro_tools::RequestSandboxAccess::new(
-            guard.clone(),
-            approver,
-        )));
     }
 
     if let Some(asker) = &opening.questionnaire {
@@ -660,29 +647,9 @@ pub async fn build(
     let resources = resources(&context, &prompts);
 
     let (recorder, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let activity_recorder = recorder.downgrade();
-    tokio::spawn(record_decisions(refusals, recorder.clone()));
 
     let mut warnings = mcp_notices;
     warnings.extend(taken_at_its_word);
-    if sandbox.policy().allows_all_writes() {
-        let _ = recorder.send(micro_agent::Record::Event {
-            event: micro_types::LedgerEvent::SandboxDecision {
-                policy: sandbox.policy().name().to_string(),
-                operation: "session-start".to_string(),
-                path_or_host: root.display().to_string(),
-                allowed: true,
-                tool_call_id: None,
-            },
-            blobs: Vec::new(),
-        });
-        warnings.push(format!(
-            "the sandbox is off: commands run under `{}` can reach anything you can. \
-             `--sandbox workspace-write` confines them to {}.",
-            sandbox.policy(),
-            root.display()
-        ));
-    }
 
     let (watching, watched) = tokio::sync::mpsc::unbounded_channel();
     let (selection_watch, selections) = tokio::sync::mpsc::unbounded_channel();
@@ -786,9 +753,7 @@ pub async fn build(
         available_tools,
         default_tools,
         offered_tools,
-        sandbox: guard.clone(),
         project_trusted: trusted,
-        sandbox_overridden,
         seam,
         mirror,
         snapshot: Arc::clone(&snapshot),
@@ -809,7 +774,6 @@ pub async fn build(
         remote,
         model,
         recorder: receiver,
-        activity_recorder,
         forwarder,
         selections,
         snapshot,
@@ -946,22 +910,6 @@ async fn open_session(
             Vec::new(),
             false,
         )),
-    }
-}
-
-/// Record tool policy decisions.
-async fn record_decisions(
-    mut decisions: tokio::sync::mpsc::UnboundedReceiver<micro_types::LedgerEvent>,
-    recorder: tokio::sync::mpsc::UnboundedSender<micro_agent::Record>,
-) {
-    while let Some(event) = decisions.recv().await {
-        let sent = recorder.send(micro_agent::Record::Event {
-            event,
-            blobs: Vec::new(),
-        });
-        if sent.is_err() {
-            return;
-        }
     }
 }
 

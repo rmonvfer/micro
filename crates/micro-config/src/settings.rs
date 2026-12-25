@@ -21,7 +21,6 @@ use crate::ConfigError;
 use crate::ProjectTrust;
 use crate::Result;
 use crate::DEFAULT_THEME;
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
@@ -83,8 +82,6 @@ pub struct Settings {
     pub prompt_cache_lifetimes: BTreeMap<String, u64>,
     pub anthropic_extra_usage: bool,
     pub transport: String,
-    /// The sandbox policy the user settled on, if they settled on one.
-    pub sandbox: Option<Value>,
     /// What one session may spend before it stops, in US dollars.
     pub budget: f64,
     /// How `codemode` presents the other tools while it is offered.
@@ -157,7 +154,6 @@ impl Default for Settings {
             prompt_cache_lifetimes: BTreeMap::new(),
             anthropic_extra_usage: true,
             transport: DEFAULT_TRANSPORT.to_string(),
-            sandbox: None,
             budget: 0.0,
             codemode_mode: CodemodeMode::default(),
             codemode_inline_budget: DEFAULT_CODEMODE_INLINE_BUDGET,

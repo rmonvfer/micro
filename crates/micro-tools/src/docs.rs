@@ -38,10 +38,6 @@ const DOCUMENTS: &[Document] = &[
         content: include_str!("../../../docs/codemode.md"),
     },
     Document {
-        path: "docs/sandbox.md",
-        content: include_str!("../../../docs/sandbox.md"),
-    },
-    Document {
         path: "docs/security.md",
         content: include_str!("../../../docs/security.md"),
     },
@@ -95,7 +91,7 @@ impl Tool for MicroDocs {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "micro_docs".into(),
-            description: "Read or search micro's built-in documentation. Use this when asked about micro itself, its configuration, tools, sandbox, or architecture.".into(),
+            description: "Read or search micro's built-in documentation. Use this when asked about micro itself, its configuration, tools, or architecture.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -217,11 +213,11 @@ mod tests {
     #[tokio::test]
     async fn reads_numbered_document_lines() {
         let output = MicroDocs::new()
-            .execute(&json!({ "path": "docs/sandbox.md", "limit": 2 }))
+            .execute(&json!({ "path": "docs/security.md", "limit": 2 }))
             .await
             .unwrap();
         assert!(
-            output.contains("docs/sandbox.md\n1:# Command sandbox"),
+            output.contains("docs/security.md\n1:# Security model"),
             "{output}"
         );
     }
@@ -229,9 +225,9 @@ mod tests {
     #[tokio::test]
     async fn searches_across_embedded_documents() {
         let output = MicroDocs::new()
-            .execute(&json!({ "query": "writable roots" }))
+            .execute(&json!({ "query": "project trust" }))
             .await
             .unwrap();
-        assert!(output.contains("docs/sandbox.md:"), "{output}");
+        assert!(output.contains("docs/security.md:"), "{output}");
     }
 }

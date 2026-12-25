@@ -29,8 +29,6 @@ async fn host(label: &str) -> (CliCommands, PathBuf) {
         .unwrap();
     let session_id = session.id().to_string();
 
-    let sandbox = micro_tools::Guard::for_workspace(&workspace);
-
     let auth = Arc::new(AuthStore::open_at(root.join("auth.json")).unwrap());
     let host = CliCommands::new(HostParts {
         catalog,
@@ -68,10 +66,8 @@ async fn host(label: &str) -> (CliCommands, PathBuf) {
             false,
         ),
         offered_tools: Default::default(),
-        sandbox,
 
         project_trusted: false,
-        sandbox_overridden: false,
 
         seam: crate::remote::Seam::build().0,
         mirror: Default::default(),

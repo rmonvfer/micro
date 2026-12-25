@@ -453,25 +453,12 @@ async fn run_bash(
     let (output, failed) = match overridden {
         Some(run) => (run.output, run.failed),
         None => {
-            let mut sandbox = micro_sandbox::Sandbox::new(
-                micro_sandbox::SandboxPolicy::default(),
-                &app.workspace,
-            );
-            if let Some(config_dir) = micro_dirs::config_dir() {
-                sandbox = sandbox.with_micro_home(config_dir);
-            }
-            if let Some(data_dir) = micro_dirs::data_dir() {
-                sandbox = sandbox.with_micro_home(data_dir);
-            }
-            let wrapped = sandbox.wrap("sh", ["-c", command], &app.workspace);
-            let mut cmd = tokio::process::Command::new(&wrapped.program);
-            cmd.args(&wrapped.args)
-                .current_dir(&wrapped.cwd)
-                .stdin(std::process::Stdio::null());
-            for (name, value) in &wrapped.env {
-                cmd.env(name, value);
-            }
-            let finished = cmd.output().await;
+            let finished = tokio::process::Command::new("sh")
+                .args(["-c", command])
+                .current_dir(&app.workspace)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .await;
 
             match finished {
                 Ok(result) => {

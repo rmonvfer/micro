@@ -230,8 +230,6 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sandbox: Option<Value>,
     /// What one session may spend before it stops, in US dollars.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget: Option<f64>,
@@ -467,8 +465,6 @@ impl Config {
                 .unwrap_or(defaults.anthropic_extra_usage),
             transport: self.transport.clone().unwrap_or(defaults.transport),
 
-            sandbox: self.sandbox.clone().or(defaults.sandbox),
-
             budget: self.budget.unwrap_or(defaults.budget).max(0.0),
             codemode_mode: self
                 .codemode
@@ -548,7 +544,6 @@ impl Config {
             prompt_cache_lifetimes: take(&mut fields, "prompt_cache_lifetimes", path)?,
             anthropic_extra_usage: take(&mut fields, "anthropic_extra_usage", path)?,
             transport: take(&mut fields, "transport", path)?,
-            sandbox: take(&mut fields, "sandbox", path)?,
             budget: take(&mut fields, "budget", path)?,
             codemode: take(&mut fields, "codemode", path)?,
             device_id: take(&mut fields, "device_id", path)?,

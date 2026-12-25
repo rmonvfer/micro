@@ -96,15 +96,6 @@ pub enum LedgerEvent {
     },
     /// The conversation now continues from a different entry.
     HeadMoved { entry_id: String },
-    /// What the sandbox allowed or refused, and under which policy.
-    SandboxDecision {
-        policy: String,
-        operation: String,
-        path_or_host: String,
-        allowed: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        tool_call_id: Option<String>,
-    },
     /// The cacheable part of the request changed, and why.
     PrefixChanged {
         reason: String,
@@ -206,6 +197,7 @@ pub enum EventSource {
     Extension(String),
     Tool(String),
     Compaction,
+    /// Nothing writes this source; it is read from the logs that name it.
     Sandbox,
     Subagent(String),
 }
@@ -423,13 +415,6 @@ mod tests {
             LedgerEvent::HeadMoved {
                 entry_id: "3".into(),
             },
-            LedgerEvent::SandboxDecision {
-                policy: "workspace-write".into(),
-                operation: "write".into(),
-                path_or_host: "/etc/hosts".into(),
-                allowed: false,
-                tool_call_id: Some("call_1".into()),
-            },
             LedgerEvent::PrefixChanged {
                 reason: "reload".into(),
                 from_hash: "aa".into(),
@@ -468,7 +453,7 @@ mod tests {
                 }),
             },
             LedgerEvent::Marker {
-                data: serde_json::json!({ "note": "sandbox off" }),
+                data: serde_json::json!({ "note": "worth keeping" }),
             },
         ];
 
@@ -498,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn a_log_line_for_a_removed_feature_still_parses() {
+    fn a_log_line_of_an_unlisted_type_still_parses() {
         let crossing = r#"{"type":"extension_crossing","extension":"deploy","kind":"exec","name":"git","allowed":true,"detail":{"code":0}}"#;
         assert!(matches!(
             serde_json::from_str::<LedgerEvent>(crossing).unwrap(),
@@ -509,16 +494,25 @@ mod tests {
             serde_json::from_str::<LedgerEvent>(denied).unwrap(),
             LedgerEvent::Unknown
         ));
-        for (source, name) in [("extension", ""), ("extension:router", "router")] {
+        let decision = r#"{"type":"sandbox_decision","policy":"workspace-write","operation":"write","path_or_host":"/etc/hosts","allowed":false,"tool_call_id":"call_1"}"#;
+        assert!(matches!(
+            serde_json::from_str::<LedgerEvent>(decision).unwrap(),
+            LedgerEvent::Unknown
+        ));
+        for (source, expected) in [
+            ("extension", EventSource::Extension(String::new())),
+            ("extension:router", EventSource::Extension("router".into())),
+            ("sandbox", EventSource::Sandbox),
+        ] {
             let line = format!(
                 r#"{{"type":"turn_request","turn":1,"provider":"openai","model":"test-model","prefix_hash":"aa","request_hash":"bb","tools_blob":"cc","model_blob":"dd","prefix_spans":[{{"source":"{source}","bytes":12,"hash":"ee"}}],"attempt":1}}"#
             );
             let LedgerEvent::TurnRequest { prefix_spans, .. } =
-                serde_json::from_str(&line).expect("an old source name still parses")
+                serde_json::from_str(&line).expect("a source nothing writes still parses")
             else {
                 panic!("a turn request reads as one");
             };
-            assert_eq!(prefix_spans[0].source, EventSource::Extension(name.into()));
+            assert_eq!(prefix_spans[0].source, expected);
         }
     }
 

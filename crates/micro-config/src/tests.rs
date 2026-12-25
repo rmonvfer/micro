@@ -286,27 +286,6 @@ fn codemode_settings_are_read_and_default_when_absent() {
 }
 
 #[test]
-fn a_settled_sandbox_policy_survives_resolution() {
-    let path = scratch("sandbox").join("config.json");
-    fs::write(&path, r#"{"sandbox": "read-only"}"#).unwrap();
-
-    let config = Config::load_from(&path).unwrap();
-    assert_eq!(config.sandbox, Some(Value::from("read-only")));
-    assert!(config.extra.is_empty(), "it is a key this build knows");
-
-    let settings = config.resolve(&Overrides::default(), |_| None).unwrap();
-    assert_eq!(settings.sandbox, Some(Value::from("read-only")));
-    assert_eq!(
-        Config::default()
-            .resolve(&Overrides::default(), |_| None)
-            .unwrap()
-            .sandbox,
-        None,
-        "nobody having said anything is not the same as having said the default"
-    );
-}
-
-#[test]
 fn a_field_of_the_wrong_type_is_named() {
     let path = scratch("bad-type").join("config.json");
     fs::write(&path, r#"{"model": 7}"#).unwrap();
@@ -683,4 +662,44 @@ fn a_config_that_lists_extensions_still_loads() {
     assert_eq!(saved, config);
     assert_eq!(saved.model.as_deref(), Some("anthropic/claude-opus-5"));
     assert_eq!(saved.budget, Some(2.5));
+}
+
+#[test]
+fn a_config_that_names_a_sandbox_still_loads() {
+    let path = scratch("sandbox-key").join("config.json");
+    for sandbox in [
+        serde_json::json!("full"),
+        serde_json::json!({ "mode": "workspace-write", "allow_network": true }),
+    ] {
+        let written = serde_json::json!({
+            "model": "anthropic/claude-opus-5",
+            "sandbox": sandbox,
+            "budget": 2.5,
+        });
+        fs::write(&path, written.to_string()).unwrap();
+
+        let config = Config::load_from(&path).unwrap();
+        config.resolve(&Overrides::default(), |_| None).unwrap();
+        config.save_to(&path).unwrap();
+
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        for key in ["model", "sandbox", "budget"] {
+            assert_eq!(saved[key], written[key], "{key}");
+        }
+    }
+}
+
+#[test]
+fn a_project_that_names_a_sandbox_still_loads() {
+    let workspace = scratch("project-sandbox-key");
+    let path = ProjectConfig::path(&workspace);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        r#"{"sandbox": "read-only", "default_tools": ["read"]}"#,
+    )
+    .unwrap();
+
+    let project = ProjectConfig::load(&workspace, true).unwrap();
+    assert_eq!(project.default_tools, Some(vec!["read".to_string()]));
 }

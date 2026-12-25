@@ -3932,17 +3932,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf36173d4167ed999940f804952e6b08197cae5ad5d572eb4db150ce8ad5d58f"
 
 [[package]]
-name = "landlock"
-version = "0.4.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cca98e95f35b29d469dade6724c6f96cec9236640f745a0e99b0334ec320ab1"
-dependencies = [
- "enumflags2",
- "libc",
- "thiserror 2.0.20",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4305,7 +4294,6 @@ dependencies = [
  "micro-models",
  "micro-prompts",
  "micro-runtime",
- "micro-sandbox",
  "micro-session",
  "micro-skills",
  "micro-text",
@@ -4369,7 +4357,6 @@ dependencies = [
  "micro-provider",
  "micro-rpc",
  "micro-runtime",
- "micro-sandbox",
  "micro-session",
  "micro-skills",
  "micro-testkit",
@@ -4575,7 +4562,6 @@ dependencies = [
  "micro-commands",
  "micro-models",
  "micro-provider",
- "micro-sandbox",
  "micro-session",
  "micro-testkit",
  "micro-tools",
@@ -4609,7 +4595,6 @@ dependencies = [
  "micro-provider",
  "micro-remote",
  "micro-rpc",
- "micro-sandbox",
  "micro-session",
  "micro-skills",
  "micro-testkit",
@@ -4620,17 +4605,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "micro-sandbox"
-version = "0.2.12"
-dependencies = [
- "landlock",
- "libc",
- "seccompiler",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -4690,7 +4664,6 @@ dependencies = [
  "base64 0.22.1",
  "ignore",
  "image",
- "micro-sandbox",
  "micro-types",
  "regex",
  "serde_json",
@@ -4713,11 +4686,9 @@ dependencies = [
  "micro-commands",
  "micro-config",
  "micro-context",
- "micro-dirs",
  "micro-mermaid",
  "micro-models",
  "micro-runtime",
- "micro-sandbox",
  "micro-session",
  "micro-text",
  "micro-theme",
@@ -7039,15 +7010,6 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
-
-[[package]]
-name = "seccompiler"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "self_cell"

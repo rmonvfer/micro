@@ -206,11 +206,6 @@ static COMMANDS: &[Command] = &[
         description: "show MCP servers, sign in to them, or reconnect them",
     },
     Command {
-        name: "sandbox",
-        argument: Some("[session|user|project]"),
-        description: "inspect and configure command access",
-    },
-    Command {
         name: "set",
         argument: Some("<setting> [value]"),
         description: "Change a setting, or show what it is",
@@ -386,9 +381,6 @@ pub async fn run(
         "settings" => settings_menu(context),
         "mcp" => CommandOutcome::Mcp {
             argument: argument.unwrap_or_default().trim().to_string(),
-        },
-        "sandbox" => CommandOutcome::Sandbox {
-            argument: argument.map(str::to_string),
         },
         "set" => set(argument),
         "trust" => trust(argument),

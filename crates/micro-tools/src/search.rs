@@ -4,7 +4,6 @@ use crate::path_description;
 use crate::required_str;
 use crate::resolve;
 use crate::truncate;
-use crate::Guard;
 use crate::Tool;
 use async_trait::async_trait;
 use ignore::overrides::OverrideBuilder;
@@ -34,12 +33,11 @@ const MAX_FIND_LIMIT: usize = 1000;
 
 pub struct Grep {
     root: PathBuf,
-    guard: Guard,
 }
 
 impl Grep {
-    pub fn new(root: PathBuf, guard: Guard) -> Self {
-        Grep { root, guard }
+    pub fn new(root: PathBuf) -> Self {
+        Grep { root }
     }
 }
 
@@ -119,7 +117,6 @@ impl Tool for Grep {
         };
 
         let start = resolve(&self.root, requested)?;
-        self.guard.read(&start)?;
         let search = Search {
             root: resolve(&self.root, ".")?,
             start,
@@ -144,12 +141,11 @@ impl Tool for Grep {
 
 pub struct Find {
     root: PathBuf,
-    guard: Guard,
 }
 
 impl Find {
-    pub fn new(root: PathBuf, guard: Guard) -> Self {
-        Find { root, guard }
+    pub fn new(root: PathBuf) -> Self {
+        Find { root }
     }
 }
 
@@ -196,7 +192,6 @@ impl Tool for Find {
             .clamp(1, MAX_FIND_LIMIT);
 
         let start = resolve(&self.root, requested)?;
-        self.guard.read(&start)?;
         let lookup = Lookup {
             root: resolve(&self.root, ".")?,
             start,
@@ -438,7 +433,7 @@ mod tests {
         write(&root, "src/main.rs", "fn main() {}\nlet needle = 1;\n");
         write(&root, "src/other.rs", "nothing here\n");
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle" }))
             .await
             .unwrap();
@@ -452,7 +447,7 @@ mod tests {
         write(&root, "b.rs", "needle\n");
         write(&root, "c.rs", "nothing\n");
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle", "output_mode": "files" }))
             .await
             .unwrap();
@@ -465,7 +460,7 @@ mod tests {
         write(&root, "a.rs", "needle\nneedle\n");
         write(&root, "b.rs", "needle\n");
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle", "output_mode": "count" }))
             .await
             .unwrap();
@@ -480,7 +475,7 @@ mod tests {
         write(&root, "secrets.txt", "needle in a secret\n");
         write(&root, "src/keep.rs", "needle in tracked source\n");
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle", "output_mode": "files" }))
             .await
             .unwrap();
@@ -496,7 +491,7 @@ mod tests {
         write(&root, "blob.bin", binary);
         write(&root, "notes.txt", "needle in text\n");
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle", "output_mode": "files" }))
             .await
             .unwrap();
@@ -509,7 +504,7 @@ mod tests {
         write(&root, "src/lib.rs", "needle\n");
         write(&root, "README.md", "needle\n");
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle", "glob": "*.rs", "output_mode": "files" }))
             .await
             .unwrap();
@@ -522,7 +517,7 @@ mod tests {
         write(&root, "src/lib.rs", "needle\n");
         write(&root, "docs/guide.md", "needle\n");
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle", "path": "docs", "output_mode": "files" }))
             .await
             .unwrap();
@@ -533,7 +528,7 @@ mod tests {
     async fn case_insensitivity_is_opt_in() {
         let root = scratch("grep-case");
         write(&root, "a.rs", "Needle\n");
-        let tool = Grep::new(root.clone(), Guard::for_workspace(&root));
+        let tool = Grep::new(root.clone());
 
         let sensitive = tool
             .execute(&json!({ "pattern": "needle", "output_mode": "files" }))
@@ -561,7 +556,7 @@ mod tests {
             "fn alpha() {}\nfn beta() {}\nstruct Gamma;\n",
         );
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": r"^fn (\w+)" }))
             .await
             .unwrap();
@@ -571,7 +566,7 @@ mod tests {
     #[tokio::test]
     async fn an_unparseable_pattern_is_reported_rather_than_searched() {
         let root = scratch("grep-bad-pattern");
-        let error = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let error = Grep::new(root.clone())
             .execute(&json!({ "pattern": "unclosed(" }))
             .await
             .unwrap_err();
@@ -581,7 +576,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_output_mode_is_rejected() {
         let root = scratch("grep-bad-mode");
-        let error = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let error = Grep::new(root.clone())
             .execute(&json!({ "pattern": "x", "output_mode": "json" }))
             .await
             .unwrap_err();
@@ -596,13 +591,13 @@ mod tests {
         write(&base, "outside/note.txt", "needle\n");
         let note = base.join("outside/note.txt");
 
-        let grep = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let grep = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle", "path": "../outside" }))
             .await
             .unwrap();
         assert_eq!(grep, format!("{}:1:needle", note.display()));
 
-        let find = Find::new(root.clone(), Guard::for_workspace(&root))
+        let find = Find::new(root.clone())
             .execute(&json!({ "pattern": "**/*.txt", "path": base.join("outside") }))
             .await
             .unwrap();
@@ -620,13 +615,13 @@ mod tests {
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
         let note = outside.join("note.txt");
 
-        let grep = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let grep = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle", "path": "link" }))
             .await
             .unwrap();
         assert_eq!(grep, format!("{}:1:needle", note.display()));
 
-        let find = Find::new(root.clone(), Guard::for_workspace(&root))
+        let find = Find::new(root.clone())
             .execute(&json!({ "pattern": "**/*", "path": "link" }))
             .await
             .unwrap();
@@ -639,7 +634,7 @@ mod tests {
         let many = "needle\n".repeat(MAX_MATCHES + 50);
         write(&root, "a.rs", many);
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle" }))
             .await
             .unwrap();
@@ -657,7 +652,7 @@ mod tests {
         write(&root, "src/lib.rs", "");
         write(&root, "README.md", "");
 
-        let output = Find::new(root.clone(), Guard::for_workspace(&root))
+        let output = Find::new(root.clone())
             .execute(&json!({ "pattern": "**/*.rs" }))
             .await
             .unwrap();
@@ -683,7 +678,7 @@ mod tests {
                 .unwrap();
         }
 
-        let output = Find::new(root.clone(), Guard::for_workspace(&root))
+        let output = Find::new(root.clone())
             .execute(&json!({ "pattern": "*.rs" }))
             .await
             .unwrap();
@@ -697,7 +692,7 @@ mod tests {
         write(&root, "target/generated.rs", "");
         write(&root, "src/main.rs", "");
 
-        let output = Find::new(root.clone(), Guard::for_workspace(&root))
+        let output = Find::new(root.clone())
             .execute(&json!({ "pattern": "**/*.rs" }))
             .await
             .unwrap();
@@ -711,7 +706,7 @@ mod tests {
             write(&root, &format!("file{index}.rs"), "");
         }
 
-        let output = Find::new(root.clone(), Guard::for_workspace(&root))
+        let output = Find::new(root.clone())
             .execute(&json!({ "pattern": "*.rs", "limit": 3 }))
             .await
             .unwrap();
@@ -727,7 +722,7 @@ mod tests {
         let root = scratch("find-empty");
         write(&root, "README.md", "");
 
-        let output = Find::new(root.clone(), Guard::for_workspace(&root))
+        let output = Find::new(root.clone())
             .execute(&json!({ "pattern": "**/*.rs" }))
             .await
             .unwrap();
@@ -760,7 +755,7 @@ mod hidden {
         write(&root, ".config/settings.toml", "key = \"needle\"\n");
         write(&root, "visible.txt", "needle\n");
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle", "output_mode": "files" }))
             .await
             .unwrap();
@@ -776,7 +771,7 @@ mod hidden {
         write(&root, ".gitignore", "target\n");
         write(&root, "README.md", "hello\n");
 
-        let output = Find::new(root.clone(), Guard::for_workspace(&root))
+        let output = Find::new(root.clone())
             .execute(&json!({ "pattern": "**/*" }))
             .await
             .unwrap();
@@ -794,7 +789,7 @@ mod hidden {
         write(&root, "secret.txt", "needle\n");
         write(&root, "kept.txt", "needle\n");
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle", "output_mode": "files" }))
             .await
             .unwrap();
@@ -822,7 +817,7 @@ mod literal_and_context {
         let root = scratch("literal");
         std::fs::write(root.join("a.txt"), "a.b\naxb\n").unwrap();
 
-        let regex = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let regex = Grep::new(root.clone())
             .execute(&json!({ "pattern": "a.b" }))
             .await
             .unwrap();
@@ -831,7 +826,7 @@ mod literal_and_context {
             "as a regex the dot matches x: {regex}"
         );
 
-        let literal = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let literal = Grep::new(root.clone())
             .execute(&json!({ "pattern": "a.b", "literal": true }))
             .await
             .unwrap();
@@ -848,7 +843,7 @@ mod literal_and_context {
         let root = scratch("context");
         std::fs::write(root.join("a.txt"), "one\ntwo\nneedle\nfour\nfive\n").unwrap();
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle", "context": 1 }))
             .await
             .unwrap();
@@ -868,7 +863,7 @@ mod literal_and_context {
         let root = scratch("nocontext");
         std::fs::write(root.join("a.txt"), "one\nneedle\nthree\n").unwrap();
 
-        let output = Grep::new(root.clone(), Guard::for_workspace(&root))
+        let output = Grep::new(root.clone())
             .execute(&json!({ "pattern": "needle" }))
             .await
             .unwrap();

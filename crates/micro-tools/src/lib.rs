@@ -1,24 +1,17 @@
 //! The tools the model can call, and the trait every tool implements.
 
-mod access;
 mod bash;
 mod call;
 mod deferred;
 mod docs;
 mod files;
 mod fuzzy;
-mod guard;
 pub mod images;
 mod mutations;
 mod paths;
 mod search;
 pub mod summary;
 
-pub use access::AccessApproval;
-pub use access::AccessApprover;
-pub use access::AccessCapability;
-pub use access::AccessRequest;
-pub use access::RequestSandboxAccess;
 pub use bash::Bash;
 pub use call::spill;
 pub use call::CallableTool;
@@ -37,7 +30,6 @@ pub use files::Ls;
 pub use files::MultiEdit;
 pub use files::Read;
 pub use files::Write;
-pub use guard::Guard;
 pub use search::Find;
 pub use search::Grep;
 pub use summary::describe_call;
@@ -148,19 +140,19 @@ impl Progress {
     }
 }
 
-/// The default tool set, rooted at `root` and held to `guard`'s policy.
-pub fn builtin_tools(root: impl Into<PathBuf>, guard: Guard) -> Vec<Arc<dyn Tool>> {
+/// The default tool set, rooted at `root`.
+pub fn builtin_tools(root: impl Into<PathBuf>) -> Vec<Arc<dyn Tool>> {
     let root = root.into();
     vec![
-        Arc::new(Read::new(root.clone(), guard.clone())),
-        Arc::new(Write::new(root.clone(), guard.clone())),
-        Arc::new(Edit::new(root.clone(), guard.clone())),
-        Arc::new(MultiEdit::new(root.clone(), guard.clone())),
-        Arc::new(Ls::new(root.clone(), guard.clone())),
-        Arc::new(Grep::new(root.clone(), guard.clone())),
-        Arc::new(Find::new(root.clone(), guard.clone())),
+        Arc::new(Read::new(root.clone())),
+        Arc::new(Write::new(root.clone())),
+        Arc::new(Edit::new(root.clone())),
+        Arc::new(MultiEdit::new(root.clone())),
+        Arc::new(Ls::new(root.clone())),
+        Arc::new(Grep::new(root.clone())),
+        Arc::new(Find::new(root.clone())),
         Arc::new(MicroDocs::new()),
-        Arc::new(Bash::new(root, guard)),
+        Arc::new(Bash::new(root)),
     ]
 }
 
