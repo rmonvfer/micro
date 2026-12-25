@@ -24,7 +24,6 @@ impl SettingsPage {
             }
             Load::Ready(micro) => micro.clone(),
         };
-        let sandboxed = micro.sandbox.mode == SandboxMode::WorkspaceWrite;
 
         let mut elements = Vec::new();
         elements.extend(match section {
@@ -112,26 +111,6 @@ impl SettingsPage {
                         theme,
                         cx,
                         |trust, page, cx| page.change_micro(MicroChange::ProjectTrust(trust), cx),
-                    ))
-                    .into_any_element(),
-],theme).into_any_element()],
-            Section::Access => vec![SettingsSection::render("Permissions", vec![
-                    self.setting_row(
-                        "Network access",
-                        if sandboxed {
-                            "Let sandboxed commands reach the network."
-                        } else {
-                            "Only applies to the Workspace sandbox."
-                        },
-                        theme,
-                    )
-                    .child(self.toggle(
-                        "allow-network",
-                        sandboxed && micro.sandbox.allow_network,
-                        sandboxed,
-                        theme,
-                        cx,
-                        |on, page, cx| page.change_micro(MicroChange::AllowNetwork(on), cx),
                     ))
                     .into_any_element(),
 ],theme).into_any_element()],

@@ -139,7 +139,12 @@ mod tests {
         let asking = tokio::spawn(async move {
             let staged = asker.ask_questions(questions).await;
             let single = asker
-                .ask("select", "Pick one", None, vec!["a".into(), "b".into()])
+                .ask(
+                    "confirm",
+                    "Continue?",
+                    None,
+                    vec!["yes".into(), "no".into()],
+                )
                 .await;
             (staged, single)
         });
@@ -153,14 +158,14 @@ mod tests {
 
         forward_question(requests.recv().await.unwrap(), &events).await;
         let EngineEvent::Question(request) = receiver.recv().await.unwrap() else {
-            panic!("expected an ordinary selection");
+            panic!("expected a confirmation");
         };
         assert!(request.questionnaire.is_none());
-        request.choose("b");
+        request.choose("yes");
 
         let (staged, single) = asking.await.unwrap();
         assert_eq!(staged, json!({ "answers": { "delivery": ["Email"] } }));
-        assert_eq!(single, json!({ "value": "b" }));
+        assert_eq!(single, json!({ "confirmed": true }));
     }
 
     #[test]

@@ -212,79 +212,6 @@ fn known_surface<'de, D: Deserializer<'de>>(
     Ok(serde_json::from_value(saved).ok())
 }
 
-/// How freely the agent may act, backed by `micro_sandbox::SandboxPolicy`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Access {
-    /// Read anywhere, write nowhere.
-    #[serde(alias = "read-only")]
-    ReadOnly,
-    /// Write inside the workspace; anything else is asked for.
-    #[serde(
-        alias = "ask_for_approval",
-        alias = "workspace_write",
-        alias = "workspace-write"
-    )]
-    AskForApproval,
-    /// No sandbox.
-    Full,
-}
-
-impl Access {
-    pub const ALL: [Access; 3] = [Access::AskForApproval, Access::ReadOnly, Access::Full];
-
-    pub fn to_policy(self) -> micro_sandbox::SandboxPolicy {
-        match self {
-            Access::ReadOnly => micro_sandbox::SandboxPolicy::ReadOnly,
-            Access::AskForApproval => micro_sandbox::SandboxPolicy::workspace_write(),
-            Access::Full => micro_sandbox::SandboxPolicy::Full,
-        }
-    }
-
-    pub fn from_policy(policy: &micro_sandbox::SandboxPolicy) -> Self {
-        match policy {
-            micro_sandbox::SandboxPolicy::ReadOnly => Access::ReadOnly,
-            micro_sandbox::SandboxPolicy::WorkspaceWrite { .. } => Access::AskForApproval,
-            micro_sandbox::SandboxPolicy::Full => Access::Full,
-        }
-    }
-
-    /// The policy name micro's `--sandbox` takes.
-    pub fn sandbox(self) -> &'static str {
-        self.to_policy().name()
-    }
-
-    /// The access a micro policy name stands for.
-    pub fn from_sandbox(policy: &str) -> Option<Self> {
-        let token = policy.split_whitespace().next().unwrap_or(policy);
-        token
-            .parse::<micro_sandbox::SandboxPolicy>()
-            .ok()
-            .map(|parsed| Self::from_policy(&parsed))
-            .or_else(|| {
-                Access::ALL
-                    .into_iter()
-                    .find(|access| policy.starts_with(access.sandbox()))
-            })
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Access::ReadOnly => "Read only",
-            Access::AskForApproval => "Ask for approval",
-            Access::Full => "Full access",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            Access::ReadOnly => "Reads anything, changes nothing",
-            Access::AskForApproval => "Edits the workspace, asks for the rest",
-            Access::Full => "Any file, any network, no sandbox",
-        }
-    }
-}
-
 /// Which view the right dock presents independently of its open tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -375,9 +302,6 @@ pub struct ThreadState {
     /// Reasoning effort chosen for this thread. An unset choice follows micro settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<ThinkingLevel>,
-    /// How freely the agent may act; micro's settings decide when unset.
-    #[serde(default)]
-    pub access: Option<Access>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -402,7 +326,6 @@ impl ThreadState {
             draft: Default::default(),
             session_id: None,
             delegated_by: None,
-            access: None,
             model_name: None,
             thinking: None,
             worktree,
@@ -639,6 +562,30 @@ mod tests {
         json["attempt"] = serde_json::json!({ "run": "r1", "index": 1 });
         let thread: ThreadState = serde_json::from_value(json).unwrap();
         assert!(thread.worktree.is_some());
+    }
+
+    #[test]
+    fn a_thread_saved_with_an_access_level_loads() {
+        let saved = serde_json::json!({
+            "key": "t1-0",
+            "title": "Refactor",
+            "unread": true,
+            "session_id": "s1",
+            "model": ["anthropic", "claude"],
+            "thinking": "high",
+            "access": "read_only",
+            "created_at": 1,
+            "updated_at": 2,
+        });
+        let thread: ThreadState = serde_json::from_value(saved).unwrap();
+        assert_eq!(thread.title, "Refactor");
+        assert!(thread.unread);
+        assert_eq!(thread.session_id.as_deref(), Some("s1"));
+        assert_eq!(thread.model, Some(("anthropic".into(), "claude".into())));
+        assert_eq!(thread.thinking, Some(ThinkingLevel::High));
+        assert_eq!((thread.created_at, thread.updated_at), (1, 2));
+        let resaved = serde_json::to_value(&thread).unwrap();
+        assert_eq!(resaved.get("access"), None);
     }
 
     #[test]

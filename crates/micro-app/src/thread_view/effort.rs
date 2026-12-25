@@ -61,7 +61,6 @@ impl EffortLevelRow {
 
 impl ThreadView {
     pub(super) fn focus_effort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.picker_permissions_open = false;
         self.effort_highlight = Some(self.thread.read(cx).thinking_level());
         window.focus(&self.effort_focus, cx);
         cx.notify();
@@ -244,28 +243,18 @@ impl ThreadView {
     ) -> gpui::Div {
         let viewport = window.viewport_size();
         let stacked = viewport.width < px(640.);
-        let available = (viewport.height - theme::TITLEBAR_HEIGHT - px(16.)).max(px(0.));
+        let available = (viewport.height - theme::TITLEBAR_HEIGHT - px(48.)).max(px(0.));
         let height = if stacked { px(480.) } else { px(346.) };
-        let access = self.thread.read(cx).access();
-        let footer_height = px(41.);
         let body = div()
             .flex()
             .min_h_0()
-            .h(height.min((available - footer_height).max(px(0.))))
+            .h(height.min(available))
             .when(stacked, |body| body.flex_col())
-            .when(self.picker_permissions_open, |body| {
-                body.capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                    this.picker_permissions_open = false;
-                    this.access_preview = None;
-                    cx.notify();
-                }))
-            })
             .child(picker.clone())
             .child(self.effort_column(stacked, theme, window, cx));
         let card = composer_menus::popover(theme::RADIUS_LG, theme)
             .id("model-menu")
             .debug_selector(|| "model-menu".into())
-            .relative()
             .role(gpui::Role::Dialog)
             .aria_label("Model picker")
             .occlude()
@@ -275,80 +264,7 @@ impl ThreadView {
             .on_mouse_down_out(
                 cx.listener(|this, _: &MouseDownEvent, window, cx| this.dismiss_menu(window, cx)),
             )
-            .child(body)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .flex_none()
-                    .h(footer_height)
-                    .px(px(12.))
-                    .border_t_1()
-                    .border_color(theme.hairline())
-                    .bg(theme
-                        .menu_surface()
-                        .blend(theme.muted_surface().opacity(0.4)))
-                    .child(
-                        super::composer_controls::composer_control(
-                            "picker-permissions",
-                            "Permissions",
-                            self.picker_permissions_open,
-                            true,
-                            theme,
-                        )
-                        .track_focus(&self.picker_permissions_trigger)
-                        .debug_selector(|| "picker-permissions".into())
-                        .aria_label(format!(
-                            "Permissions: {}",
-                            access.map_or("Permissions", Access::label)
-                        ))
-                        .h(px(28.))
-                        .px(px(8.))
-                        .gap(px(6.))
-                        .text_color(if self.picker_permissions_open {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        })
-                        .rounded(theme::RADIUS_MD)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.toggle_picker_permissions(window, cx)
-                        }))
-                        .on_key_down(cx.listener(|this, key: &gpui::KeyDownEvent, window, cx| {
-                            match key.keystroke.key.as_str() {
-                                "escape" => this.close_menu(window, cx),
-                                "up" | "enter" | "space" => {
-                                    this.toggle_picker_permissions(window, cx)
-                                }
-                                _ => return,
-                            }
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        }))
-                        .child(icon(
-                            access.map_or("shield", access_icon),
-                            px(14.),
-                            theme.text_muted,
-                        ))
-                        .child(access.map_or("Permissions", Access::label))
-                        .child(
-                            icon("chevron-down", px(12.), theme.text_muted).with_transformation(
-                                gpui::Transformation::rotate(gpui::percentage(0.5)),
-                            ),
-                        ),
-                    ),
-            )
-            .when(self.picker_permissions_open, |card| {
-                card.child(
-                    div()
-                        .absolute()
-                        .right(px(12.))
-                        .bottom(footer_height + px(2.))
-                        .max_w_full()
-                        .child(self.render_access(theme, cx)),
-                )
-            });
+            .child(body);
         composer_popup(card, Anchor::BottomRight, px(TOOLBAR_PADDING))
     }
 }
@@ -391,7 +307,6 @@ mod tests {
                             ThinkingLevel::Max,
                             ThinkingLevel::Ultra,
                         ],
-                        sandbox: "default".into(),
                         commands: Vec::new(),
                     });
                     cx.emit(ThreadEvent::Updated);

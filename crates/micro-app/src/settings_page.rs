@@ -61,14 +61,14 @@ use crate::{
     composer::{Composer, ComposerEvent},
     engine::{self, ModelChoice},
     git,
-    micro_settings::{self, MicroChange, MicroSettings, SandboxMode},
+    micro_settings::{self, MicroChange, MicroSettings},
     process_info::shorten_home,
     settings::{
         ChatWidth, Density, NewThreadMode, ProjectOrder, SendShortcut, Settings, SettingsStore,
         DEFAULT_WORKTREE_PREFIX, FONT_SIZE_RANGE, LINE_HEIGHT_RANGE, TERMINAL_PADDING_RANGE,
         UI_FONT_SIZE_RANGE,
     },
-    store::{self, now_ms, Access},
+    store::{self, now_ms},
     text_input::{TextInput, TextInputEvent},
     theme::{self, ActiveTheme, ActiveThemeExt, Appearance, Theme, ThemeRegistry, ThemeSource},
     usage::{self, Totals, UsageReport},
@@ -1178,7 +1178,6 @@ impl Render for SettingsPage {
                 &theme,
             )
             .into_any_element()],
-            Section::Access => self.render_agent(section, &theme, cx),
             Section::Maintenance => {
                 maintenance::MaintenanceSettingsPanel::render(self, &settings, &theme, cx)
             }

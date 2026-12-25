@@ -265,7 +265,7 @@ impl ChatSettingsPanel {
                 vec![
                     page.setting_row(
                         "Tool calls in chat",
-                        "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+                        "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Questions and errors always show.",
                         theme,
                     )
                     .child(page.select_preference(

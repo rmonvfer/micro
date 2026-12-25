@@ -198,7 +198,6 @@ pub(super) fn timeline_rows_visible(
             | Entry::SelectionChanged { .. }
             | Entry::Compaction { .. }
             | Entry::CompactionActivity(_)
-            | Entry::SandboxApproval(_)
             | Entry::Notice { .. } => {
                 timeline.push(row);
                 work_start = timeline.len();

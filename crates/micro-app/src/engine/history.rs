@@ -74,7 +74,6 @@ pub(crate) enum TimelineMarker {
     Interrupted {
         seconds: u64,
     },
-    SandboxApproval(super::ApprovalActivity),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,18 +87,6 @@ impl TimelineMarker {
     pub(super) fn record(&self, agent: &Agent) {
         if let Ok(data) = serde_json::to_value(self) {
             agent.record_custom(MARKER_KIND, data);
-        }
-    }
-
-    pub(super) fn write_to(
-        &self,
-        recorder: &tokio::sync::mpsc::UnboundedSender<micro_agent::Record>,
-    ) {
-        if let Ok(data) = serde_json::to_value(self) {
-            let _ = recorder.send(micro_agent::Record::Custom {
-                kind: MARKER_KIND.into(),
-                data,
-            });
         }
     }
 }
@@ -465,6 +452,44 @@ mod tests {
         assert_eq!(
             Transcript::from_session(&History::from_tree(&reopened)),
             transcript
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stored_approval_marker_is_skipped() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(directory.path());
+        let session = store.create(directory.path(), "a").await.unwrap();
+        let id = session.id().to_owned();
+        let (send, receive) = mpsc::unbounded_channel();
+        let writer = persist(Arc::new(Mutex::new(session)), receive);
+        send.send(Record::Message(Message::user("Sync refs")))
+            .unwrap();
+        send.send(Record::Custom {
+            kind: MARKER_KIND.into(),
+            data: json!({
+                "type": "sandbox_approval",
+                "id": "1-0",
+                "capability": "network",
+                "reason": "Read the remote refs",
+                "command": "git fetch",
+                "status": "allowed_once",
+            }),
+        })
+        .unwrap();
+        send.send(Record::Message(Message::user("Now rebase")))
+            .unwrap();
+        writer.finish().await;
+
+        let saved = store.load(&id).await.unwrap();
+        let transcript = Transcript::from_session(&History::from_tree(saved.session.tree()));
+        assert!(
+            matches!(transcript.entries.as_slice(), [
+                Entry::User { text: first, .. },
+                Entry::User { text: second, .. },
+            ] if first == "Sync refs" && second == "Now rebase"),
+            "{:?}",
+            transcript.entries
         );
     }
 }

@@ -1,6 +1,6 @@
 //! The menus that open over the composer: the add menu, the slash command
-//! palette, lists micro offers, and the access and effort popovers. Holds
-//! their shared look and the matching, labels and mentions behind them.
+//! palette, lists micro offers, and the effort popover. Holds their shared
+//! look and the matching, labels and mentions behind them.
 
 use std::{ops::Range, path::Path, rc::Rc};
 
@@ -148,7 +148,6 @@ pub fn command_icon(command: &SlashCommand) -> &'static str {
             "reload" => "refresh-cw",
             "trust" => "shield-check",
             "mcp" => "plug",
-            "sandbox" => "shield",
             "set" | "settings" => "settings-2",
             "hotkeys" => "keyboard",
             "new" => "square-pen",

@@ -24,7 +24,6 @@ pub(super) enum Section {
     Worktrees,
     Terminal,
     Environments,
-    Access,
     Maintenance,
     Diagnostics,
     Labs,
@@ -65,10 +64,7 @@ pub(super) const SECTION_GROUPS: &[(Option<&str>, &[Section])] = &[
             Section::Worktrees,
         ],
     ),
-    (
-        Some("Connections"),
-        &[Section::Environments, Section::Access],
-    ),
+    (Some("Connections"), &[Section::Environments]),
     (
         None,
         &[
@@ -115,7 +111,6 @@ impl Section {
             Self::SourceControl => "Source control & issues",
             Self::Worktrees => "Worktrees",
             Self::Terminal => "Terminal",
-            Self::Access => "Sharing & access",
             Self::Maintenance => "Maintenance",
             Self::Diagnostics => "Diagnostics",
             Self::Usage => "Usage",
@@ -146,7 +141,6 @@ impl Section {
             Self::SourceControl => "git-branch",
             Self::Worktrees => "folder-tree",
             Self::Terminal => "terminal",
-            Self::Access => "shield-check",
             Self::Maintenance | Self::Diagnostics => "wrench",
             Self::Usage => "receipt",
             Self::About | Self::Licenses => "info",
@@ -219,7 +213,6 @@ impl Section {
             Self::Tools => &["Skills", "MCP servers"],
             Self::Threads => &[
                 "Default model",
-                "Permissions",
                 "New threads",
                 "Auto-compaction",
                 "Prompt cache warming",
@@ -234,7 +227,6 @@ impl Section {
                 "Worktree folder",
             ],
             Self::Terminal => &["Font size", "Line height", "Padding", "Shell integration"],
-            Self::Access => &["Network access"],
             Self::Maintenance => &[
                 "Provider update checks",
                 "Continue threads after restarts",
@@ -294,9 +286,6 @@ pub(super) fn search_settings(query: &str) -> Vec<SearchResult> {
                             }),
                             "Default model" => query.split_whitespace().all(|word| {
                                 "default model new threads project provider reasoning effort".contains(word)
-                            }),
-                            "Permissions" if section == Section::Threads => query.split_whitespace().all(|word| {
-                                "new threads default runtime mode supervised approvals full access command sandbox permissions read only".contains(word)
                             }),
                             "New threads" => query.split_whitespace().all(|word| {
                                 "new threads default workspace mode draft local worktree".contains(word)

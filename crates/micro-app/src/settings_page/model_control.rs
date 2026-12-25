@@ -302,7 +302,6 @@ impl SettingsPage {
             controls = controls.child(self.default_select(
                 target.effort_id(),
                 "Reasoning effort",
-                None,
                 &levels,
                 current,
                 theme,
@@ -329,7 +328,6 @@ impl SettingsPage {
         &self,
         id: &'static str,
         title: &'static str,
-        glyph: Option<&'static str>,
         choices: &[(T, &'static str)],
         value: T,
         theme: &Theme,
@@ -341,7 +339,7 @@ impl SettingsPage {
             .find(|(choice, _)| *choice == value)
             .map_or("", |(_, label)| *label);
         let open = self.open_dropdown == Some(id);
-        let trigger = button(id, glyph, active, theme)
+        let trigger = button(id, None, active, theme)
             .debug_selector(move || id.into())
             .aria_label(format!("{title}, {active}"))
             .aria_expanded(open)

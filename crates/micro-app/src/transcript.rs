@@ -3,9 +3,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use crate::engine::{
-    ApprovalActivity, ApprovalStatus, History, HistoryItem, ModelSelection, TimelineMarker,
-};
+use crate::engine::{History, HistoryItem, ModelSelection, TimelineMarker};
 use base64::Engine as _;
 use gpui::{Image, ImageFormat};
 use micro_types::{
@@ -159,7 +157,6 @@ pub enum Entry {
     },
     CompactionActivity(CompactionActivity),
     ProviderRetry(ProviderRetryActivity),
-    SandboxApproval(ApprovalActivity),
     ModelChanged {
         provider: String,
         model: String,
@@ -291,13 +288,6 @@ impl Transcript {
                 }
             }
         }
-        for entry in &mut transcript.entries {
-            if let Entry::SandboxApproval(activity) = entry
-                && activity.status == ApprovalStatus::Waiting
-            {
-                activity.status = ApprovalStatus::Unavailable;
-            }
-        }
         for decline in declined {
             transcript.decline_tool(decline);
         }
@@ -309,15 +299,6 @@ impl Transcript {
 
     pub fn apply_marker(&mut self, marker: &TimelineMarker) {
         match marker {
-            TimelineMarker::SandboxApproval(activity) => {
-                if let Some(Entry::SandboxApproval(previous)) = self.entries.iter_mut().rev().find(|entry| {
-                    matches!(entry, Entry::SandboxApproval(previous) if previous.id == activity.id)
-                }) {
-                    *previous = activity.clone();
-                } else {
-                    self.entries.push(Entry::SandboxApproval(activity.clone()));
-                }
-            }
             TimelineMarker::Worked { seconds } => self.worked(*seconds),
             TimelineMarker::Interrupted { seconds } => self.interrupted(Some(*seconds)),
             TimelineMarker::ModelChanged { provider, model } => {
@@ -326,7 +307,10 @@ impl Transcript {
             TimelineMarker::SelectionChanged { from, to } => {
                 self.model = Some((to.provider.clone(), to.model.clone()));
                 if self.has_messages() && from != to {
-                    self.entries.push(Entry::SelectionChanged { from: from.clone(), to: to.clone() });
+                    self.entries.push(Entry::SelectionChanged {
+                        from: from.clone(),
+                        to: to.clone(),
+                    });
                 }
             }
         }

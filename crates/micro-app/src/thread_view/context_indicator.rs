@@ -118,7 +118,6 @@ mod tests {
                     context_window: 128_000,
                     thinking: ThinkingLevel::Off,
                     thinking_levels: vec![ThinkingLevel::Off],
-                    sandbox: "default".into(),
                     commands: Vec::new(),
                 });
                 thread.transcript.last_usage.input = 104_000;
@@ -134,10 +133,9 @@ mod tests {
             let meter = cx.debug_bounds("composer-context-indicator").unwrap();
             let track = cx.debug_bounds("composer-context-track").unwrap();
             let model = cx.debug_bounds("composer-model").unwrap();
-            let access = cx.debug_bounds("composer-access").unwrap();
             let send = cx.debug_bounds("composer-send-button").unwrap();
             assert_eq!(meter.size.height, model.size.height);
-            for element in [track, model, access, send] {
+            for element in [track, model, send] {
                 assert!((meter.center().y - element.center().y).abs() <= px(0.5));
             }
             assert!(meter.right() <= model.left());

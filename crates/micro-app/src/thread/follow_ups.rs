@@ -254,7 +254,7 @@ impl Thread {
     }
 
     pub(super) fn dispatch_next_follow_up(&mut self, cx: &mut Context<Self>) {
-        if self.is_running() || self.restart_pending {
+        if self.is_running() {
             return;
         }
         if let Some(prompt) = self.follow_ups.next() {

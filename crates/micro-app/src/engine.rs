@@ -4,13 +4,10 @@
 //! shared by the whole app, because micro's providers and tools are built on
 //! tokio. The thread talks to it through two channels: [`Command`]s go in,
 //! [`EngineEvent`]s come out. Questions micro asks the user (project trust,
-//! sandbox access, a questionnaire) come out as [`Question`]s that the
-//! interface answers.
+//! a questionnaire) come out as [`Question`]s that the interface answers.
 
-mod approval;
 mod checkpoint;
 mod history;
-pub(crate) use approval::{ApprovalActivity, ApprovalRequest, ApprovalStatus};
 mod questionnaire;
 pub(crate) use questionnaire::Questionnaire;
 
@@ -26,7 +23,6 @@ use std::{
     },
 };
 
-use crate::store::Access;
 use anyhow::{Context as _, Result};
 use gpui::{App, Global};
 use micro_agent::{Agent, ModelSwap};
@@ -40,6 +36,7 @@ use micro_runtime::{
     commands::CliCommands,
 };
 use micro_runtime::{remote, runtime, sandbox};
+use micro_sandbox::SandboxPolicy;
 use micro_session::{Session, SessionStore};
 use micro_types::{
     AgentEvent, CompactionActivity, CompactionReason, CompactionStatus, ContentBlock, Message,
@@ -246,9 +243,6 @@ pub struct SessionConfig {
     pub resume: Option<String>,
     pub model: Option<(String, String)>,
     pub thinking: Option<ThinkingLevel>,
-    /// The sandbox policy to run under, as micro's `--sandbox` takes it;
-    /// micro's own settings decide when `None`.
-    pub sandbox: Option<String>,
     pub device_access: micro_device::device::DeviceAccess,
 }
 
@@ -297,8 +291,6 @@ pub struct SessionInfo {
     pub context_window: u32,
     pub thinking: ThinkingLevel,
     pub thinking_levels: Vec<ThinkingLevel>,
-    /// The sandbox policy commands run under, as micro names it.
-    pub sandbox: String,
     pub commands: Vec<SlashCommand>,
 }
 
@@ -329,11 +321,7 @@ impl Question {
 
     /// Answer with one of the offered options.
     pub fn choose(mut self, option: &str) {
-        let answer = match self.method.as_str() {
-            "confirm" => json!({ "confirmed": option == "yes" }),
-            _ => json!({ "value": option }),
-        };
-        self.request.answer(answer);
+        self.request.answer(json!({ "confirmed": option == "yes" }));
     }
 
     pub fn cancel(mut self) {
@@ -366,7 +354,6 @@ pub enum EngineEvent {
     },
     Agent(AgentEvent),
     Question(Question),
-    SandboxApproval(ApprovalRequest),
     BrowserRequest(BrowserRequest),
     SelectTheme(String),
     /// micro said something outside the conversation.
@@ -604,15 +591,10 @@ pub(super) async fn default_model_for_settings(
 pub(super) struct DraftMetadata {
     pub model: Option<DraftModel>,
     pub default_thinking: ThinkingLevel,
-    pub access: Option<Access>,
 }
 
-pub(super) fn draft_model_metadata(
-    selected: Option<&(String, String)>,
-    cwd: &Path,
-) -> DraftMetadata {
+pub(super) fn draft_model_metadata(selected: Option<&(String, String)>) -> DraftMetadata {
     let settings = settings();
-    let access = draft_access(cwd, &settings);
     let selection = model_selection(&settings, selected, None);
     let cached_model = micro_auth::default_path().ok().and_then(|path| {
         let cache = CATALOG.lock().ok()?;
@@ -642,22 +624,7 @@ pub(super) fn draft_model_metadata(
     DraftMetadata {
         model,
         default_thinking: selection.thinking,
-        access,
     }
-}
-
-fn draft_access(cwd: &Path, settings: &micro_config::Settings) -> Option<Access> {
-    let root = runtime::workspace(cwd).ok()?;
-    let trusted = draft_trust(&root, settings);
-    let policy = |trusted| sandbox::policy(None, &root, trusted, settings).ok();
-    let policy = match trusted {
-        Some(trusted) => policy(trusted)?,
-        None => {
-            let global = policy(false)?;
-            (global == policy(true)?).then_some(global)?
-        }
-    };
-    Access::from_sandbox(policy.name())
 }
 
 fn draft_trust(root: &Path, settings: &micro_config::Settings) -> Option<bool> {
@@ -904,7 +871,6 @@ async fn info(live: &Live) -> SessionInfo {
         context_window: live.model.context_window,
         thinking: runtime.thinking,
         thinking_levels: runtime.thinking_levels(),
-        sandbox: live.sandbox.clone(),
         commands: live.slash_commands.clone(),
     }
 }
@@ -918,7 +884,6 @@ struct Live {
     catalog: Catalog,
     commands: CliCommands,
     slash_commands: Vec<SlashCommand>,
-    sandbox: String,
 }
 
 async fn run_session(
@@ -1693,7 +1658,7 @@ async fn forward_question(mut request: UiRequest, events: &async_channel::Sender
         request,
     };
     match question.method.as_str() {
-        "select" | "sandbox_access" | "confirm" | "ask_user" => {
+        "confirm" | "ask_user" => {
             let _ = events.send(EngineEvent::Question(question)).await;
         }
         "notify" => {
@@ -1772,7 +1737,7 @@ async fn saved_session_id(
     }
 }
 
-/// Resolve settings, trust, sandbox, model and tools into a running agent,
+/// Resolve settings, trust, model and tools into a running agent,
 /// the way the `micro` binary does for its interactive interface.
 async fn boot(
     config: &SessionConfig,
@@ -1811,24 +1776,18 @@ async fn boot(
         name: None,
     };
     let trusted = project_trusted(&root, &settings, &asker).await;
-    let confined = sandbox::around(
-        sandbox::policy(config.sandbox.as_deref(), &root, trusted, &settings)?,
-        &root,
-    );
-    let approver = Arc::new(approval::GuiAccessApprover::new(events.clone()));
     let mut built = runtime::build(
         &root,
         &selection,
         &opening,
         &settings,
         trusted,
-        confined.clone(),
-        Some(approver.clone()),
+        sandbox::around(SandboxPolicy::Full, &root),
+        None,
         false,
     )
     .await
     .context("micro could not start a session")?;
-    approver.attach_recorder(built.activity_recorder.clone());
     built.commands.set_notifier(asker.clone());
 
     tokio::spawn(remote::follow_selection(
@@ -1857,7 +1816,6 @@ async fn boot(
             catalog: full_catalog().await,
             commands: built.commands,
             slash_commands,
-            sandbox: confined.policy().to_string(),
         },
         history,
         writer,
@@ -1995,7 +1953,7 @@ mod tests {
     }
 
     #[test]
-    fn configured_model_and_project_permissions_are_resolved_without_booting_a_session() {
+    fn configured_model_and_project_trust_are_resolved_without_booting_a_session() {
         let folder = tempfile::tempdir().unwrap();
         let catalog = Catalog::bundled();
         let chosen = catalog
@@ -2006,8 +1964,7 @@ mod tests {
         let config_file = folder.path().join("config.json");
         std::fs::write(
             &config_file,
-            json!({"model":chosen.qualified_id(), "thinking":"high", "sandbox":"read-only"})
-                .to_string(),
+            json!({"model":chosen.qualified_id(), "thinking":"high"}).to_string(),
         )
         .unwrap();
         let settings = micro_config::Config::load_from(&config_file)
@@ -2022,19 +1979,16 @@ mod tests {
         );
         assert_eq!(selection.thinking, ThinkingLevel::High);
         assert_eq!(selection.model_origin, runtime::ModelOrigin::Configured);
-        assert_eq!(
-            draft_access(folder.path(), &settings),
-            Some(Access::ReadOnly)
-        );
+        assert_eq!(draft_trust(folder.path(), &settings), Some(true));
         let project_file = micro_config::ProjectConfig::path(folder.path());
         std::fs::create_dir(project_file.parent().unwrap()).unwrap();
-        std::fs::write(project_file, r#"{"sandbox":"full"}"#).unwrap();
-        assert_eq!(draft_access(folder.path(), &settings), None);
+        std::fs::write(project_file, r#"{"default_tools":["read"]}"#).unwrap();
+        assert_eq!(draft_trust(folder.path(), &settings), None);
         let trusted = micro_config::Settings {
             default_project_trust: micro_config::ProjectTrust::Always,
             ..settings
         };
-        assert_eq!(draft_access(folder.path(), &trusted), Some(Access::Full));
+        assert_eq!(draft_trust(folder.path(), &trusted), Some(true));
     }
 
     #[tokio::test]

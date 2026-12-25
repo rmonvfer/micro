@@ -85,10 +85,6 @@ pub(super) const SHORTCUT_GROUPS: [(&str, &[Shortcut]); 6] = [
                 keys: &["⇧", "⌘", "E"],
                 action: "Choose effort",
             },
-            Shortcut {
-                keys: &["⇧", "⌘", "A"],
-                action: "Choose permissions",
-            },
         ],
     ),
     (
@@ -695,7 +691,6 @@ impl Shortcut {
             "Stop the agent" => "composer::Cancel",
             "Choose model" => "chat::ToggleModelPicker",
             "Choose effort" => "chat::ChooseEffort",
-            "Choose permissions" => "chat::ChoosePermissions",
             "Toggle right panel" => "workspace::ToggleRightPanel",
             "Maximize or restore right panel" => "workspace::ToggleRightPanelMaximized",
             "Next panel tab" => "surface_panel::NextSurface",

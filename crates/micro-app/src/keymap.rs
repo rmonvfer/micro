@@ -82,6 +82,7 @@ impl KeymapStore {
             .transpose()
             .and_then(|config| {
                 let config = config.unwrap_or_default();
+                warn_unknown_commands(&defaults, &config);
                 Ok((apply(&defaults, &config, cx)?, config))
             });
         match loaded {
@@ -164,7 +165,9 @@ impl KeymapStore {
             .and_then(|store| store.path.clone())
             .context("The configuration directory is unavailable")?;
         let config = read(&path)?;
-        let bindings = apply(&super::default_key_bindings(), &config, cx)?;
+        let defaults = super::default_key_bindings();
+        warn_unknown_commands(&defaults, &config);
+        let bindings = apply(&defaults, &config, cx)?;
         install_bindings(cx, path, config, bindings);
         Ok(())
     }
@@ -175,10 +178,7 @@ impl KeymapStore {
         candidate: &ShortcutBinding,
     ) -> Result<Vec<String>> {
         let defaults = super::default_key_bindings();
-        let template = defaults
-            .iter()
-            .find(|binding| binding.action().name() == command)
-            .context("This command is unavailable")?;
+        let template = template(&defaults, command).context("This command is unavailable")?;
         let candidate = candidate.to_native(template, cx)?;
         let config = Self::get(cx)
             .map(|store| store.config.clone())
@@ -218,6 +218,21 @@ fn write(path: &Path, config: &KeymapConfig) -> Result<()> {
     Ok(())
 }
 
+fn template<'a>(defaults: &'a [KeyBinding], command: &str) -> Option<&'a KeyBinding> {
+    defaults
+        .iter()
+        .find(|binding| binding.action().name() == command)
+}
+
+fn warn_unknown_commands(defaults: &[KeyBinding], config: &KeymapConfig) {
+    for command in config.bindings.keys() {
+        if template(defaults, command).is_none() {
+            log::warn!("ignoring shortcuts for unknown command {command}");
+        }
+    }
+}
+
+/// The default bindings with the customized ones in place. Commands without a default are skipped.
 fn apply(defaults: &[KeyBinding], config: &KeymapConfig, cx: &App) -> Result<Vec<KeyBinding>> {
     let mut bindings = Vec::new();
     for default in defaults {
@@ -226,10 +241,9 @@ fn apply(defaults: &[KeyBinding], config: &KeymapConfig, cx: &App) -> Result<Vec
         }
     }
     for (command, customized) in &config.bindings {
-        let template = defaults
-            .iter()
-            .find(|binding| binding.action().name() == command)
-            .with_context(|| format!("Unknown shortcut command {command}"))?;
+        let Some(template) = template(defaults, command) else {
+            continue;
+        };
         for binding in customized {
             let native = binding
                 .to_native(template, cx)
@@ -377,5 +391,39 @@ mod tests {
             .iter()
             .any(|binding| binding.action().name() == "workspace::NewThread"
                 && binding.match_keystrokes(&[Keystroke::parse("cmd-n").unwrap()]) == Some(false)));
+    }
+
+    #[gpui::test]
+    fn a_keymap_naming_a_removed_action_keeps_its_other_bindings(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("keybindings.json"),
+            r#"{ "bindings": {
+                "chat::ChoosePermissions": [{ "keys": "cmd-shift-a", "when": "Chat" }],
+                "workspace::NewThread": [{ "keys": "cmd-alt-n", "when": "Workspace" }]
+            } }"#,
+        )
+        .unwrap();
+        cx.update(|cx| {
+            super::super::SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            KeymapStore::install(cx);
+            assert_eq!(KeymapStore::error(cx), None);
+            assert_eq!(
+                KeymapStore::active(cx, "workspace::NewThread")[0].keys,
+                "cmd-alt-n"
+            );
+            let bound = |keys: &'static str, cx: &App| {
+                let typed = [Keystroke::parse(keys).unwrap()];
+                cx.key_bindings()
+                    .borrow()
+                    .bindings()
+                    .filter(|binding| binding.match_keystrokes(&typed) == Some(false))
+                    .map(|binding| binding.action().name())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(bound("cmd-alt-n", cx), ["workspace::NewThread"]);
+            assert!(bound("cmd-n", cx).is_empty());
+            assert_eq!(bound("cmd-shift-a", cx), ["terminal::AddSelectionToChat"]);
+        });
     }
 }

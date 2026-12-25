@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     settings::SettingsStore,
-    store::{now_ms, Access, ThreadState},
+    store::{now_ms, ThreadState},
     workspace::Workspace,
 };
 
@@ -233,8 +233,6 @@ pub struct Automation {
     /// Reasoning effort for a run; inherited from micro when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<ThinkingLevel>,
-    #[serde(default = "default_access")]
-    pub access: Access,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     /// When the last run started, in Unix milliseconds.
@@ -249,10 +247,6 @@ pub struct Automation {
     /// When the automation was created or last changed, in Unix
     /// milliseconds. The schedule counts from here until the first run.
     pub edited_at: u64,
-}
-
-fn default_access() -> Access {
-    Access::AskForApproval
 }
 
 fn default_enabled() -> bool {
@@ -273,7 +267,6 @@ impl Automation {
             worktree: false,
             model: None,
             thinking: None,
-            access: default_access(),
             enabled: true,
             last_run: None,
             last_thread_key: None,
@@ -297,12 +290,11 @@ impl Automation {
     }
 
     /// The state of a thread for a run starting at `now`: titled after the
-    /// automation and the day, with its model and access.
+    /// automation and the day, with its model and reasoning effort.
     pub fn thread_state(&self, now: NaiveDateTime) -> ThreadState {
         let mut state = ThreadState::new(format!("{} · {}", self.name, now.format("%b %-d")), None);
         state.model = self.model.clone();
         state.thinking = self.thinking;
-        state.access = Some(self.access);
         state
     }
 }
@@ -648,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn thread_state_carries_the_title_model_and_access() {
+    fn thread_state_carries_the_title_model_and_effort() {
         let mut automation = Automation::new(
             "Triage".into(),
             "/tmp/repo".into(),
@@ -656,11 +648,11 @@ mod tests {
             Schedule::Daily { time: time(9, 0) },
         );
         automation.model = Some(("anthropic".into(), "claude".into()));
-        automation.access = Access::ReadOnly;
+        automation.thinking = Some(ThinkingLevel::High);
         let state = automation.thread_state(at(2026, 10, 5, 9, 0));
         assert_eq!(state.title, "Triage · Oct 5");
         assert_eq!(state.model, automation.model);
-        assert_eq!(state.access, Some(Access::ReadOnly));
+        assert_eq!(state.thinking, Some(ThinkingLevel::High));
         assert!(state.worktree.is_none());
     }
 
@@ -699,9 +691,30 @@ mod tests {
         let list: Vec<Automation> = serde_json::from_str(text).unwrap();
         let automation = &list[0];
         assert_eq!(automation.schedule, Schedule::EveryHours { hours: 4 });
-        assert_eq!(automation.access, Access::AskForApproval);
         assert!(automation.enabled);
         assert!(!automation.worktree);
         assert!(automation.model.is_none());
+    }
+
+    #[test]
+    fn an_automation_saved_with_an_access_level_loads() {
+        let saved = serde_json::json!([{
+            "id": "a1",
+            "name": "Triage",
+            "project": "/tmp/repo",
+            "prompt": "Look at new issues",
+            "schedule": {"kind": "every_hours", "hours": 4},
+            "worktree": true,
+            "access": "read-only",
+            "edited_at": 7,
+        }]);
+        let list: Vec<Automation> = serde_json::from_value(saved).unwrap();
+        let automation = &list[0];
+        assert_eq!(automation.prompt, "Look at new issues");
+        assert_eq!(automation.schedule, Schedule::EveryHours { hours: 4 });
+        assert!(automation.worktree);
+        assert_eq!(automation.edited_at, 7);
+        let resaved = serde_json::to_value(automation).unwrap();
+        assert_eq!(resaved.get("access"), None);
     }
 }

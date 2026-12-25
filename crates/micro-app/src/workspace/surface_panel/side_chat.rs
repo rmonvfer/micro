@@ -299,7 +299,6 @@ fn side_chat_state(parent: &Thread) -> ThreadState {
         .state
         .thinking
         .or_else(|| parent.info.as_ref().map(|info| info.thinking));
-    state.access = parent.access();
     state
 }
 
@@ -326,7 +325,6 @@ async fn fork_at_head(
 mod tests {
     use super::*;
     use crate::git::Worktree;
-    use crate::store::Access;
     #[cfg(feature = "dev-control")]
     use gpui::VisualTestContext;
     use micro_types::{Message, ThinkingLevel};
@@ -562,13 +560,11 @@ mod tests {
         );
         source.model = Some(("anthropic".into(), "opus".into()));
         source.thinking = Some(ThinkingLevel::High);
-        source.access = Some(Access::ReadOnly);
         let thread = Thread::new("/example/repo".into(), source);
         let state = side_chat_state(&thread);
         assert_ne!(thread.state.key, state.key);
         assert_eq!(thread.state.model, state.model);
         assert_eq!(thread.state.thinking, state.thinking);
-        assert_eq!(thread.state.access, state.access);
         assert!(state.worktree.is_none());
         assert_eq!(
             state.side_chat.as_ref().unwrap().parent_key,

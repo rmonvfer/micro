@@ -2,7 +2,6 @@ use super::*;
 
 pub(super) enum Menu {
     Add,
-    Access,
     Models(Entity<ModelPicker>),
 }
 
@@ -10,7 +9,6 @@ pub(super) enum Menu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MenuAnchor {
     Add,
-    Access,
     Model,
 }
 
@@ -18,7 +16,6 @@ impl Menu {
     pub(super) fn anchor(&self) -> MenuAnchor {
         match self {
             Menu::Add => MenuAnchor::Add,
-            Menu::Access => MenuAnchor::Access,
             Menu::Models(_) => MenuAnchor::Model,
         }
     }
@@ -221,14 +218,6 @@ pub(super) fn thumbnail(image: Arc<Image>, side: f32, radius: Pixels, theme: &Th
                 .rounded(radius)
                 .object_fit(ObjectFit::Cover),
         )
-}
-
-pub(super) fn access_icon(access: Access) -> &'static str {
-    match access {
-        Access::AskForApproval => "lock",
-        Access::ReadOnly => "eye",
-        Access::Full => "shield-off",
-    }
 }
 
 /// Keep the floating card within the window when the composer is centered or docked.

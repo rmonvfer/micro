@@ -211,7 +211,6 @@ impl ThreadView {
             }
             Entry::CompactionActivity(activity) => self.render_compaction(ix, activity, theme, cx),
             Entry::ProviderRetry(activity) => self.render_provider_retry(ix, activity, theme, cx),
-            Entry::SandboxApproval(activity) => self.render_approval(activity, theme, cx),
             Entry::ModelChanged {
                 provider,
                 model,
@@ -597,9 +596,9 @@ impl ThreadView {
                             )),
                         )
                         .children(options.into_iter().enumerate().map(|(index, option)| {
-                            let label = match (question.method.as_str(), option.as_str()) {
-                                ("confirm", "yes") => "Yes".to_string(),
-                                ("confirm", "no") => "No".to_string(),
+                            let label = match option.as_str() {
+                                "yes" => "Yes".to_string(),
+                                "no" => "No".to_string(),
                                 _ => option.clone(),
                             };
                             let button = if index == 0 {
@@ -778,179 +777,6 @@ impl ThreadView {
             if is_add { px(TOOLBAR_PADDING) } else { px(0.) },
         )
         .into_any_element()
-    }
-
-    pub(super) fn toggle_picker_permissions(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.picker_permissions_open {
-            self.close_access(window, cx);
-        } else {
-            self.picker_permissions_open = true;
-            self.access_preview = self.thread.read(cx).access();
-            window.focus(&self.access_focus, cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn close_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker_permissions_open {
-            self.picker_permissions_open = false;
-            self.access_preview = None;
-            window.focus(&self.picker_permissions_trigger, cx);
-            cx.notify();
-        } else {
-            self.close_menu(window, cx);
-        }
-    }
-
-    /// The access menu: how freely the agent may act.
-    pub(super) fn render_access(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        let current = self.thread.read(cx).access();
-        let shown = self.access_preview.or(current);
-        let hairline = theme.hairline();
-        let hover = theme.control_hover();
-        let active = theme.control_active();
-        let segments = Access::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(index, access)| {
-                let selected = Some(access) == current;
-                let name = access_icon(access);
-                div()
-                    .id(("access", index))
-                    .debug_selector(move || format!("permission-{}", access.sandbox()))
-                    .role(gpui::Role::RadioButton)
-                    .aria_label(access.label())
-                    .aria_toggled(selected.into())
-                    .flex()
-                    .flex_1()
-                    .h(px(24.))
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .rounded(theme::RADIUS_SM)
-                    .border_1()
-                    .border_color(if selected {
-                        hairline
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .when(selected, |row| row.bg(active))
-                    .when(!selected && Some(access) == self.access_preview, |row| {
-                        row.bg(hover)
-                    })
-                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                        if *over {
-                            this.access_preview = Some(access);
-                        } else if this.access_preview == Some(access) {
-                            this.access_preview = None;
-                        }
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.thread
-                            .update(cx, |thread, cx| thread.set_access(access, cx));
-                        this.close_access(window, cx);
-                    }))
-                    .child(icon(
-                        name,
-                        px(14.),
-                        if selected || shown == Some(access) {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        },
-                    ))
-            })
-            .collect::<Vec<_>>();
-        composer_menus::popover(theme::RADIUS_LG, theme)
-            .id("composer-permissions")
-            .occlude()
-            .track_focus(&self.access_focus)
-            .w(px(ACCESS_WIDTH))
-            .px(px(8.))
-            .py(px(6.))
-            .gap(px(6.))
-            .debug_selector(|| "composer-permissions".into())
-            .max_w_full()
-            .when(!self.picker_permissions_open, |menu| {
-                menu.on_mouse_down_out(
-                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        this.dismiss_menu(window, cx)
-                    }),
-                )
-            })
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let shown = this
-                    .access_preview
-                    .or_else(|| this.thread.read(cx).access());
-                let index = Access::ALL
-                    .iter()
-                    .position(|mode| Some(*mode) == shown)
-                    .unwrap_or_default();
-                match event.keystroke.key.as_str() {
-                    "left" | "up" => {
-                        this.access_preview = Some(Access::ALL[index.saturating_sub(1)])
-                    }
-                    "right" | "down" => {
-                        this.access_preview =
-                            Some(Access::ALL[(index + 1).min(Access::ALL.len() - 1)])
-                    }
-                    "enter" | "space" => {
-                        this.thread
-                            .update(cx, |thread, cx| thread.set_access(Access::ALL[index], cx));
-                        this.close_access(window, cx);
-                    }
-                    "escape" => this.close_access(window, cx),
-                    "tab" if this.picker_permissions_open => this.close_access(window, cx),
-                    _ => return,
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_muted)
-                    .child("Permissions"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(2.))
-                    .p(px(2.))
-                    .rounded(theme::RADIUS_MD)
-                    .border_1()
-                    .border_color(hairline)
-                    .bg(theme.badge_fill())
-                    .children(segments),
-            )
-            .children(shown.map(|shown| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .child(shown.label()),
-                    )
-                    .child(
-                        div()
-                            .min_h(px(32.))
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(theme.text_muted)
-                            .child(shown.description()),
-                    )
-            }))
     }
 
     pub(super) fn render_scroll_to_bottom(
@@ -1172,13 +998,6 @@ impl Render for ThreadView {
                 view.key_context("Chat ThreadTranscript")
                     .on_action(cx.listener(|this, _: &ToggleModelPicker, window, cx| {
                         this.toggle_menu(MenuAnchor::Model, window, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &ChoosePermissions, window, cx| {
-                        if matches!(this.menu, Some(Menu::Models(_))) {
-                            this.toggle_picker_permissions(window, cx);
-                        } else {
-                            this.toggle_menu(MenuAnchor::Access, window, cx);
-                        }
                     }))
                     .on_action(cx.listener(|this, _: &ChooseEffort, window, cx| {
                         if !matches!(this.menu, Some(Menu::Models(_))) {

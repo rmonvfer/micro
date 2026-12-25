@@ -20,50 +20,6 @@ impl SettingsPage {
                     .child(self.settings_model_controls(ModelTarget::NewThreads, theme, cx))
                     .into_any_element(),
             );
-            let choices = [
-                (SandboxMode::WorkspaceWrite, Access::AskForApproval.label()),
-                (SandboxMode::ReadOnly, Access::ReadOnly.label()),
-                (SandboxMode::Full, Access::Full.label()),
-            ];
-            let selected = micro.sandbox.mode;
-            let controls = default_controls()
-                .when(selected != SandboxMode::default(), |controls| {
-                    controls.child(
-                        reset_button(
-                            "reset-default-permissions",
-                            "Reset default permissions",
-                            theme,
-                        )
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            page.change_micro(MicroChange::SandboxMode(SandboxMode::default()), cx);
-                        })),
-                    )
-                })
-                .child(self.default_select(
-                    "default-thread-permissions",
-                    "Default permissions",
-                    Some(match selected {
-                        SandboxMode::WorkspaceWrite => "lock",
-                        SandboxMode::ReadOnly => "eye",
-                        SandboxMode::Full => "shield-off",
-                    }),
-                    &choices,
-                    selected,
-                    theme,
-                    cx,
-                    |mode, page, cx| {
-                        page.change_micro(MicroChange::SandboxMode(mode), cx);
-                    },
-                ));
-            rows.push(
-                self.setting_row(
-                    "Permissions",
-                    "Default permissions for new threads. Projects can override them.",
-                    theme,
-                )
-                .child(controls)
-                .into_any_element(),
-            );
         }
         let controls = default_controls()
             .when(
@@ -82,7 +38,6 @@ impl SettingsPage {
             .child(self.default_select(
                 "default-thread-workspace",
                 "Default workspace",
-                None,
                 &[
                     (NewThreadMode::Local, "Local"),
                     (NewThreadMode::Worktree, "Worktree"),
@@ -217,14 +172,5 @@ mod tests {
             )
         });
         click(cx, "reset-default-workspace");
-        click(cx, "default-thread-permissions");
-        click(cx, "default-thread-permissions-1");
-        assert_eq!(
-            micro_settings::load_from(&config_path)
-                .unwrap()
-                .sandbox
-                .mode,
-            SandboxMode::ReadOnly
-        );
     }
 }

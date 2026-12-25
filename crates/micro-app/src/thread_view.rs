@@ -7,7 +7,6 @@
 //! once the work is done.
 
 use micro_runtime::attachments::{self, Attachment};
-mod approval;
 mod child_composer;
 mod composer_controls;
 mod context_indicator;
@@ -35,7 +34,7 @@ use palettes::*;
 pub(crate) use palettes::{format_duration, short_model_name, work_duration};
 use rows::*;
 
-gpui::actions!(chat, [ToggleModelPicker, ChooseEffort, ChoosePermissions]);
+gpui::actions!(chat, [ToggleModelPicker, ChooseEffort]);
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -70,7 +69,6 @@ use crate::{
     mentions::{self, FileIndex, FileIndexes, FileMatch},
     model_picker::{ModelPickerEvent, ProviderModelPicker as ModelPicker},
     settings::{Density, SettingsStore, ToolCallVisibility},
-    store::Access,
     text_input::{TextInput, TextInputEvent},
     theme::{self, ActiveThemeExt, Theme},
     thread::{Thread, ThreadEvent, ThreadStatus},
@@ -93,7 +91,6 @@ const COMPOSER_RADIUS: f32 = 10.;
 const TOOLBAR_PADDING: f32 = 8.;
 const SEND_SIZE: f32 = 30.;
 const EFFORT_WIDTH: f32 = 192.;
-const ACCESS_WIDTH: f32 = 288.;
 /// Side of an image attached in the composer.
 const ATTACHMENT_SIZE: f32 = 48.;
 
@@ -140,10 +137,6 @@ pub struct ThreadView {
     answer: Entity<TextInput>,
     menu: Option<Menu>,
     readonly_focus: FocusHandle,
-    access_focus: FocusHandle,
-    picker_permissions_trigger: FocusHandle,
-    picker_permissions_open: bool,
-    access_preview: Option<Access>,
     /// The anchor whose menu a click outside just closed, so that the same
     /// click on the anchor does not open it again.
     menu_dismissed: Option<MenuAnchor>,
@@ -361,10 +354,6 @@ impl ThreadView {
             answer,
             menu: None,
             readonly_focus: cx.focus_handle(),
-            access_focus: cx.focus_handle(),
-            picker_permissions_trigger: cx.focus_handle(),
-            picker_permissions_open: false,
-            access_preview: None,
             menu_dismissed: None,
             palette_kind: None,
             palette_selected: 0,
@@ -911,10 +900,6 @@ impl ThreadView {
     /// Escape closes what is open over the composer, innermost first, and
     /// otherwise stops the agent.
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker_permissions_open {
-            self.close_access(window, cx);
-            return;
-        }
         if self.menu.is_some() {
             self.close_menu(window, cx);
             return;
@@ -1184,11 +1169,6 @@ impl ThreadView {
                 self.menu = Some(Menu::Add);
                 window.focus(&self.composer.focus_handle(cx), cx);
             }
-            MenuAnchor::Access => {
-                self.menu = Some(Menu::Access);
-                self.access_preview = None;
-                window.focus(&self.access_focus, cx);
-            }
             MenuAnchor::Model => self.open_models(window, cx),
         }
         self.refresh_palette(false, cx);
@@ -1198,11 +1178,10 @@ impl ThreadView {
         let Some(menu) = self.menu.take() else {
             return;
         };
-        if matches!(menu, Menu::Access | Menu::Models(_)) {
+        if matches!(menu, Menu::Models(_)) {
             window.focus(&self.composer.focus_handle(cx), cx);
         }
         self.model_picker_subscription = None;
-        self.picker_permissions_open = false;
         self.effort_highlight = None;
         self.refresh_palette(false, cx);
     }
@@ -1286,21 +1265,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn sandbox_approval_stays_visible_when_tool_calls_are_hidden() {
-        let entries = vec![Entry::SandboxApproval(crate::engine::ApprovalActivity {
-            id: "request".into(),
-            capability: "network".into(),
-            reason: "Read the remote refs".into(),
-            command: "git fetch".into(),
-            status: crate::engine::ApprovalStatus::Waiting,
-        })];
-        for visibility in [ToolCallVisibility::HideAll, ToolCallVisibility::Zen] {
-            let rows = timeline_rows_visible(&entries, &HashSet::new(), false, true, visibility);
-            assert!(rows.contains(&Row::Entry(0)));
-        }
-    }
 
     #[cfg(feature = "dev-control")]
     #[test]
@@ -1401,7 +1365,7 @@ mod tests {
 
     #[cfg(feature = "dev-control")]
     #[test]
-    fn restored_unwritten_chat_keeps_its_draft_when_permissions_change() {
+    fn restored_unwritten_chat_keeps_its_draft_when_the_model_changes() {
         let directory = tempfile::tempdir().unwrap();
         let store = micro_session::SessionStore::new(directory.path().join("sessions"));
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1438,11 +1402,11 @@ mod tests {
             assert!(Instant::now() < deadline, "Draft session check timed out");
             std::thread::sleep(Duration::from_millis(10));
         }
-        let permissions = cx.debug_bounds("composer-access").unwrap();
-        cx.simulate_click(permissions.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
-        let option = cx.debug_bounds("permission-read-only").unwrap();
-        cx.simulate_click(option.center(), gpui::Modifiers::default());
+        cx.update(|_, cx| {
+            thread.update(cx, |thread, cx| {
+                thread.set_model("test".into(), "writer".into(), cx)
+            })
+        });
         cx.run_until_parked();
         assert!(cx.debug_bounds("chat-draft-heading").is_some());
         assert_eq!(
@@ -1453,14 +1417,14 @@ mod tests {
             assert_eq!(thread.status, ThreadStatus::Dormant);
             assert!(thread.state.session_id.is_none());
             assert!(thread.failure.is_none());
-            assert_eq!(thread.state.access, Some(Access::ReadOnly));
+            assert_eq!(thread.state.model, Some(("test".into(), "writer".into())));
         });
         assert!(!runtime.block_on(store.exists(old.id())).unwrap());
     }
 
     #[cfg(feature = "dev-control")]
     #[test]
-    fn choosing_model_and_access_keeps_the_draft_heading_and_text_until_the_first_message() {
+    fn choosing_a_model_keeps_the_draft_heading_and_text_until_the_first_message() {
         let directory = tempfile::tempdir().unwrap();
         let mut app = gpui::TestAppContext::single();
         app.update(|cx| {
@@ -1470,17 +1434,12 @@ mod tests {
             crate::bind_keys(cx);
         });
         let (view, cx) = app.add_window_view(|window, cx| {
-            let mut state = crate::store::ThreadState::new("Draft", None);
-            state.access = Some(Access::AskForApproval);
+            let state = crate::store::ThreadState::new("Draft", None);
             let thread = cx.new(|_| Thread::new(directory.path().to_owned(), state));
             ThreadView::new(thread, window, cx)
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("chat-draft-heading").is_some());
-        let access = cx.debug_bounds("composer-access").unwrap();
-        cx.simulate_click(access.center(), gpui::Modifiers::default());
-        let read_only = cx.debug_bounds("permission-read-only").unwrap();
-        cx.simulate_click(read_only.center(), gpui::Modifiers::default());
         let text_area = cx.debug_bounds("composer-text-area").unwrap();
         cx.simulate_click(text_area.center(), gpui::Modifiers::default());
         cx.simulate_keystrokes("/");
@@ -1514,12 +1473,10 @@ mod tests {
         let first = cx.debug_bounds("model-option-0").unwrap();
         cx.simulate_click(first.center(), gpui::Modifiers::default());
         cx.run_until_parked();
-        let footer = cx.debug_bounds("picker-permissions").unwrap();
-        cx.simulate_click(footer.center(), gpui::Modifiers::default());
-        let option = cx.debug_bounds("permission-full").unwrap();
-        cx.simulate_click(option.center(), gpui::Modifiers::default());
+        assert!(cx.debug_bounds("model-menu").is_some());
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
+        assert!(cx.debug_bounds("model-menu").is_none());
         assert!(cx.debug_bounds("chat-draft-heading").is_some());
         cx.update(|_, cx| {
             assert_eq!(view.read(cx).composer.read(cx).text(), "Draft prompt");
@@ -1530,7 +1487,6 @@ mod tests {
                 assert!(thread.failure.is_none());
                 assert!(thread.transcript.entries.is_empty());
                 assert_eq!(thread.state.model, Some((model.provider, model.id)));
-                assert_eq!(thread.state.access, Some(Access::Full));
                 thread.set_thinking(micro_types::ThinkingLevel::High, cx);
                 assert_eq!(
                     thread.state.thinking,
@@ -1546,63 +1502,6 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("chat-draft-heading").is_none());
-    }
-
-    #[cfg(feature = "dev-control")]
-    #[test]
-    fn model_footer_permissions_preserves_picker_across_selection_and_escape() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut app = gpui::TestAppContext::single();
-        app.update(|cx| {
-            SettingsStore::init_at(directory.path().join("settings.json"), cx);
-            theme::install_test_theme(cx);
-            crate::engine::init(micro_session::SessionStore::in_memory(), cx);
-            crate::bind_keys(cx);
-        });
-        let (view, cx) = app.add_window_view(|window, cx| {
-            let mut state = crate::store::ThreadState::new("Permissions", None);
-            state.access = Some(Access::AskForApproval);
-            let thread = cx.new(|_| Thread::new(directory.path().to_owned(), state));
-            ThreadView::new(thread, window, cx)
-        });
-        let picker = cx.update(|window, cx| {
-            let picker = cx.new(|cx| ModelPicker::for_test(window, cx));
-            view.update(cx, |view, cx| {
-                window.focus(&picker.focus_handle(cx), cx);
-                view.menu = Some(Menu::Models(picker.clone()));
-                cx.notify();
-            });
-            picker
-        });
-        cx.run_until_parked();
-        let footer = cx.debug_bounds("picker-permissions").unwrap();
-        cx.simulate_click(footer.center(), gpui::Modifiers::default());
-        let option = cx.debug_bounds("permission-read-only").unwrap();
-        cx.simulate_click(option.center(), gpui::Modifiers::default());
-        cx.update(|window, cx| {
-            let view = view.read(cx);
-            assert_eq!(view.thread.read(cx).state.access, Some(Access::ReadOnly));
-            assert!(matches!(&view.menu, Some(Menu::Models(open)) if *open == picker));
-            assert!(!view.picker_permissions_open);
-            assert!(view.picker_permissions_trigger.is_focused(window));
-        });
-        cx.simulate_keystrokes("enter");
-        assert!(cx.debug_bounds("composer-permissions").is_some());
-        cx.simulate_keystrokes("escape");
-        cx.update(|window, cx| {
-            let view = view.read(cx);
-            assert!(matches!(&view.menu, Some(Menu::Models(open)) if *open == picker));
-            assert!(!view.picker_permissions_open);
-            assert!(view.picker_permissions_trigger.is_focused(window));
-        });
-        cx.simulate_keystrokes("up left enter");
-        assert_eq!(
-            view.read_with(cx, |view, cx| view.thread.read(cx).state.access),
-            Some(Access::AskForApproval)
-        );
-        assert!(cx.debug_bounds("model-menu").is_some());
-        cx.simulate_keystrokes("escape");
-        assert!(view.read_with(cx, |view, _| view.menu.is_none()));
     }
 
     #[cfg(feature = "dev-control")]

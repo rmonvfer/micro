@@ -56,7 +56,6 @@ pub(super) struct AutomationForm {
     worktree: bool,
     pub(super) model: Option<(String, String)>,
     pub(super) thinking: Option<micro_types::ThinkingLevel>,
-    access: Access,
     errors: FormErrors,
     _subscriptions: Vec<Subscription>,
 }
@@ -157,7 +156,6 @@ impl SettingsPage {
             worktree: existing.is_some_and(|automation| automation.worktree),
             model: existing.and_then(|automation| automation.model.clone()),
             thinking: existing.and_then(|automation| automation.thinking),
-            access: existing.map_or(Access::AskForApproval, |automation| automation.access),
             errors: FormErrors::default(),
             _subscriptions: subscriptions,
         });
@@ -236,7 +234,6 @@ impl SettingsPage {
         let worktree = form.worktree;
         let model = form.model.clone();
         let thinking = form.thinking;
-        let access = form.access;
         Automations::update(cx, |list| {
             let existing = editing
                 .as_ref()
@@ -268,7 +265,6 @@ impl SettingsPage {
             automation.worktree = worktree;
             automation.model = model;
             automation.thinking = thinking;
-            automation.access = access;
         });
         self.automation_form = None;
         cx.notify();
@@ -721,20 +717,6 @@ impl SettingsPage {
                 },
             ))
             .into_any_element(),
-            form_row("Access", form.access.description(), None, theme)
-                .child(self.segmented(
-                    "automation-access",
-                    &Access::ALL.map(|access| (access, access.label())),
-                    form.access,
-                    theme,
-                    cx,
-                    |access, page, _| {
-                        if let Some(form) = &mut page.automation_form {
-                            form.access = access;
-                        }
-                    },
-                ))
-                .into_any_element(),
             div()
                 .flex()
                 .items_center()

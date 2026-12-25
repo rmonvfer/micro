@@ -224,7 +224,6 @@ fn default_key_bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::new("cmd-shift-m", thread_view::ToggleModelPicker, Some("Chat")),
         KeyBinding::new("cmd-shift-e", thread_view::ChooseEffort, Some("Chat")),
-        KeyBinding::new("cmd-shift-a", thread_view::ChoosePermissions, Some("Chat")),
     ]);
     bindings.extend(pane_group::key_bindings());
     bindings.extend(terminal_view::key_bindings());

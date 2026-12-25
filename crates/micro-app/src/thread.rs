@@ -2,7 +2,7 @@
 //! the questions it is waiting on.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -15,9 +15,9 @@ use micro_types::{
 use crate::{
     engine::{
         self, Choice, Command, EngineEvent, History, HistoryItem, Prompt, Question, SessionConfig,
-        SessionHandle, SessionInfo, SteeringMessage, TimelineMarker,
+        SessionHandle, SessionInfo, SteeringMessage,
     },
-    store::{now_ms, Access, ThreadState},
+    store::{now_ms, ThreadState},
     transcript::{Entry, NoticeKind, Transcript},
 };
 
@@ -67,8 +67,7 @@ pub enum ThreadEvent {
 struct DraftMetadata {
     model: Option<engine::DraftModel>,
     default_thinking: Option<ThinkingLevel>,
-    default_access: Option<Access>,
-    metadata_request: Option<(Option<(String, String)>, PathBuf)>,
+    metadata_request: Option<Option<(String, String)>>,
     metadata_task: Option<Task<()>>,
     commands: Option<(PathBuf, Vec<engine::SlashCommand>)>,
     commands_task: Option<Task<()>>,
@@ -84,14 +83,10 @@ pub struct Thread {
     draft: DraftMetadata,
     pending_model: Option<(String, String)>,
     pub questions: VecDeque<Question>,
-    approvals: HashMap<String, tokio::sync::oneshot::Sender<micro_tools::AccessApproval>>,
     /// A list a command offered, waiting for a pick.
     pub choice: Option<Choice>,
     /// What the session has cost so far, once micro's ledger can price it.
     pub cost: Option<f64>,
-    /// The session restarts once the running turn ends, to take on a new
-    /// sandbox.
-    restart_pending: bool,
     /// Bumped on every change to the transcript, so views know to refresh.
     pub revision: u64,
     /// A prompt was sent before the session was ready; it runs once it is.
@@ -138,10 +133,8 @@ impl Thread {
             draft: DraftMetadata::default(),
             pending_model: None,
             questions: VecDeque::new(),
-            approvals: HashMap::new(),
             choice: None,
             cost: None,
-            restart_pending: false,
             revision: 0,
             prompt_waiting: false,
             follow_ups: FollowUps::default(),
@@ -181,10 +174,6 @@ impl Thread {
 
     pub fn needs_answer(&self) -> bool {
         !self.questions.is_empty()
-            || self
-                .approvals
-                .values()
-                .any(|response| !response.is_closed())
     }
 
     fn session_config(&self, cx: &App) -> SessionConfig {
@@ -193,7 +182,6 @@ impl Thread {
             resume: self.state.session_id.clone(),
             model: self.state.model.clone(),
             thinking: self.state.thinking,
-            sandbox: self.state.access.map(|access| access.sandbox().to_string()),
             device_access: crate::settings::SettingsStore::device_access(cx),
         }
     }
@@ -411,7 +399,7 @@ impl Thread {
         if self.state.delegated_by.is_some() {
             return;
         }
-        let request = (self.state.model.clone(), self.cwd());
+        let request = self.state.model.clone();
         if self.draft.metadata_request.as_ref() == Some(&request) {
             return;
         }
@@ -420,16 +408,15 @@ impl Thread {
             let (request, metadata) = cx
                 .background_executor()
                 .spawn(async move {
-                    let metadata = engine::draft_model_metadata(request.0.as_ref(), &request.1);
+                    let metadata = engine::draft_model_metadata(request.as_ref());
                     (request, metadata)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.draft.metadata_request.as_ref() == Some(&request) {
                     this.draft.metadata_request = None;
-                    if this.state.model == request.0 && this.cwd() == request.1 {
+                    if this.state.model == request {
                         this.draft.default_thinking = Some(metadata.default_thinking);
-                        this.draft.default_access = metadata.access;
                         this.draft.model = metadata.model;
                         cx.emit(ThreadEvent::Updated);
                         cx.notify();
@@ -616,46 +603,6 @@ impl Thread {
         }
     }
 
-    /// The access the agent runs with: the thread's choice, or what micro's
-    /// settings gave the session.
-    pub fn access(&self) -> Option<Access> {
-        self.state
-            .access
-            .or_else(|| {
-                self.info
-                    .as_ref()
-                    .and_then(|info| Access::from_sandbox(&info.sandbox))
-            })
-            .or(self.draft.default_access)
-    }
-
-    /// Change how freely the agent may act. The session restarts under the
-    /// new sandbox, carrying on the same conversation.
-    pub fn set_access(&mut self, access: Access, cx: &mut Context<Self>) {
-        if self.access() == Some(access) && self.state.access.is_some() {
-            return;
-        }
-        self.state.access = Some(access);
-        cx.emit(ThreadEvent::StateChanged);
-        let starting = self.status == ThreadStatus::Starting;
-        match (self.session.is_some(), starting || self.is_running()) {
-            (true, false) => self.restart(cx),
-            (true, true) => self.restart_pending = true,
-            (false, _) => {}
-        }
-        cx.notify();
-    }
-
-    fn restart(&mut self, cx: &mut Context<Self>) {
-        self.restart_pending = false;
-        if !self.session_has_history() {
-            self.defer_unwritten_session(cx);
-            return;
-        }
-        self.shut_down();
-        self.ensure_started(cx);
-    }
-
     fn session_has_history(&self) -> bool {
         self.session_saved || self.transcript.has_messages()
     }
@@ -704,24 +651,6 @@ impl Thread {
         }
     }
 
-    pub(crate) fn can_respond_to_approval(&self, id: &str) -> bool {
-        self.approvals
-            .get(id)
-            .is_some_and(|response| !response.is_closed())
-    }
-
-    pub(crate) fn respond_to_approval(
-        &mut self,
-        id: &str,
-        approval: micro_tools::AccessApproval,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(response) = self.approvals.remove(id) {
-            let _ = response.send(approval);
-            self.changed(cx);
-        }
-    }
-
     /// End the session, letting it finish writing its log.
     pub fn shut_down(&mut self) {
         if let Some(session) = self.session.take() {
@@ -730,7 +659,6 @@ impl Thread {
         self.steering_turn = None;
         self.pending_model = None;
         self._events = None;
-        self.approvals.clear();
         for question in self.questions.drain(..) {
             question.cancel();
         }
@@ -834,9 +762,6 @@ impl Thread {
                     true => ThreadStatus::Running,
                     false => ThreadStatus::Idle,
                 };
-                if self.restart_pending && self.status == ThreadStatus::Idle {
-                    self.restart(cx);
-                }
                 cx.emit(ThreadEvent::StateChanged);
                 self.dispatch_next_follow_up(cx);
                 self.changed(cx);
@@ -875,14 +800,6 @@ impl Thread {
             EngineEvent::BrowserRequest(request) => cx.emit(ThreadEvent::BrowserRequest(
                 std::cell::RefCell::new(Some(request)),
             )),
-            EngineEvent::SandboxApproval(request) => {
-                self.approvals
-                    .insert(request.activity.id.clone(), request.response);
-                self.transcript
-                    .apply_marker(&TimelineMarker::SandboxApproval(request.activity));
-                cx.emit(ThreadEvent::NeedsAnswer);
-                self.changed(cx);
-            }
             EngineEvent::Question(question) => {
                 self.questions.push_back(question);
                 cx.emit(ThreadEvent::NeedsAnswer);
@@ -941,18 +858,12 @@ impl Thread {
                 }
                 self.transcript.compaction_activity(activity);
                 if self.status == ThreadStatus::Idle {
-                    if self.restart_pending {
-                        self.restart(cx);
-                    }
                     cx.emit(ThreadEvent::Finished);
                     self.dispatch_next_follow_up(cx);
                 }
                 self.changed(cx);
             }
             EngineEvent::Activity(marker) => {
-                if let TimelineMarker::SandboxApproval(approval) = &marker {
-                    self.approvals.remove(&approval.id);
-                }
                 self.transcript.apply_marker(&marker);
                 self.changed(cx);
             }
@@ -998,10 +909,6 @@ impl Thread {
                 }
                 self.state.updated_at = now_ms();
                 self.insert_deferred_steers(pending);
-                if self.restart_pending {
-                    self.restore_pending_steers();
-                    self.restart(cx);
-                }
                 cx.emit(ThreadEvent::StateChanged);
                 cx.emit(ThreadEvent::Finished);
                 self.dispatch_next_follow_up(cx);
@@ -1079,7 +986,7 @@ mod tests {
     use gpui::AppContext as _;
 
     #[test]
-    fn changing_permissions_closes_an_unwritten_session_without_restarting_it() {
+    fn changing_the_model_closes_an_unwritten_session_without_restarting_it() {
         let app = gpui::TestAppContext::single();
         let directory = tempfile::tempdir().unwrap();
         app.update(|cx| {
@@ -1098,8 +1005,6 @@ mod tests {
                 let (session, mut commands) = SessionHandle::command_channel(&engine::handle(cx));
                 thread.session = Some(session);
                 thread.status = ThreadStatus::Starting;
-                thread.set_access(Access::ReadOnly, cx);
-                assert!(thread.restart_pending);
                 thread.handle(
                     EngineEvent::Ready {
                         info: SessionInfo {
@@ -1110,7 +1015,6 @@ mod tests {
                             context_window: 128_000,
                             thinking: ThinkingLevel::Off,
                             thinking_levels: vec![ThinkingLevel::Off],
-                            sandbox: Access::AskForApproval.sandbox().into(),
                             commands: Vec::new(),
                         },
                         history: History::from_tree(&micro_session::Tree::new()),
@@ -1118,14 +1022,15 @@ mod tests {
                     },
                     cx,
                 );
+                assert_eq!(thread.status, ThreadStatus::Idle);
+                thread.set_model("test".into(), "editor".into(), cx);
                 assert_eq!(thread.status, ThreadStatus::Dormant);
                 assert!(thread.session.is_none());
                 assert!(thread.state.session_id.is_none());
                 assert!(thread.transcript.entries.is_empty());
-                assert!(!thread.restart_pending);
                 assert!(thread.failure.is_none());
                 assert_eq!(thread.state.draft.text, "Keep this draft");
-                assert_eq!(thread.access(), Some(Access::ReadOnly));
+                assert_eq!(thread.model_identity(), Some(("test", "editor")));
                 assert!(matches!(
                     commands.try_recv(),
                     Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
@@ -1290,7 +1195,6 @@ mod tests {
             context_window: 128,
             thinking: ThinkingLevel::Off,
             thinking_levels: vec![ThinkingLevel::Off],
-            sandbox: String::new(),
             commands: vec![],
         });
         assert_eq!(thread.model_identity(), Some(("target", "model")));

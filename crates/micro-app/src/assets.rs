@@ -51,9 +51,7 @@ mod tests {
         let renderer = SvgRenderer::new(Arc::new(Assets));
         let paths = Assets.list("").unwrap();
         for required in [
-            "icons/lock.svg",
             "icons/eye.svg",
-            "icons/shield-off.svg",
             "icons/composer-send.svg",
             "icons/list-plus.svg",
             "icons/corner-up-right.svg",

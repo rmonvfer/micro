@@ -47,7 +47,6 @@ pub fn describe(call: &ToolCall, running: bool) -> ToolLabel {
     let summary = micro_tools::describe_call(&call.name, &call.arguments);
     let icon = match call.name.as_str() {
         "ls" => "folder",
-        "request_sandbox_access" => "circle-alert",
         _ => match summary.kind {
             micro_tools::ToolKind::Read => "eye",
             micro_tools::ToolKind::Edit => "square-pen",

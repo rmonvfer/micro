@@ -20,7 +20,6 @@ impl ThreadView {
         let palette = self.palette(cx);
         let reveal = std::mem::take(&mut self.reveal_selection);
         let popover = match &self.menu {
-            Some(Menu::Access) => None,
             Some(Menu::Models(picker)) => Some(self.render_model_menu(picker, window, theme, cx)),
             Some(Menu::Add) | None => None,
         };
@@ -113,7 +112,6 @@ impl ThreadView {
         let provider_model = thread.model_identity();
         let effort =
             (thread.thinking_levels().len() > 1).then(|| effort_label(thread.thinking_level()));
-        let access = thread.access();
         let has_content = !self.composer.read(cx).is_empty()
             || !self.images.is_empty()
             || !thread.state.draft.files.is_empty();
@@ -207,40 +205,6 @@ impl ThreadView {
                         .child(label)
                 }))
                 .child(icon("chevron-down", px(12.), theme.controls.ink)),
-            )
-            .child(div().flex_none().w(px(1.)).h(px(12.)).bg(theme.hairline()))
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(
-                        composer_control(
-                            "composer-access",
-                            "Permissions",
-                            open == Some(MenuAnchor::Access),
-                            self.lane.compact,
-                            theme,
-                        )
-                        .tooltip(tooltip(access.map_or("Permissions", Access::label)))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.toggle_menu(MenuAnchor::Access, window, cx)
-                        }))
-                        .child(icon(
-                            access.map_or("shield", access_icon),
-                            px(16.),
-                            theme.controls.ink,
-                        ))
-                        .when(!self.lane.compact, |chip| {
-                            chip.child(access.map_or("Permissions", Access::label))
-                        }),
-                    )
-                    .when(open == Some(MenuAnchor::Access), |anchor| {
-                        anchor.child(composer_popup(
-                            self.render_access(theme, cx),
-                            Anchor::BottomRight,
-                            px(0.),
-                        ))
-                    }),
             )
             .child(
                 div()
