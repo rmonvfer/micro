@@ -92,8 +92,6 @@ impl Workspace {
             thread.state.worktree = None;
             if thread.state.session_id.is_some() {
                 thread.ensure_started(cx);
-            } else {
-                thread.refresh_model_metadata(cx);
             }
         });
         self.terminals.retain(|(owner, _), _| *owner != id);

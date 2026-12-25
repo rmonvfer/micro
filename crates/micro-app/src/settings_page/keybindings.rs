@@ -462,6 +462,17 @@ impl KeybindingsSettings {
                     .into_any_element(),
             );
         }
+        if let Some(notice) = KeymapStore::notice(cx) {
+            top.push(
+                div()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .text_size(px(13.))
+                    .text_color(theme.warning())
+                    .child(notice)
+                    .into_any_element(),
+            );
+        }
         let mut sections =
             vec![SettingsSection::render("Keybindings", top, theme).into_any_element()];
         for (title, shortcuts) in SHORTCUT_GROUPS {

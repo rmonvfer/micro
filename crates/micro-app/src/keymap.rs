@@ -62,7 +62,10 @@ impl ShortcutBinding {
 pub(super) struct KeymapStore {
     config: KeymapConfig,
     path: Option<PathBuf>,
+    /// Why the file could not be loaded. Shortcuts cannot be saved until it is fixed.
     error: Option<String>,
+    /// Commands the file names that have no shortcut to customize.
+    unknown_commands: Vec<String>,
 }
 
 impl Global for KeymapStore {}
@@ -82,12 +85,12 @@ impl KeymapStore {
             .transpose()
             .and_then(|config| {
                 let config = config.unwrap_or_default();
-                warn_unknown_commands(&defaults, &config);
                 Ok((apply(&defaults, &config, cx)?, config))
             });
         match loaded {
             Ok((bindings, config)) => {
                 cx.bind_keys(bindings);
+                store.unknown_commands = unknown_commands(&defaults, &config);
                 store.config = config;
             }
             Err(error) => {
@@ -123,6 +126,17 @@ impl KeymapStore {
 
     pub(super) fn error(cx: &App) -> Option<&str> {
         Self::get(cx).and_then(|store| store.error.as_deref())
+    }
+
+    /// Names the commands in the file that are skipped, while everything else works.
+    pub(super) fn notice(cx: &App) -> Option<String> {
+        let unknown = &Self::get(cx)?.unknown_commands;
+        let noun = match unknown.len() {
+            0 => return None,
+            1 => "command",
+            _ => "commands",
+        };
+        Some(format!("Unknown shortcut {noun}: {}", unknown.join(", ")))
     }
 
     pub(super) fn save(
@@ -166,9 +180,8 @@ impl KeymapStore {
             .context("The configuration directory is unavailable")?;
         let config = read(&path)?;
         let defaults = super::default_key_bindings();
-        warn_unknown_commands(&defaults, &config);
         let bindings = apply(&defaults, &config, cx)?;
-        install_bindings(cx, path, config, bindings);
+        install_bindings(cx, path, &defaults, config, bindings);
         Ok(())
     }
 
@@ -224,12 +237,13 @@ fn template<'a>(defaults: &'a [KeyBinding], command: &str) -> Option<&'a KeyBind
         .find(|binding| binding.action().name() == command)
 }
 
-fn warn_unknown_commands(defaults: &[KeyBinding], config: &KeymapConfig) {
-    for command in config.bindings.keys() {
-        if template(defaults, command).is_none() {
-            log::warn!("ignoring shortcuts for unknown command {command}");
-        }
-    }
+fn unknown_commands(defaults: &[KeyBinding], config: &KeymapConfig) -> Vec<String> {
+    config
+        .bindings
+        .keys()
+        .filter(|command| template(defaults, command).is_none())
+        .cloned()
+        .collect()
 }
 
 /// The default bindings with the customized ones in place. Commands without a default are skipped.
@@ -255,17 +269,25 @@ fn apply(defaults: &[KeyBinding], config: &KeymapConfig, cx: &App) -> Result<Vec
 }
 
 fn commit(cx: &mut App, path: PathBuf, config: KeymapConfig) -> Result<()> {
-    let bindings = apply(&super::default_key_bindings(), &config, cx)?;
+    let defaults = super::default_key_bindings();
+    let bindings = apply(&defaults, &config, cx)?;
     write(&path, &config)?;
-    install_bindings(cx, path, config, bindings);
+    install_bindings(cx, path, &defaults, config, bindings);
     Ok(())
 }
 
-fn install_bindings(cx: &mut App, path: PathBuf, config: KeymapConfig, bindings: Vec<KeyBinding>) {
+fn install_bindings(
+    cx: &mut App,
+    path: PathBuf,
+    defaults: &[KeyBinding],
+    config: KeymapConfig,
+    bindings: Vec<KeyBinding>,
+) {
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
     cx.set_global(KeymapStore {
         path: Some(path),
+        unknown_commands: unknown_commands(defaults, &config),
         config,
         error: None,
     });
@@ -424,6 +446,41 @@ mod tests {
             assert_eq!(bound("cmd-alt-n", cx), ["workspace::NewThread"]);
             assert!(bound("cmd-n", cx).is_empty());
             assert_eq!(bound("cmd-shift-a", cx), ["terminal::AddSelectionToChat"]);
+
+            let path = directory.path().join("keybindings.json");
+            let unknown = "Unknown shortcut command: chat::ChoosePermissions";
+            assert_eq!(KeymapStore::notice(cx).as_deref(), Some(unknown));
+            KeymapStore::reload(cx).unwrap();
+            assert_eq!(KeymapStore::error(cx), None);
+            assert_eq!(KeymapStore::notice(cx).as_deref(), Some(unknown));
+
+            let binding = ShortcutBinding {
+                keys: "cmd-alt-s".into(),
+                when: Some("Workspace".into()),
+            };
+            KeymapStore::save(cx, "workspace::ToggleSidebar", Some(vec![binding])).unwrap();
+            assert_eq!(bound("cmd-alt-s", cx), ["workspace::ToggleSidebar"]);
+            assert_eq!(KeymapStore::notice(cx).as_deref(), Some(unknown));
+            let mut saved = read(&path).unwrap();
+            assert_eq!(
+                saved.bindings["chat::ChoosePermissions"][0].keys,
+                "cmd-shift-a"
+            );
+
+            saved.bindings.insert("chat::Mistyped".into(), Vec::new());
+            write(&path, &saved).unwrap();
+            KeymapStore::reload(cx).unwrap();
+            assert_eq!(
+                KeymapStore::notice(cx).as_deref(),
+                Some("Unknown shortcut commands: chat::ChoosePermissions, chat::Mistyped")
+            );
+
+            saved
+                .bindings
+                .retain(|command, _| command.starts_with("workspace::"));
+            write(&path, &saved).unwrap();
+            KeymapStore::reload(cx).unwrap();
+            assert_eq!(KeymapStore::notice(cx), None);
         });
     }
 }
