@@ -295,7 +295,6 @@ pub struct SessionInfo {
 
 /// Something micro asks the user, with the way back for the answer.
 pub struct Question {
-    pub method: String,
     pub title: String,
     pub detail: Option<String>,
     pub options: Vec<String>,
@@ -336,7 +335,7 @@ impl Question {
 impl std::fmt::Debug for Question {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Question")
-            .field("method", &self.method)
+            .field("method", &self.request.method)
             .field("title", &self.title)
             .finish_non_exhaustive()
     }
@@ -1605,14 +1604,11 @@ async fn apply_model(
     events: &async_channel::Sender<EngineEvent>,
 ) {
     let previous = current_selection(&live.agent);
-    let restored = swap.source == micro_agent::ModelSource::Restore;
     if let Some(model) = live.catalog.get(&swap.model.provider, &swap.model.id) {
         live.model = model.clone();
     }
     live.agent.set_model(swap);
-    if !restored {
-        record_selection_change(&live.agent, previous, events).await;
-    }
+    record_selection_change(&live.agent, previous, events).await;
     let _ = events
         .send(EngineEvent::ModelChanged(info(live).await))
         .await;
@@ -1645,7 +1641,6 @@ async fn record_selection_change(
 /// acted on or acknowledged at once.
 async fn forward_question(mut request: UiRequest, events: &async_channel::Sender<EngineEvent>) {
     let question = Question {
-        method: request.method.clone(),
         title: request.title.clone(),
         detail: request.detail.clone(),
         options: request.options.clone(),
@@ -1653,7 +1648,7 @@ async fn forward_question(mut request: UiRequest, events: &async_channel::Sender
             .then(|| Questionnaire::new(std::mem::take(&mut request.questions))),
         request,
     };
-    match question.method.as_str() {
+    match question.request.method.as_str() {
         "confirm" | "ask_user" => {
             let _ = events.send(EngineEvent::Question(question)).await;
         }

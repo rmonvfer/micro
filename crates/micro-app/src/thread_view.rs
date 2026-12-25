@@ -31,7 +31,6 @@ mod palettes;
 mod render;
 mod rows;
 use palettes::*;
-pub(crate) use palettes::{format_duration, short_model_name, work_duration};
 use rows::*;
 
 gpui::actions!(chat, [ToggleModelPicker, ChooseEffort]);

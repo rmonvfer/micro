@@ -143,8 +143,6 @@ async fn a_reloaded_prompt_lands_at_the_next_turn_and_is_recorded_once() {
         "reload",
     );
 
-    assert!(prefix.system_prompt().contains("run the tests"));
-
     run_agent(&mut agent, Message::user("second")).await;
     let second = drain(&mut recorded);
 

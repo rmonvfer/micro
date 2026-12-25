@@ -272,7 +272,7 @@ pub(super) fn toolbar_control_height(compact: bool) -> Pixels {
     px(if compact { 24. } else { 26. })
 }
 
-pub(super) fn composer_control(
+fn composer_control(
     id: &'static str,
     label: &'static str,
     pressed: bool,

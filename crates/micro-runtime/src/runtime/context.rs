@@ -401,15 +401,13 @@ pub(super) async fn forward_events(
         let Some(name) = crate::remote::events::name_of(&event) else {
             continue;
         };
-        let payload = translator.payload_of(&event);
+        let mut payload = translator.payload_of(&event);
 
         if let Some(sender) = mirror.lock().await.as_ref() {
-            let mut named = payload;
-
-            if let Some(object) = named.as_object_mut() {
+            if let Some(object) = payload.as_object_mut() {
                 object.insert("type".into(), serde_json::Value::String(name.to_string()));
             }
-            let _ = sender.send(named);
+            let _ = sender.send(payload);
         }
     }
 }

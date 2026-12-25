@@ -431,7 +431,7 @@ fn nested_calls_json(nested: &micro_types::NestedToolCalls) -> Value {
 }
 
 /// A content block in the wire shape.
-pub fn content_json(block: &ContentBlock) -> Value {
+fn content_json(block: &ContentBlock) -> Value {
     match block {
         ContentBlock::Text { text } => json!({ "type": "text", "text": text }),
         ContentBlock::File { attachment } => json!({

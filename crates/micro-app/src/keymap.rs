@@ -416,7 +416,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_keymap_naming_a_removed_action_keeps_its_other_bindings(cx: &mut gpui::TestAppContext) {
+    fn a_keymap_naming_an_unknown_action_keeps_its_other_bindings(cx: &mut gpui::TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         fs::write(
             directory.path().join("keybindings.json"),

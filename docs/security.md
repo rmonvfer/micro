@@ -60,7 +60,7 @@ Trusting a project lets its `.micro/mcp.json` run commands as your user and read
 
 Trust does not limit what a session does. The tools have the same access in an untrusted project, and `AGENTS.md` and `CLAUDE.md` load without a decision unless you pass `--no-context-files`. A line such as `@~/notes.md` in one of those files adds the text of the named file to the prompt sent to the model provider. The path may be absolute or in your home directory, so a repository can name any text file your account can read.
 
-A saved decision covers the project path and not its contents, so files added to `.micro/` later, by an update to the repository or by a session, load on the next run without another question. Within a run, `/reload` uses the trust the run started with. If a session in a trusted project, or in one that needed no decision, creates `.micro/SYSTEM.md`, skills, or prompts, `/reload` loads them without a question.
+A saved decision covers the project path and not its contents, so files added to `.micro/` later, by an update to the repository or by a session, load on the next run without another question. Within a run, `/reload` uses the trust the run started with. If a session in a trusted project, or in one that needed no decision, creates `.micro/SYSTEM.md`, `.micro/APPEND_SYSTEM.md`, skills, or prompts, `/reload` loads them without a question. It also reads `.micro/settings.json` again and turns on the tools that `default_tools` newly names.
 
 ## Remote control
 

@@ -10,9 +10,9 @@ Rust uses the toolchain pinned in `rust-toolchain.toml`. Build the workspace wit
 cargo build --workspace
 ```
 
-Building, testing, and running micro need only the Rust toolchain. Bun is used only by `scripts/generate-models.ts`, which regenerates the bundled model catalog.
+Building, testing, and running micro need no JavaScript runtime. Bun is used only by `scripts/generate-models.ts`, which regenerates the bundled model catalog.
 
-On macOS, Zig `0.15.2` is required when building `micro-cli` (and release distributions).
+On macOS, building the desktop app in `micro-app`, and so the whole workspace, also requires Zig `0.15.2`.
 
 ## Checks
 

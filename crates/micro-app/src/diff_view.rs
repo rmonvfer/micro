@@ -373,7 +373,7 @@ impl DiffView {
     }
 
     /// Changed files, added lines, and removed lines.
-    pub fn totals(&self) -> (usize, usize, usize) {
+    fn totals(&self) -> (usize, usize, usize) {
         let (additions, deletions) = self
             .line_counts
             .iter()

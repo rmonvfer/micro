@@ -15,7 +15,6 @@ const TRUST_REQUIRING: &[&str] = &[
     "mcp.json",
     "skills",
     "prompts",
-    "themes",
     "SYSTEM.md",
     "APPEND_SYSTEM.md",
 ];
@@ -209,6 +208,17 @@ mod tests {
 
         assert!(!store.is_trusted("/unknown"));
         assert_eq!(store.decision("/unknown"), None);
+    }
+
+    #[test]
+    fn a_project_holding_only_themes_needs_no_decision() {
+        let project = scratch("themes");
+        let configured = project.join(PROJECT_DIR);
+        std::fs::create_dir_all(configured.join("themes")).unwrap();
+        assert!(!requires_decision(&project));
+
+        std::fs::create_dir_all(configured.join("skills")).unwrap();
+        assert!(requires_decision(&project));
     }
 
     #[tokio::test]

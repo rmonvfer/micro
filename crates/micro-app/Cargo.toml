@@ -29,7 +29,6 @@ micro-text = { workspace = true }
 micro-theme = { workspace = true }
 micro-tools = { workspace = true }
 micro-types = { workspace = true }
-micro-ui-core = { workspace = true }
 
 anyhow = { workspace = true }
 base64 = { workspace = true }

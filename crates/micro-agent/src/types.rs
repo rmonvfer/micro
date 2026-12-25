@@ -41,8 +41,6 @@ pub enum ModelSource {
     Set,
     /// Stepped to from the one before it.
     Cycle,
-    /// Brought back with a session that was using it.
-    Restore,
 }
 
 /// What the agent answers with from now on, told to whoever watches it each time its model or
@@ -219,12 +217,6 @@ struct Asked {
 }
 
 impl PrefixControl {
-    /// What the model is being told before the conversation, including a change that has been asked
-    /// for and not yet taken effect.
-    pub fn system_prompt(&self) -> String {
-        self.lock().prompt.clone()
-    }
-
     /// Tell the model this instead, from the next turn on, and say why.
     pub fn change(
         &self,

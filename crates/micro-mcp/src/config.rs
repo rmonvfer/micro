@@ -288,7 +288,7 @@ impl LoadedConfig {
 }
 
 /// The server already among `servers` whose name differs from `name` only in `-` and `_`.
-pub fn clash(servers: &[ServerEntry], name: &str) -> Option<String> {
+fn clash(servers: &[ServerEntry], name: &str) -> Option<String> {
     servers
         .iter()
         .find(|other| other.name != name && names::namespace(&other.name) == names::namespace(name))

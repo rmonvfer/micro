@@ -7,6 +7,7 @@
 - The file tools (`read`, `write`, `edit`, `multi_edit`, `ls`, `grep` and `find`) accept absolute paths and home-relative paths such as `~/notes.md`, and follow `..` and symlinks out of the workspace.
 - A saved model whose provider is gone gives way to the default model with the notice `/resume` gives, at launch and in the desktop app, instead of stopping the session from opening. A model named with `--model`, `-c model=` or `MICRO_MODEL` still has to resolve.
 - The desktop app skips a saved panel tab of a kind it does not know and restores the rest of its state.
+- A project whose `.micro/` directory holds only `themes` needs no trust decision. Themes load from the user theme directory.
 
 ### Removed
 

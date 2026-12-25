@@ -618,7 +618,7 @@ pub async fn build(
 
     let available_tools: Vec<String> = tools.iter().map(|tool| tool.definition().name).collect();
     let default_tools = crate::default_tools::DefaultTools::new(
-        builtin.clone(),
+        builtin,
         settings.default_tools.clone(),
         root,
         trusted,

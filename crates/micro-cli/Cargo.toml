@@ -18,21 +18,16 @@ micro-auth = { workspace = true }
 micro-commands = { workspace = true }
 micro-config = { workspace = true }
 micro-dirs = { workspace = true }
-micro-mcp = { workspace = true }
 micro-models = { workspace = true }
 micro-provider = { workspace = true }
 micro-rpc = { workspace = true }
 micro-runtime = { workspace = true }
 micro-session = { workspace = true }
-micro-text = { workspace = true }
-micro-theme = { workspace = true }
 micro-tui = { workspace = true }
 micro-types = { workspace = true }
-micro-ui-core = { workspace = true }
 
 anyhow = { workspace = true }
 clap = { workspace = true }
-flate2 = { workspace = true }
 fs2 = { workspace = true }
 futures = { workspace = true }
 reqwest = { workspace = true }
@@ -42,9 +37,3 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
-
-[dev-dependencies]
-micro-context = { workspace = true }
-micro-prompts = { workspace = true }
-micro-skills = { workspace = true }
-micro-testkit = { workspace = true }

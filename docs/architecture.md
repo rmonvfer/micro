@@ -20,7 +20,7 @@ micro-cli / micro-app
 
 ## Layered workspace crates
 
-The workspace is structured into six acyclic layers. Lower-level crates never depend on higher layers, `micro-runtime` has zero `clap`, `ratatui`, or `gpui` dependencies, and the Layer 5 frontends (`micro-tui`, `micro-cli`, and `micro-app`) are sibling leaves—`micro-app` has zero dependency on `micro-cli` or `micro-tui`.
+The workspace is structured into six acyclic layers. Lower-level crates never depend on higher layers, `micro-runtime` has zero `clap`, `ratatui`, or `gpui` dependencies, and the Layer 5 frontends are `micro-tui`, `micro-cli`, and `micro-app`. `micro-cli` launches `micro-tui`; `micro-app` has zero dependency on `micro-cli` or `micro-tui`.
 
 ### Layer 0 — Leaf primitives and vocabulary
 
@@ -43,7 +43,7 @@ The workspace is structured into six acyclic layers. Lower-level crates never de
 | `micro-auth`    | Stored credentials, OAuth state, and environment fallback.                                   |
 | `micro-prompts` | Prompt-template discovery and argument expansion.                                            |
 | `micro-models`  | Bundled, user, and live model catalogs.                                                      |
-| `micro-context` | System prompt, project instructions, skills, and compaction.                                 |
+| `micro-context` | Project instruction files and compaction.                                                    |
 | `micro-tools`   | Model-callable built-in tools and presentation descriptors (`describe_call`).                |
 
 ### Layer 2 — Domain and protocol subsystems
@@ -77,7 +77,7 @@ The workspace is structured into six acyclic layers. Lower-level crates never de
 | ----------- | ------------------------------------------------------------------------------------------------ |
 | `micro-tui` | Terminal rendering and input (`ratatui`/`crossterm`).                                            |
 | `micro-cli` | CLI binary, `clap` argument parsing, subcommands, print/RPC/TUI entrypoints.                     |
-| `micro-app` | Native macOS GPUI desktop application (depends on `micro-runtime`/`micro-device`/`micro-theme`/`micro-text`/`micro-ui-core`, with zero dependency on `micro-cli` or `micro-tui`). |
+| `micro-app` | Native macOS GPUI desktop application (depends on `micro-runtime`/`micro-device`/`micro-theme`/`micro-text`, with zero dependency on `micro-cli` or `micro-tui`). |
 
 ## Provider boundary
 
