@@ -1,6 +1,6 @@
 [book]
 title = "micro"
-description = "Documentation for micro, a terminal coding agent with local session records and command sandboxing."
+description = "Documentation for micro, a terminal coding agent with local, inspectable session records."
 src = "docs"
 language = "en"
 text-direction = "ltr"

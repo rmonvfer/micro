@@ -13,6 +13,7 @@
 - Remove parallel attempts and the compare page from the desktop app. Threads created as attempts stay as worktree threads.
 - Remove TypeScript extensions, plugins, package installs, virtual models and pi compatibility. Skills and prompt templates load from the user and project directories. Bun is no longer needed to build, test or run micro.
 - Remove the llama.cpp router, `micro llama` and local model listings. Providers with a custom `base_url` are unchanged.
+- Remove the command sandbox, `--sandbox`, `micro sandbox`, `/sandbox`, access approvals and the desktop app's access setting. Commands and file tools run with the user's own access and are no longer limited to the workspace.
 
 ## [0.2.12] - 2026-10-11
 

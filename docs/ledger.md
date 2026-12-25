@@ -73,7 +73,7 @@ Conversation entries, labels, and compaction markers retain their existing line 
 
 `request_hash` is the SHA-256 hash of the serialized provider body. `request_body_blob` points to the exact body passed to the provider transport. Events may omit it; their readers must reconstruct and verify the body before presenting it as exact.
 
-`prefix_hash` covers the cacheable prompt head. `prefix_spans` attribute byte ranges to sources such as the system prompt, project instructions, skills, tools, users, model messages, compaction, sandbox output, and subagents.
+`prefix_hash` covers the cacheable prompt head. `prefix_spans` attribute byte ranges to sources such as the system prompt, project instructions, skills, tools, users, model messages, compaction, and subagents.
 
 `message_entry_ids` records the conversation path used by the request. It is also how readers find a turn's parent when the session has branches.
 
@@ -107,7 +107,6 @@ Retries keep the same turn number and increment `attempt`. A failed attempt that
 | ------------------------ | ------------------------------------------------------------------ |
 | `compaction`             | Older context was summarized. Includes summary content and usage.  |
 | `head_moved`             | The active conversation branch changed.                            |
-| `sandbox_decision`       | The command or file sandbox allowed or refused an operation.       |
 | `prefix_changed`         | The cacheable prompt prefix changed.                               |
 | `budget_stop`            | The session reached its configured cost limit.                     |
 | `tool_cost`              | A tool call spent on models itself, nested calls included; carries its usage and the cost it reported. |

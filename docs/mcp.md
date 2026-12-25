@@ -127,4 +127,4 @@ In a session, `/mcp` lists the servers with their state, servers that need atten
 
 Log messages servers send, and what stdio servers write to their standard error, are appended to `mcp.log` in micro's data directory as `<time> [<server>] <level> <logger>: <message>`, with `stderr` as the level for standard error. The file moves to `mcp.log.1` once it grows past 5 MB. A server that fails to start also shows the end of its standard error in the error.
 
-Tool calls are shown as `server/tool`. MCP servers are programs you configured and do not run inside the command sandbox.
+Tool calls are shown as `server/tool`. A stdio server is a program you configured, and it runs with your own access.

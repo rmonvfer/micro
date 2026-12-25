@@ -37,7 +37,7 @@ Use `api("name")` for one tool declaration, `api("namespace")` for its tools, or
 
 A tool is a method of `tools` named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. `tools["mcp__dev-radius__search"]` works too. Each method takes one object with the tool's arguments.
 
-Scripts call tools through the session, so a call goes through the same checks as one the model makes: the sandbox and approval. Each call is reported under the `codemode` call and recorded on its result.
+Scripts call tools through the session, so a script can call only the tools the session's [tool selection](tools.md#select-tools) leaves it. Each call is reported under the `codemode` call and recorded on its result.
 
 What a call resolves to depends on the tool. `bash` resolves to `{ output, truncated, full_output_path?, exit_code, wall_time_seconds }`, also for a non-zero exit code; its `output` holds up to 1 MiB, and longer output keeps its first and last 512 KiB with `truncated` set and the whole output in `full_output_path`. MCP tools resolve to their `CallToolResult`, `isError` and `structuredContent` included. Other tools resolve to their text. A call that fails, is refused, or gets invalid arguments rejects with an `Error` carrying the tool's error text; `Promise.allSettled()` keeps the results of the calls that succeed.
 

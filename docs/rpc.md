@@ -6,7 +6,7 @@ RPC mode runs micro without a terminal interface. It reads JSON objects from sta
 micro --rpc -C /path/to/project -m opus
 ```
 
-The process keeps one active session until standard input closes. Session commands can replace it. Model turns and RPC shell commands use the same provider, tools, sandbox, session storage, and agent loop as interactive mode.
+The process keeps one active session until standard input closes. Session commands can replace it. Model turns and RPC shell commands use the same provider, tools, session storage, and agent loop as interactive mode.
 
 ## Framing
 
@@ -111,7 +111,7 @@ Other commands received during a turn are held until that turn finishes.
 | `get_available_thinking_levels` | none             | Return the model's `levels`, from least to most reasoning.          |
 | `compact`                 | none                   | Compact the conversation immediately.                               |
 | `set_auto_compaction`     | `enabled`              | Enable or disable automatic compaction.                             |
-| `bash`                    | `command`              | Run `sh -c` under the active session sandbox.                       |
+| `bash`                    | `command`              | Run a command with the session's `bash` tool.                       |
 | `abort_bash`              | none                   | Acknowledge the request; RPC bash commands are not background jobs. |
 | `get_session_stats`       | none                   | Return session metadata and message count.                          |
 | `switch_session`          | `session_path`         | Load the path stem as an ID from micro's configured session store.  |
@@ -129,7 +129,7 @@ Other commands received during a turn are held until that turn finishes.
 
 The `bash` command accepts `exclude_from_context: true` when its output should not be added to the model conversation.
 
-RPC `bash` uses the active session sandbox. Under the default `workspace-write` policy, it cannot write outside the workspace or use the network.
+RPC `bash` starts in the workspace and runs with the access of the user who started micro. It fails when `--tools` or `--exclude-tools` left `bash` out of the session. The `default_tools` setting does not affect it.
 
 `set_model` and `cycle_model` rebuild the provider client, credentials, context limits, summarizer, and budget pricing. A session can switch between providers without restarting the RPC process.
 
@@ -137,7 +137,7 @@ If `get_entries.since` is unknown, the command returns an empty list. `get_comma
 
 ## Project trust
 
-RPC mode cannot ask an interactive trust question. Use a saved decision, `--approve`, or `--no-approve` when the project contains `.micro/` resources. The command sandbox applies to model-invoked tools and RPC `bash`.
+RPC mode cannot ask an interactive trust question. Use a saved decision, `--approve`, or `--no-approve` when the project contains `.micro/` resources.
 
 ## Minimal client
 

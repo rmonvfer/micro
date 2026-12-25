@@ -2,7 +2,7 @@
 
 micro is a terminal coding agent with local, inspectable session logs.
 
-It supports multiple model providers, runs commands in an operating-system sandbox, and records requests, usage, tool calls, and policy decisions as the session runs.
+It supports multiple model providers and records requests, usage, and tool calls as the session runs.
 
 ![micro running an interactive coding session in a terminal](assets/micro-intro.png)
 
@@ -51,7 +51,6 @@ micro "explain this repository"
 - Saves conversations as append-only JSONL logs on your machine.
 - Reports provider usage and estimated cost by turn with `micro bill`, and keeps prompt caches warm during long tool runs.
 - Provides a local prompt-prefix diagnostic for cache misses with `micro why-miss`.
-- Uses Seatbelt on macOS and Landlock with seccomp on Linux to restrict commands.
 
 micro is a native Rust binary with no language runtime to install.
 
@@ -100,7 +99,7 @@ micro --continue
 
 ## Session records
 
-micro writes each session while it is running. The log contains the conversation and a versioned ledger of requests, provider usage, sandbox refusals, and other runtime events.
+micro writes each session while it is running. The log contains the conversation and a versioned ledger of requests, provider usage, and other runtime events.
 
 ```bash
 micro sessions list
@@ -115,18 +114,15 @@ Sessions enqueue the serialized provider request for storage as a content-addres
 
 Inside the TUI, `/bill`, `/why-miss [turn]`, and `/request <turn> [--raw]` open local inspection views. In `/bill`, select a model turn and press Enter for its prompt-source and usage breakdown. These views do not add messages to the conversation.
 
-## Command sandbox
+## Access
 
-The default policy is `workspace-write`: commands may write inside the workspace and cannot use the network. Built-in file tools keep `.git` and `.micro` read-only. macOS applies the same protected-path rule to shell commands; Linux confines shell writes to the workspace but cannot exclude those descendants from a writable workspace.
+Commands and file tools run with your own access, including the network, and micro does not ask before a tool call. Tool selection is the only way to restrict a session:
 
 ```bash
-micro --sandbox read-only
-micro --sandbox workspace-write
-micro --sandbox full
-micro sandbox try -- touch ../outside.txt
+micro --tools read,ls,grep,find "explain how requests are retried"
 ```
 
-See [Security model](docs/security.md) and [Command sandbox](docs/sandbox.md) before using `full` or trusting project-provided configuration.
+Read the [Security model](docs/security.md) before running micro on a project you do not trust.
 
 ## Documentation
 
@@ -143,7 +139,6 @@ Read the [documentation site](https://rmonvfer.github.io/micro/) or browse the M
 - [Image and classifier models](docs/models.md)
 - [Configuration](docs/configuration.md)
 - [Security model](docs/security.md)
-- [Command sandbox](docs/sandbox.md)
 - [Remote control](docs/remote-control.md)
 - [RPC mode](docs/rpc.md)
 - [Ledger format](docs/ledger.md)
@@ -155,4 +150,4 @@ micro does not collect telemetry or upload session logs automatically. Model req
 
 ## License
 
-micro is licensed under the [MIT License](LICENSE). The `micro-sandbox` crate contains code derived from OpenAI Codex and is licensed under Apache-2.0; see its [license](crates/micro-sandbox/LICENSE) and [notice](crates/micro-sandbox/NOTICE).
+micro is licensed under the [MIT License](LICENSE).

@@ -12,7 +12,7 @@ micro-cli / micro-app
         -> model API
 ```
 
-`micro-runtime` resolves the workspace, model, credential, settings, trust decision, sandbox policy, tools, MCP servers, and session for both `micro-cli` (interactive TUI, print, and RPC modes) and `micro-app` (the native macOS desktop app).
+`micro-runtime` resolves the workspace, model, credential, settings, trust decision, tools, MCP servers, and session for both `micro-cli` (interactive TUI, print, and RPC modes) and `micro-app` (the native macOS desktop app).
 
 `micro-agent` owns the model/tool loop. It builds a provider-neutral `Context`, records request metadata, streams a response, executes requested tools, appends tool results, and repeats until the model returns a response with no more tool calls.
 
@@ -28,7 +28,6 @@ The workspace is structured into six acyclic layers. Lower-level crates never de
 | --------------- | -------------------------------------------------------------------------------------------- |
 | `micro-types`   | Messages, content blocks, `Usage` (`u64`), `ThinkingLevel`, `ModelPricing`, compaction budgets, frontmatter, and stream/agent/ledger events. |
 | `micro-dirs`    | Configuration, data-path, and project-directory (`.micro`) resolution.                       |
-| `micro-sandbox` | Command wrapping (Seatbelt on macOS, Landlock + seccomp on Linux) and file-policy checks.    |
 | `micro-skills`  | Skill discovery and loading.                                                                 |
 | `micro-mermaid` | Mermaid diagram parsing, layout, and rendering.                                              |
 | `micro-remote`  | Phone pairing, encryption, relay protocol, and session mirroring.                            |
@@ -70,7 +69,7 @@ The workspace is structured into six acyclic layers. Lower-level crates never de
 
 | Crate           | Responsibility                                                                               |
 | --------------- | -------------------------------------------------------------------------------------------- |
-| `micro-runtime` | Headless session/runtime assembly, `SessionController`, and sandbox/MCP/attachment wiring. |
+| `micro-runtime` | Headless session/runtime assembly, `SessionController`, and MCP/attachment wiring. |
 
 ### Layer 5 — Frontends and binary assemblers
 
@@ -111,7 +110,7 @@ A transient failure is a 408, 409, 425, 429, 500, 502, 503, or 504 response, ret
 `micro-agent` also supports child-agent delegation (`delegation.rs`) and nested tool scopes (`nested.rs`):
 
 - **Delegation (`subagent`)**: when enabled for persistent sessions, the parent agent can delegate a bounded task to a child `Agent` instance with its own conversation history while sharing the parent's cost budget, cancellation signal, and progress reporting.
-- **Nested scopes**: tools such as `codemode` can invoke other session tools inside a nested execution scope that applies the same sandbox and progress forwarding before returning results to the outer turn.
+- **Nested scopes**: tools such as `codemode` can invoke other session tools inside a nested execution scope that applies the same tool selection and progress forwarding before returning results to the outer turn.
 
 ## Streaming
 
@@ -125,7 +124,7 @@ This lets the TUI, print renderer, RPC server, and tests consume the same loop.
 
 The agent sends messages, compaction records, and ledger events through one recorder channel. A separate task appends them to the session file in receive order.
 
-Session observability lives behind the shared session reader. The CLI and TUI use the same billing, request-inspection, prefix-diff, and sandbox-event records. The TUI may cache totals for rendering, but it does not keep a second accounting source.
+Session observability lives behind the shared session reader. The CLI and TUI use the same billing, request-inspection, and prefix-diff records. The TUI may cache totals for rendering, but it does not keep a second accounting source.
 
 Writing during the run limits data loss if the process exits unexpectedly. The agent does not wait for individual filesystem writes, but shutdown waits for the recorder channel to drain.
 
@@ -135,7 +134,7 @@ See [Ledger format](ledger.md).
 
 ## Project startup
 
-`micro-runtime` decides project trust before loading `.micro/` resources. It then resolves the sandbox and builds tools around that policy for whichever frontend (`micro-cli`, `micro-tui`, RPC, or `micro-app`) launched the session.
+`micro-runtime` decides project trust before loading `.micro/` resources. It then builds the tools for whichever frontend (`micro-cli`, `micro-tui`, RPC, or `micro-app`) launched the session.
 
 This keeps untrusted settings, prompts, and skills out of the runtime rather than adding checks at each later use.
 

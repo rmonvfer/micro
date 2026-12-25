@@ -31,14 +31,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test workspace
         run: cargo test --workspace
-  sandbox:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2
-      - name: Test sandbox confinement
-        run: cargo test -p micro-sandbox
   macos-app:
     runs-on: macos-latest
     steps:

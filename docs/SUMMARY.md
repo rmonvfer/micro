@@ -25,7 +25,6 @@
 # Security
 
 - [Security model](security.md)
-- [Command sandbox](sandbox.md)
 
 # Programmatic use
 

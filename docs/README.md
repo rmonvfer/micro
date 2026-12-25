@@ -14,7 +14,7 @@ If this is your first time using micro, follow [Getting started](getting-started
 ## Use micro
 
 - [Sessions](sessions.md): saved conversations, billing, budgets, request inspection, and cache-miss analysis.
-- [Tools and integrations](tools.md): built-in tools, workspace boundaries, tool selection, and deferred tool search.
+- [Tools and integrations](tools.md): built-in tools, how paths resolve, tool selection, and deferred tool search.
 - [MCP servers](mcp.md): `mcp.json`, HTTP servers, OAuth sign-in, exposure, and `micro mcp`.
 - [Codemode](codemode.md): let the model write scripts that call tools and models side by side.
 - [Project context](project-context.md): instruction files, skills, system prompts, and prompt templates.
@@ -28,8 +28,7 @@ If this is your first time using micro, follow [Getting started](getting-started
 
 ## Security and internals
 
-- [Security model](security.md): project trust and command confinement.
-- [Command sandbox](sandbox.md): policies, platform support, and refusal behavior.
+- [Security model](security.md): what a session can reach, how to restrict it, and project trust.
 - [RPC mode](rpc.md): control micro from another process over newline-delimited JSON.
 - [Ledger format](ledger.md): the JSONL schema and the events recorded for each session.
 - [Architecture](architecture.md): crate boundaries, request flow, persistence, and streaming.

@@ -21,9 +21,7 @@ The file tools resolve relative paths against the workspace root, which is the d
 
 Reading a PNG, JPEG, GIF, WebP, or BMP hands the picture to the model rather than the bytes, and draws it in the transcript on the terminals that can show one. That is how the agent puts an image in front of you: it reads it.
 
-`bash` runs under the selected [command sandbox](sandbox.md). Under the default policy, commands may read outside the workspace but may only write inside it. Protected paths remain read-only for built-in file tools and macOS shell commands; Linux shell commands enforce the workspace boundary but not protected descendants.
-
-Interactive sessions may also expose `request_sandbox_access`. After a denial, the model can ask for network access or temporary-directory writes for one exact command or the rest of the session. Noninteractive modes do not provide this tool because they cannot show its approval dialog.
+`bash` starts in the workspace root and runs with your own access, including the network. micro does not ask before running a command or changing a file. See [Security model](security.md).
 
 ## Host and mode-specific tools
 
@@ -69,7 +67,7 @@ The `default_tools` setting chooses the built-in tools a session starts with, in
 
 A failed tool call is returned to the model as an error result. It does not end the agent loop by itself.
 
-Sandbox refusals include the active policy and are also written to the session ledger. Unknown tool names and malformed arguments use the same error-result path, so the model can correct the call on a later turn.
+Unknown tool names and malformed arguments are returned the same way, so the model can correct the call on a later turn.
 
 Tool calls from a response cut off by the provider's output-token limit are not executed.
 
@@ -92,7 +90,7 @@ Servers are configured in `mcp.json`:
 }
 ```
 
-A server that fails to connect is reported and skipped. Other tools remain available. Server processes are configured programs and do not run inside the command sandbox.
+A server that fails to connect is reported and skipped. Other tools remain available. Server processes are programs you configured, and they run with your own access.
 
 See [MCP servers](mcp.md) for HTTP servers, OAuth sign-in, exposure, and `micro mcp`.
 

@@ -11,11 +11,9 @@ expected_version="${2:-}"
 archive="micro-${target}.tar.gz"
 
 rm -rf dist/micro
-mkdir -p dist/micro/bin dist/micro/licenses
+mkdir -p dist/micro/bin
 cp target/release/micro dist/micro/bin/micro
 cp LICENSE dist/micro/LICENSE
-cp crates/micro-sandbox/LICENSE dist/micro/licenses/micro-sandbox-LICENSE
-cp crates/micro-sandbox/NOTICE dist/micro/licenses/micro-sandbox-NOTICE
 tar -czf "$archive" -C dist micro
 
 root="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/micro-dist.XXXXXXXX")"
@@ -25,8 +23,6 @@ tar -xzf "$archive" -C "$root"
 binary="$root/micro/bin/micro"
 test -x "$binary"
 test -f "$root/micro/LICENSE"
-test -f "$root/micro/licenses/micro-sandbox-LICENSE"
-test -f "$root/micro/licenses/micro-sandbox-NOTICE"
 "$binary" --help >/dev/null
 actual_version="$("$binary" --version)"
 echo "$actual_version"

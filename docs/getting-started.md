@@ -79,7 +79,7 @@ micro -C /path/to/project "run the tests and summarize the failures"
 
 Every session opens on micro's mark with the version and the most useful keys beside it, followed by the instruction files, skills and prompts that loaded. It is the first block of the scrollback: startup notes and the conversation follow it, and scrolling back up, searching and selecting reach it like any other message. Press `ctrl+o` to list every key and the path each resource was read from; press it again to fold the list back. Starting a new session or resuming another keeps it at the top, and `quiet_startup` in [Configuration](configuration.md) shortens or hides it.
 
-The default sandbox policy allows writes inside the workspace and blocks network access. Built-in file tools keep `.git` and `.micro` read-only; command-level protected-path enforcement is platform-specific. See [Security model](security.md) before changing the policy.
+micro runs commands and changes files with your own access, and it does not ask before a tool call. See [Security model](security.md) for what a session can reach and how to restrict one.
 
 ### Read the transcript
 

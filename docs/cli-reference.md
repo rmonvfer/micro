@@ -52,13 +52,12 @@ Use `@path` to attach a text or image file to the first prompt. Piped stdin is p
 | `--no-prompt-templates`         | Disable prompt-template discovery.                            |
 | `--no-context-files`            | Ignore `AGENTS.md`, `CLAUDE.md`, and other instruction files. |
 
-## Trust, sandbox, and settings
+## Trust and settings
 
 | Option                       | Description                                                                          |
 | ---------------------------- | ------------------------------------------------------------------------------------ |
 | `-a`, `--approve`            | Trust project-provided `.micro/` resources for this run. Does not save the decision. |
 | `--no-approve`               | Ignore project-provided `.micro/` resources for this run.                            |
-| `--sandbox <POLICY>`         | Use `read-only`, `workspace-write`, `full`, or a JSON policy object.                 |
 | `--theme <NAME>`             | Select a theme.                                                                      |
 | `-c`, `--config <KEY=VALUE>` | Override one config value for the run. Repeatable.                                   |
 
@@ -127,12 +126,6 @@ micro bill <ID> [--diff <TURN>]
 micro why-miss <ID> <TURN>
 ```
 
-### Sandbox diagnostics
-
-```bash
-micro sandbox try [--sandbox <POLICY>] -- <COMMAND>...
-```
-
 ## Interactive commands
 
 Type `/help` in the interface for the list from the installed version.
@@ -159,7 +152,6 @@ Type `/help` in the interface for the list from the installed version.
 | `/request <turn> [--raw]`       | Inspect the model-facing request for a turn.                                    |
 | `/compact [instructions]`                      | Summarize older context.                                                        |
 | `/trust [on/off]`               | Save a project trust decision.                                                  |
-| `/sandbox [session/user/project]` | Inspect or configure command access.                                          |
 | `/mcp [server]`                 | Show MCP servers, sign in to them, or reconnect them.                           |
 | `/reload`                       | Reload skills and context files.                                                |
 | `/skills`                       | List discovered skills.                                                         |

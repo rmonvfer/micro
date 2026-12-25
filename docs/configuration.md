@@ -44,7 +44,6 @@ Every key is optional. A small configuration may look like:
   "provider": "anthropic",
   "thinking": "medium",
   "theme": "dark",
-  "sandbox": "workspace-write",
   "budget": 5.0
 }
 ```
@@ -120,7 +119,6 @@ Command-line options take precedence over environment variables, which take prec
 | `prompt_cache_lifetimes` | `{}` | Prompt cache lifetimes in seconds, keyed by `provider/model` or provider. |
 | `anthropic_extra_usage` | `true` | Warn about per-token use of Anthropic subscription credentials in a third-party client. |
 | `transport` | `sse` | `sse` or `auto` for the ChatGPT Codex backend. |
-| `sandbox` | unset | Command policy; runtime default is `workspace-write`. |
 | `budget` | `0` | Session cost limit in USD. Zero disables it. |
 | `codemode.mode` | `on` | `on` keeps declared tools declared while `codemode` is offered; `only` lists them in the `codemode` description instead. |
 | `codemode.inline_budget` | `3000` | Estimated tokens the tool declarations in the `codemode` description may use. |
@@ -163,28 +161,6 @@ Set `auto_update` to `false` to disable checks, or use `MICRO_NO_AUTO_UPDATE=1` 
 Public release checks do not require a token. For a private repository or authenticated API access, micro reads `MICRO_GITHUB_TOKEN`, `GITHUB_TOKEN`, or `GH_TOKEN`. If none is set, it reuses the current `gh auth` token. The credential must be able to read the repository's releases.
 
 The installer also reads `MICRO_REPOSITORY`, `MICRO_VERSION`, `MICRO_INSTALL_DIR`, and `MICRO_DIST_DIR`. They select the GitHub repository, release tag, executable link directory, and versioned distribution directory. `MICRO_GITHUB_TOKEN`, `GITHUB_TOKEN`, and `GH_TOKEN` provide release-download authentication.
-
-### sandbox
-
-The default is:
-
-```json
-{ "sandbox": "workspace-write" }
-```
-
-A detailed policy may add writable roots or network access:
-
-```json
-{
-  "sandbox": {
-    "mode": "workspace-write",
-    "writable_roots": ["/srv/cache"],
-    "allow_network": true
-  }
-}
-```
-
-Project settings may also select a sandbox after the project is trusted. `--sandbox` takes precedence. See [Command sandbox](sandbox.md).
 
 ### default_project_trust
 
@@ -359,7 +335,7 @@ See [MCP servers](mcp.md) for HTTP servers, OAuth, exposure, and the `micro mcp`
 
 ## Project configuration
 
-A trusted project may provide `.micro/settings.json`, `.micro/mcp.json`, skills, prompts, `SYSTEM.md`, and `APPEND_SYSTEM.md`. Project `settings.json` accepts `sandbox` and `default_tools`; other user settings remain controlled by `config.json`, environment variables, and command-line options.
+A trusted project may provide `.micro/settings.json`, `.micro/mcp.json`, skills, prompts, `SYSTEM.md`, and `APPEND_SYSTEM.md`. Project `settings.json` accepts `default_tools`; other user settings remain controlled by `config.json`, environment variables, and command-line options.
 
 `--approve` and `--no-approve` override trust for one run. `/trust on` and `/trust off` save a decision for later runs.
 
