@@ -62,13 +62,11 @@ fn decision_time(next_warm_at: Option<SystemTime>, now: SystemTime) -> String {
 
 /// The warmer's status on one line, as `/session` shows it.
 pub fn format_warming_status(status: &WarmingStatus, now: SystemTime) -> String {
-    // A decision is attached once micro or an extension acted on it; an inactive warmer without
+    // A decision is attached once micro acted on it; an inactive warmer without
     // one never got that far.
     let decision = match &status.decision {
         Some(decision)
-            if status.state != WarmingState::Inactive
-                || decision.economics_available
-                || status.extension_override =>
+            if status.state != WarmingState::Inactive || decision.economics_available =>
         {
             decision
         }
@@ -79,10 +77,7 @@ pub fn format_warming_status(status: &WarmingStatus, now: SystemTime) -> String 
             )
         }
     };
-    let details = match status.extension_override {
-        true => format!("extension override, {}", economics(decision)),
-        false => format!("{} -> {}", economics(decision), decision.action().as_str()),
-    };
+    let details = format!("{} -> {}", economics(decision), decision.action().as_str());
     match status.state {
         WarmingState::Inactive => format!("Stopped ({details})"),
         WarmingState::Refreshing => format!("Warming cache ({details})"),
@@ -94,12 +89,8 @@ pub fn format_warming_status(status: &WarmingStatus, now: SystemTime) -> String 
 
 /// The transcript's line for a refresh that went out: its cost to at least three decimals.
 pub fn format_warm_notice(notice: &WarmNotice) -> String {
-    let note = match notice.extension_override {
-        true => " (extension override)",
-        false => "",
-    };
     let cost = format!("{:.6}", notice.cost);
     let (whole, fraction) = cost.split_once('.').unwrap_or((cost.as_str(), "000000"));
     let significant = fraction.trim_end_matches('0').len().max(3);
-    format!("Cache warmed{note}: ${whole}.{}", &fraction[..significant])
+    format!("Cache warmed: ${whole}.{}", &fraction[..significant])
 }

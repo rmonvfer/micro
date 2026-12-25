@@ -19,7 +19,6 @@ pub use retry::is_abandoned_tool_result;
 pub use summarizer::ProviderSummarizer;
 pub use types::Budget;
 pub use types::CompactionRefusal;
-pub use types::Hooks;
 pub use types::LiveSection;
 pub use types::ModelSource;
 pub use types::ModelSwap;
@@ -28,7 +27,6 @@ pub use types::PrefixControl;
 pub use types::Record;
 pub use types::SelectionChange;
 pub use types::Steering;
-pub use types::ToolDecision;
 pub use types::DEFAULT_CONTEXT_WINDOW;
 pub use warming::CacheWarming;
 pub use warming::CacheWarmingMode;
@@ -76,7 +74,6 @@ use micro_types::ProviderRetryStatus;
 use micro_types::StopReason;
 use micro_types::StreamEvent;
 use micro_types::ThinkingLevel;
-use micro_types::ToolDecline;
 use micro_types::ToolExecutionMode;
 use micro_types::Usage;
 use retry::affordable_limit_for;
@@ -92,7 +89,6 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
-use tools::EvaluatedDecision;
 use types::text_of;
 
 pub(crate) use retry::affordable_limit;
@@ -111,14 +107,10 @@ pub struct Agent {
     prefix: Prefix,
     /// How anything outside the run asks for the prefix to change.
     prefix_control: PrefixControl,
-    /// Whether a run-scoped override is standing in for the settled prompt.
-    overridden: bool,
     messages: Vec<Message>,
     recorder: Option<UnboundedSender<Record>>,
     /// Anything else watching the events this run produces.
     observer: Option<UnboundedSender<AgentEvent>>,
-    /// Anything allowed to change what the run does.
-    hooks: Option<Arc<dyn Hooks>>,
     /// Whoever is told each time the model or the reasoning level is set.
     selection_watch: Option<UnboundedSender<SelectionChange>>,
     /// What this conversation is called, for a provider that caches against it.
@@ -182,11 +174,9 @@ impl Agent {
             api_key,
             prefix: Prefix::default(),
             prefix_control: PrefixControl::default(),
-            overridden: false,
             messages: Vec::new(),
             recorder: None,
             observer: None,
-            hooks: None,
             selection_watch: None,
             cache_key: None,
             summarizer,
@@ -443,12 +433,6 @@ impl Agent {
         self
     }
 
-    /// Take tools away for good, for a run that outlived whoever provided them.
-    pub fn remove_tools(&mut self, names: &[String]) {
-        self.tools
-            .retain(|tool| !names.contains(&tool.definition().name));
-    }
-
     /// Keep `section` current: the system prompt says `in_system_prompt` for it, and a run that
     /// finds it reading otherwise adds the change to the conversation ahead of its prompt.
     pub fn with_live_section(
@@ -484,11 +468,6 @@ impl Agent {
                     .then(|| Message::user(micro_types::section_update(name, now.as_deref())))
             })
             .collect()
-    }
-
-    pub fn with_hooks(mut self, hooks: Arc<dyn Hooks>) -> Self {
-        self.hooks = Some(hooks);
-        self
     }
 
     /// Send every event to `observer` as well as to whoever asked for the turn.
@@ -661,12 +640,6 @@ impl Agent {
         if let Some((prompt, spans, reason)) = self.prefix_control.take() {
             let asked = self.prefix.with_system_prompt(prompt, spans);
             self.adopt_prefix(asked, &reason);
-            self.overridden = false;
-        }
-        if let Some((prompt, spans, reason)) = self.prefix_control.take_override() {
-            let asked = self.prefix.with_system_prompt(prompt, spans);
-            self.adopt_prefix(asked, &reason);
-            self.overridden = true;
         }
 
         let offered = self.tool_definitions();
@@ -869,19 +842,7 @@ impl Agent {
         produced: &mut Vec<Message>,
         emit_start: bool,
     ) {
-        // A prompt overridden for one run does not outlive it.
-        if self.overridden {
-            let (prompt, spans) = self.prefix_control.settled();
-            let restored = self.prefix.with_system_prompt(prompt, spans);
-            self.adopt_prefix(restored, "override ended");
-            self.overridden = false;
-        }
-
         let _running = self.warmer.run_started();
-        let prompt = match &self.hooks {
-            Some(hooks) => hooks.before_agent_start(&prompt).await.unwrap_or(prompt),
-            None => prompt,
-        };
         let prompt = self.fitted(prompt).await;
 
         let installed = std::mem::take(&mut self.repairs);
@@ -958,9 +919,6 @@ impl Agent {
             }
 
             let assistant = self.stream_once(events).await;
-            if let Some(hooks) = &self.hooks {
-                hooks.after_response(&assistant).await;
-            }
             self.commit(Message::Assistant(assistant.clone()), produced);
 
             if matches!(
@@ -1007,12 +965,9 @@ impl Agent {
             });
 
             let mut prepared = Vec::with_capacity(calls.len());
-            let mut terminating = !truncated;
             for (id, name, arguments) in calls {
-                let mut arguments = arguments;
                 let mut settled = None;
                 let mut runnable = None;
-                let mut declined = None;
                 if truncated {
                     settled = Some((
                         format!(
@@ -1023,22 +978,9 @@ impl Agent {
                         true,
                     ));
                 } else {
-                    match self.evaluate_tool_decision(&id, &name, &arguments).await {
-                        EvaluatedDecision::Denied { reason, terminate } => {
-                            terminating &= terminate;
-                            declined = Some(reason.clone());
-                            settled = Some((reason, true));
-                        }
-                        EvaluatedDecision::Allowed { rewritten } => {
-                            terminating = false;
-                            if let Some(replacement) = rewritten {
-                                arguments = replacement;
-                            }
-                            match self.resolve_tool(&name).await {
-                                Some(tool) => runnable = Some(tool),
-                                None => settled = Some((format!("tool not found: {name}"), true)),
-                            }
-                        }
+                    match self.resolve_tool(&name).await {
+                        Some(tool) => runnable = Some(tool),
+                        None => settled = Some((format!("tool not found: {name}"), true)),
                     }
                 }
 
@@ -1048,16 +990,6 @@ impl Agent {
                     arguments: arguments.clone(),
                 });
 
-                if let Some(reason) = declined {
-                    self.decline_tool(
-                        ToolDecline {
-                            id: id.clone(),
-                            parent_id: None,
-                            reason,
-                        },
-                        events,
-                    );
-                }
                 prepared.push((id, name, arguments, settled, runnable));
             }
 
@@ -1105,10 +1037,6 @@ impl Agent {
             events.send(AgentEvent::TurnEnd {
                 messages: produced.clone(),
             });
-
-            if terminating && !self.commit_follow_ups(events, produced).await {
-                break;
-            }
         }
     }
 
@@ -1178,11 +1106,6 @@ impl Agent {
         let context = self
             .prefix
             .ahead_of(self.messages.clone(), self.cache_key.clone());
-
-        let context = match &self.hooks {
-            Some(hooks) => hooks.before_request(context).await,
-            None => context,
-        };
 
         self.turn += 1;
         let turn = self.turn;
@@ -1364,7 +1287,6 @@ impl Agent {
                 usage,
                 cost,
                 recorder: self.recorder.clone(),
-                hooks: self.hooks.clone(),
             },
         );
     }

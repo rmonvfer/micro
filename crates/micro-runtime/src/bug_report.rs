@@ -248,28 +248,6 @@ pub fn environment() -> Value {
     })
 }
 
-/// The extensions that loaded and the ones that would not, with paths under the home directory
-/// shortened.
-pub fn extensions(loaded: Option<&micro_extensions::Loaded>, home: Option<&Path>) -> Value {
-    let Some(loaded) = loaded else {
-        return json!({ "loaded": [], "errors": [] });
-    };
-    let names = |items: Vec<&String>| items.into_iter().cloned().collect::<Vec<_>>();
-    json!({
-        "loaded": loaded.extensions.iter().map(|extension| json!({
-            "path": redact_url(&home_relative(&extension.path, home)),
-            "tools": names(extension.tools.iter().map(|tool| &tool.name).collect()),
-            "commands": names(extension.commands.iter().map(|command| &command.name).collect()),
-            "events": extension.events,
-            "providers": names(extension.providers.iter().map(|provider| &provider.name).collect()),
-        })).collect::<Vec<_>>(),
-        "errors": loaded.errors.iter().map(|failure| json!({
-            "path": redact_url(&home_relative(&failure.path, home)),
-            "error": redact_text(&failure.error),
-        })).collect::<Vec<_>>(),
-    })
-}
-
 /// The failures a session recorded, without any of the conversation: replies that ended in an
 /// error or were aborted, and requests that had to be retried.
 pub fn failures(messages: &[Message], events: &[LedgerLine]) -> Value {
@@ -413,7 +391,6 @@ pub struct ReportInputs<'a> {
     pub model: &'a micro_models::ModelDef,
     pub thinking: micro_types::ThinkingLevel,
     pub tool_names: &'a [String],
-    pub extensions: Option<&'a micro_extensions::Loaded>,
     pub messages: &'a [Message],
     pub events: &'a [LedgerLine],
     pub global_settings: &'a Path,
@@ -461,7 +438,6 @@ pub fn build(inputs: ReportInputs<'_>) -> BugReport {
         },
         "thinking": inputs.thinking,
         "tools": inputs.tool_names,
-        "extensions": extensions(inputs.extensions, inputs.home),
         "settings": {
             "global": redacted_settings(inputs.global_settings),
             "project": redacted_settings(inputs.project_settings),
@@ -558,7 +534,6 @@ mod tests {
                     "apiKey": "sk-live",
                 },
             },
-            "extensions": ["~/ext/a.ts"],
             "budget": 3.5,
             "accessToken": null,
         });
@@ -611,8 +586,8 @@ mod tests {
     fn paths_under_home_are_shortened() {
         let home = PathBuf::from("/Users/someone");
         assert_eq!(
-            home_relative("/Users/someone/.micro/extensions/a.ts", Some(&home)),
-            "~/.micro/extensions/a.ts"
+            home_relative("/Users/someone/.micro/skills/a.md", Some(&home)),
+            "~/.micro/skills/a.md"
         );
         assert_eq!(
             home_relative("/Users/someoneelse/a.ts", Some(&home)),

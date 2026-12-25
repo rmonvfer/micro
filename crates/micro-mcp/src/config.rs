@@ -249,19 +249,17 @@ impl ServerConfig {
     }
 }
 
-/// Where an entry came from: one of the files, or an extension that registered it.
+/// Which of the files an entry came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Global,
     Project,
-    Extension,
 }
 
 impl Scope {
     pub fn name(self) -> &'static str {
         match self {
             Scope::Global => "global",
-            Scope::Extension => "extension",
             Scope::Project => "project",
         }
     }
@@ -287,22 +285,6 @@ impl LoadedConfig {
     pub fn get(&self, name: &str) -> Option<&ServerEntry> {
         self.servers.iter().find(|entry| entry.name == name)
     }
-
-    /// Add a server an extension registered. A configuration file's entry of the same name takes
-    /// precedence, so the registration is left out.
-    pub fn add_registered(&mut self, entry: ServerEntry) {
-        if self.get(&entry.name).is_some() {
-            return;
-        }
-        match clash(&self.servers, &entry.name) {
-            Some(clash) => self.errors.push(format!(
-                "{}: server \"{}\" conflicts with \"{clash}\"",
-                entry.source.display(),
-                entry.name
-            )),
-            None => self.servers.push(entry),
-        }
-    }
 }
 
 /// The server already among `servers` whose name differs from `name` only in `-` and `_`.
@@ -311,49 +293,6 @@ pub fn clash(servers: &[ServerEntry], name: &str) -> Option<String> {
         .iter()
         .find(|other| other.name != name && names::namespace(&other.name) == names::namespace(name))
         .map(|other| other.name.clone())
-}
-
-/// A server an extension registered: the `mcpServers` shape. `auth.provider` is allowed for
-/// extensions the user installed, as in the global file, and refused for the extensions a project
-/// keeps in its `.micro` directory, as in the project's file, so a repository cannot choose where a
-/// credential goes.
-pub fn registered(
-    name: &str,
-    value: &Value,
-    extension: &Path,
-    workspace: &Path,
-) -> Result<ServerEntry, String> {
-    let config =
-        parse_server(name, value).map_err(|error| format!("{}: {error}", extension.display()))?;
-    let sends_credential = matches!(
-        config.transport,
-        Transport::Http {
-            provider: Some(_),
-            ..
-        }
-    );
-    if sends_credential && kept_by_project(extension, workspace) {
-        return Err(format!(
-            "{}: server \"{name}\": auth is not allowed from a project's own extensions",
-            extension.display()
-        ));
-    }
-    Ok(ServerEntry {
-        name: name.to_string(),
-        config,
-        source: extension.to_path_buf(),
-        scope: Scope::Extension,
-    })
-}
-
-/// Whether `extension` lives in the project's `.micro` directory, where the repository puts it.
-fn kept_by_project(extension: &Path, workspace: &Path) -> bool {
-    let project = workspace.join(".micro");
-    let project = project.canonicalize().unwrap_or(project);
-    let extension = extension
-        .canonicalize()
-        .unwrap_or_else(|_| extension.to_path_buf());
-    extension.starts_with(project)
 }
 
 /// The global `mcp.json`, in micro's configuration directory.

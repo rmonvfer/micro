@@ -26,9 +26,6 @@ use tokio::sync::Mutex;
 pub struct CliCommands {
     catalog: Catalog,
     auth: Arc<AuthStore>,
-    /// Every model of every type and the credentials to call them, which a virtual model's
-    /// router dispatches through.
-    models: micro_provider::ModelRuntime,
     sessions: SessionStore,
     workspace: PathBuf,
     provider: String,
@@ -57,8 +54,6 @@ pub struct CliCommands {
     collapse_changelog: bool,
     /// How hard the model is being asked to reason, so a model swap keeps it.
     thinking: micro_types::ThinkingLevel,
-    /// The extension host, so a command an extension registered can be run.
-    extensions: Option<Arc<micro_extensions::Host>>,
     /// How a phone reaches the interface, once this session has been handed to one.
     seam: crate::remote::Seam,
     /// Where the run is copied to while a phone is watching.
@@ -121,7 +116,6 @@ fn warming_report(watch: &micro_agent::WarmingWatch) -> micro_commands::CacheWar
 pub struct HostParts {
     pub catalog: Catalog,
     pub auth: Arc<AuthStore>,
-    pub models: micro_provider::ModelRuntime,
     pub sessions: SessionStore,
     pub workspace: PathBuf,
     pub provider: String,
@@ -141,7 +135,6 @@ pub struct HostParts {
     pub collapse_changelog: bool,
     pub thinking: micro_types::ThinkingLevel,
     pub anthropic_extra_usage: bool,
-    pub extensions: Option<Arc<micro_extensions::Host>>,
     pub prompts: Vec<micro_prompts::PromptTemplate>,
     pub skills: Vec<micro_skills::Skill>,
     pub tool_names: Vec<String>,
@@ -170,10 +163,6 @@ impl CliCommands {
         &self.skills
     }
 
-    pub fn extensions(&self) -> Option<&micro_extensions::Host> {
-        self.extensions.as_deref()
-    }
-
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
     }
@@ -183,12 +172,6 @@ impl CliCommands {
             .iter()
             .map(|command| command.name.to_string())
             .collect();
-        let from_host = self
-            .extensions
-            .iter()
-            .flat_map(|host| &host.loaded().extensions)
-            .flat_map(|extension| &extension.commands)
-            .map(|command| (&command.name, &command.description));
         let skills = self
             .skills
             .iter()
@@ -199,7 +182,6 @@ impl CliCommands {
             .map(|prompt| (&prompt.name, &prompt.description));
         prompts
             .chain(skills)
-            .chain(from_host)
             .filter(|(name, _)| known.insert((*name).clone()))
             .map(|(name, description)| MenuItem {
                 value: name.clone(),
@@ -212,7 +194,6 @@ impl CliCommands {
         CliCommands {
             catalog: parts.catalog,
             auth: parts.auth,
-            models: parts.models,
             sessions: parts.sessions,
             workspace: parts.workspace,
             provider: parts.provider,
@@ -229,7 +210,6 @@ impl CliCommands {
             cache_warming: parts.cache_warming,
             collapse_changelog: parts.collapse_changelog,
             thinking: parts.thinking,
-            extensions: parts.extensions,
             anthropic_extra_usage: parts.anthropic_extra_usage,
             warned_about_extra_usage: false,
             prompts: parts.prompts,
@@ -263,15 +243,13 @@ impl CliCommands {
         self.flusher = Some(flusher);
     }
 
-    async fn swap_session(&mut self, next: Session) -> String {
+    async fn swap_session(&mut self, next: Session) {
         if let Some(flusher) = &self.flusher {
             flusher.flush().await;
         }
         let mut held = self.session.lock().await;
-        let previous = held.path().display().to_string();
         self.session_id = next.id().to_string();
         *held = next;
-        previous
     }
 
     /// Resolve a model into everything the agent needs to run it: a client for its provider and a
@@ -546,11 +524,7 @@ impl CliCommands {
 
     /// Switch the session to `model`, and make it the default for later sessions when `save` is set.
     async fn swap_to(&mut self, model: &ModelDef, save: bool) -> Applied {
-        let resolved = match self.virtual_client(model) {
-            Some(routed) => Ok(routed),
-            None => micro_provider::resolve(&self.auth, model).await,
-        };
-        let resolved = match resolved {
+        let resolved = match micro_provider::resolve(&self.auth, model).await {
             Ok(resolved) => resolved,
             Err(error) => {
                 return Applied::error(format!(
@@ -610,25 +584,6 @@ impl CliCommands {
         }
     }
 
-    /// The router a virtual model is used through, which needs no credential of its own.
-    fn virtual_client(&self, model: &ModelDef) -> Option<micro_provider::ResolvedProvider> {
-        if model.api != micro_models::WireApi::Virtual {
-            return None;
-        }
-        let host = self.extensions.as_ref()?;
-        let router = crate::virtual_models::Router::new(
-            Arc::clone(host),
-            self.models.clone(),
-            model.clone(),
-        );
-        router.attach_session(Arc::clone(&self.session));
-        Some(micro_provider::ResolvedProvider {
-            client: Arc::new(router),
-            api_key: "virtual".into(),
-            base_url: None,
-        })
-    }
-
     fn subscription_warning(&mut self, api_key: &str, provider: &str) -> Option<String> {
         if !self.anthropic_extra_usage || self.warned_about_extra_usage {
             return None;
@@ -662,27 +617,6 @@ impl CliCommands {
 
     /// Continue the open conversation from an earlier entry.
     async fn branch(&mut self, entry_id: &str) -> Applied {
-        let old_leaf_id = self.session.lock().await.tree().head().map(str::to_string);
-        if crate::extensions::cancelled(
-            self.extensions.as_ref(),
-            "session_before_tree",
-            serde_json::json!({
-                "preparation": {
-                    "targetId": entry_id,
-                    "oldLeafId": old_leaf_id,
-
-                    "commonAncestorId": entry_id,
-                    "entriesToSummarize": [],
-
-                    "userWantsSummary": false,
-                },
-            }),
-        )
-        .await
-        {
-            return Applied::note("An extension stopped the move");
-        }
-
         let mut session = self.session.lock().await;
         if session.tree().head() == Some(entry_id) {
             return Applied::note("Already at this point");
@@ -697,16 +631,6 @@ impl CliCommands {
             Err(error) => return Applied::error(format!("Cannot record the move: {error}")),
         }
 
-        crate::extensions::announce(
-            self.extensions.as_ref(),
-            "session_tree",
-            serde_json::json!({
-                "newLeafId": session.tree().head(),
-                "oldLeafId": old_leaf_id,
-            }),
-        )
-        .await;
-
         Applied::Conversation {
             draft: None,
             model: None,
@@ -717,16 +641,6 @@ impl CliCommands {
 
     /// Reopen another session in place of this one.
     async fn resume(&mut self, session_id: &str) -> Applied {
-        if crate::extensions::cancelled(
-            self.extensions.as_ref(),
-            "session_before_switch",
-            serde_json::json!({ "reason": "resume", "targetSessionFile": session_id }),
-        )
-        .await
-        {
-            return Applied::note("An extension stopped the switch");
-        }
-
         let loaded = match self.sessions.load(session_id).await {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -736,13 +650,7 @@ impl CliCommands {
 
         let messages = loaded.messages;
         let model_id = loaded.session.meta().model_id.clone();
-        let previous_session_file = self.swap_session(loaded.session).await;
-        crate::extensions::announce(
-            self.extensions.as_ref(),
-            "session_start",
-            serde_json::json!({ "reason": "resume", "previousSessionFile": previous_session_file }),
-        )
-        .await;
+        self.swap_session(loaded.session).await;
 
         let (model, note) = self.restore_model(&model_id).await;
         Applied::Conversation {
@@ -792,29 +700,13 @@ impl CliCommands {
 
     /// Start over: a fresh session, and a conversation with nothing in it.
     async fn start_new_session(&mut self) -> Applied {
-        if crate::extensions::cancelled(
-            self.extensions.as_ref(),
-            "session_before_switch",
-            serde_json::json!({ "reason": "new" }),
-        )
-        .await
-        {
-            return Applied::note("An extension stopped the switch");
-        }
-
         let started = self
             .sessions
             .create(&self.workspace, self.model.qualified_id())
             .await;
         match started {
             Ok(session) => {
-                let previous_session_file = self.swap_session(session).await;
-                crate::extensions::announce(
-                    self.extensions.as_ref(),
-                    "session_start",
-                    serde_json::json!({ "reason": "new", "previousSessionFile": previous_session_file }),
-                )
-                .await;
+                self.swap_session(session).await;
                 Applied::Conversation {
                     draft: None,
                     model: None,
@@ -851,7 +743,7 @@ impl CliCommands {
         }
 
         let messages = imported.messages;
-        let _ = self.swap_session(imported.session).await;
+        self.swap_session(imported.session).await;
 
         Applied::Conversation {
             draft: None,
@@ -990,10 +882,6 @@ impl CliCommands {
             model: &self.model,
             thinking: self.thinking,
             tool_names: &self.tool_names,
-            extensions: self
-                .extensions
-                .as_deref()
-                .map(micro_extensions::Host::loaded),
             messages: &loaded.messages,
             events: loaded.session.events(),
             global_settings: &self.config_home.join(micro_config::FILE_NAME),
@@ -1037,15 +925,6 @@ impl CliCommands {
     async fn reload(&mut self) -> Applied {
         let user_config =
             micro_config::Config::load_from(self.config_home.join(micro_config::FILE_NAME)).ok();
-        if let Some(config) = &user_config {
-            let configured = crate::runtime::configured_extension_paths(
-                &self.workspace,
-                &self.data_home,
-                config.extensions.as_deref().unwrap_or_default(),
-                self.project_trusted,
-            );
-            self.resources.scan_packages(&self.workspace, &configured);
-        }
         let user_tools = user_config.and_then(|config| config.default_tools);
         let enabled = self.default_tools.reload(
             user_tools,
@@ -1065,10 +944,7 @@ impl CliCommands {
             self.skills_enabled,
             self.project_trusted,
             &self.resources,
-            self.extensions.as_deref(),
-            &self.tool_names,
             self.mcp_section.as_deref(),
-            "reload",
         )
         .await;
 
@@ -1091,33 +967,13 @@ impl CliCommands {
             "reload",
         );
         self.skills = context.skills;
-        self.prompts = crate::runtime::load_prompts(
-            &self.workspace,
-            self.project_trusted,
-            &self.resources,
-            &context.extra_prompt_paths,
-        );
+        self.prompts =
+            crate::runtime::load_prompts(&self.workspace, self.project_trusted, &self.resources);
 
         Applied::SystemPrompt {
             prompt: context.system_prompt,
             note: Some(note),
         }
-    }
-
-    /// Run a command an extension registered, if this line names one.
-    async fn extension_command(&mut self, line: &str) -> Option<CommandOutcome> {
-        let (name, arguments) = command_parts(line)?;
-        let host = self.extensions.clone()?;
-        if !host.commands().iter().any(|command| command.name == name) {
-            return None;
-        }
-
-        Some(match host.call_command(name, arguments).await {
-            Ok(serde_json::Value::Null) => CommandOutcome::info(format!("/{name} ran.")),
-            Ok(serde_json::Value::String(said)) => CommandOutcome::info(said),
-            Ok(other) => CommandOutcome::info(other.to_string()),
-            Err(error) => CommandOutcome::error(error),
-        })
     }
 
     /// Remember what was decided about this project.
@@ -1131,16 +987,6 @@ impl CliCommands {
             return Applied::error(format!("Could not save the decision: {error}"));
         }
 
-        crate::extensions::announce(
-            self.extensions.as_ref(),
-            "project_trust",
-            serde_json::json!({
-                "path": self.workspace.display().to_string(),
-                "decision": match trusted { true => "yes", false => "no" },
-            }),
-        )
-        .await;
-
         Applied::note(format!(
             "Saved trust decision: {}. Restart micro for this to take effect.",
             match trusted {
@@ -1153,15 +999,7 @@ impl CliCommands {
     /// Give the session a title of its own, in place of the derived one.
     async fn rename(&mut self, title: &str) -> Applied {
         match self.session.lock().await.rename(title).await {
-            Ok(()) => {
-                crate::extensions::announce(
-                    self.extensions.as_ref(),
-                    "session_info_changed",
-                    serde_json::json!({ "name": title }),
-                )
-                .await;
-                Applied::note(format!("Session name set: {title}"))
-            }
+            Ok(()) => Applied::note(format!("Session name set: {title}")),
             Err(error) => Applied::error(format!("Could not rename the session: {error}")),
         }
     }
@@ -1171,25 +1009,10 @@ impl CliCommands {
     async fn fork(
         &mut self,
         session_id: &str,
-        entry_id: &str,
         leaf: Option<&str>,
         draft: Option<String>,
         whole: bool,
     ) -> Applied {
-        let position = match draft.is_some() {
-            true => "before",
-            false => "at",
-        };
-        if crate::extensions::cancelled(
-            self.extensions.as_ref(),
-            "session_before_fork",
-            serde_json::json!({ "entryId": entry_id, "position": position }),
-        )
-        .await
-        {
-            return Applied::note("An extension stopped the fork");
-        }
-
         let forked = match self.sessions.fork(session_id, leaf).await {
             Ok(forked) => forked,
             Err(error) => {
@@ -1199,13 +1022,7 @@ impl CliCommands {
 
         let messages = forked.branch();
 
-        let previous_session_file = self.swap_session(forked).await;
-        crate::extensions::announce(
-            self.extensions.as_ref(),
-            "session_start",
-            serde_json::json!({ "reason": "fork", "previousSessionFile": previous_session_file }),
-        )
-        .await;
+        self.swap_session(forked).await;
 
         Applied::Conversation {
             messages,

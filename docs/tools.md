@@ -1,6 +1,6 @@
 # Tools and integrations
 
-micro gives the model a small built-in tool set. Extensions and MCP servers may add more tools to the same session.
+micro gives the model a small built-in tool set. MCP servers may add more tools to the same session.
 
 ## Built-in tools
 
@@ -57,15 +57,13 @@ micro --exclude-tools write,edit,multi_edit,bash
 
 Names are matched exactly. The allowlist is applied first; the denylist then removes names from the result.
 
-The `default_tools` setting chooses the built-in tools a session starts with, in `config.json` or in a trusted project's `.micro/settings.json`. Plain names replace the full built-in set; `+name` adds a tool and `-name` removes one. A project list made only of `+name` and `-name` entries applies on top of the user's list, while a project list with plain names replaces it. An empty list turns every built-in tool off. Extension and MCP tools are not affected.
+The `default_tools` setting chooses the built-in tools a session starts with, in `config.json` or in a trusted project's `.micro/settings.json`. Plain names replace the full built-in set; `+name` adds a tool and `-name` removes one. A project list made only of `+name` and `-name` entries applies on top of the user's list, while a project list with plain names replaces it. An empty list turns every built-in tool off. MCP tools are not affected.
 
 ```json
 { "default_tools": ["-bash", "-write"] }
 ```
 
 `/reload` turns on tools newly added to `default_tools`. Tools removed from it stay on, and a tool turned off during the session stays off unless it is newly added. `--tools` overrides the setting, also on reload, and tools removed with `--exclude-tools` cannot be turned on.
-
-Inside an interactive session, `/tools` may be provided by an extension, but the built-in command-line flags remain the startup control.
 
 ## Tool failures
 
@@ -102,17 +100,11 @@ See [MCP servers](mcp.md) for HTTP servers, OAuth sign-in, exposure, and `micro 
 
 Large tool sets increase every provider request because their schemas are included in the prompt.
 
-When the number of extension tools exceeds `tool_search_threshold`, micro leaves their definitions out and adds `tool_search`. The model searches by name or description, receives matching definitions, and then calls the selected tool normally.
+When some tools are left out of the declarations, micro adds `tool_search`. The model searches by name or description, receives matching definitions, and then calls the selected tool normally.
 
-The default threshold is `15`. Set it to `0` to declare every extension tool on every request.
+Built-in tools are never deferred. MCP tools follow their server's `exposure`: `direct` tools are always declared, and the tools of servers with `codemode` (the default) or `deferred` exposure never are. Those servers connect in the background, and `tool_search` waits for them before answering.
 
-Built-in tools are never deferred. MCP tools follow their server's `exposure` rather than the threshold: `direct` tools are always declared, and the tools of servers with `codemode` (the default) or `deferred` exposure never are. Those servers connect in the background, and `tool_search` waits for them before answering.
-
-## Extension tools
-
-Extensions register tools through the host API. They are filtered by the same `--tools` and `--exclude-tools` options as built-ins and MCP tools, and an extension tool's `exposure` decides whether it is declared, searched for, or only called from other tools.
-
-An extension needs the `tools` capability to register one. See [Extensions](extensions.md).
+## Tool titles
 
 A call to a tool without its own renderer, MCP tools included, is titled by its arguments. Collapsed, they follow the tool name as `key=value` pairs cut to 100 characters; expanded with `ctrl+o`, each argument gets its own `key: value` line, with strings written as they are.
 

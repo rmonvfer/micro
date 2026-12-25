@@ -403,10 +403,10 @@ impl ThreadView {
                 format!("Context compaction failed ({reason})"),
                 Some(error.as_str()),
             ),
-            CompactionStatus::Stopped { detail } => (
+            CompactionStatus::Stopped => (
                 "circle-stop",
                 format!("Context compaction stopped ({reason})"),
-                detail.as_deref(),
+                None,
             ),
         };
         let id = format!("compaction-{index}");

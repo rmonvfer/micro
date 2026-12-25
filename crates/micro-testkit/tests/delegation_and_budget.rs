@@ -1,7 +1,6 @@
 //! Integration tests for delegation concurrency/lifecycle, async stream pacing, charged turns,
-//! non-delegation tool cost budgeting, custom summarizer preservation, and nested tool termination.
+//! non-delegation tool cost budgeting, and custom summarizer preservation.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -15,9 +14,7 @@ use micro_agent::Budget;
 use micro_agent::ChildReceipt;
 use micro_agent::ChildSession;
 use micro_agent::ChildSessionHost;
-use micro_agent::Hooks;
 use micro_agent::SubagentTool;
-use micro_agent::ToolDecision;
 use micro_context::CompactionConfig;
 use micro_context::Summary;
 use micro_models::ModelCost;
@@ -393,98 +390,5 @@ async fn custom_summarizer_survives_builder_order_and_compaction_uses_its_pricin
     assert!(
         has_stop,
         "compaction should be billed at compacted.cost.pricing"
-    );
-}
-
-struct CallerTool;
-
-#[async_trait]
-impl Tool for CallerTool {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "caller".into(),
-            description: "calls inner".into(),
-            parameters: json!({ "type": "object" }),
-            constrained_sampling: None,
-        }
-    }
-
-    async fn execute(&self, _: &Value) -> Result<String, String> {
-        Ok("ok".into())
-    }
-
-    async fn call(&self, _: &Value, ctx: &ToolContext<'_>) -> ToolOutput {
-        let outcome = ctx.tools().unwrap().call("inner", json!({})).await;
-        outcome.output
-    }
-}
-
-struct InnerTool {
-    ran: Arc<AtomicBool>,
-}
-
-#[async_trait]
-impl Tool for InnerTool {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "inner".into(),
-            description: "must not run when terminated".into(),
-            parameters: json!({ "type": "object" }),
-            constrained_sampling: None,
-        }
-    }
-
-    async fn execute(&self, _: &Value) -> Result<String, String> {
-        self.ran.store(true, Ordering::SeqCst);
-        Ok("should not execute".into())
-    }
-}
-
-struct TerminateInnerHooks;
-
-#[async_trait]
-impl Hooks for TerminateInnerHooks {
-    async fn before_tool(&self, _id: &str, name: &str, _arguments: &Value) -> ToolDecision {
-        if name == "inner" {
-            ToolDecision::Terminate("blocked by policy".into())
-        } else {
-            ToolDecision::Proceed
-        }
-    }
-}
-
-#[tokio::test]
-async fn nested_tool_call_does_not_execute_on_terminate_decision() {
-    let ran = Arc::new(AtomicBool::new(false));
-    let provider = FakeProvider::builder()
-        .turn(Turn::new().with_tool_call("c1", "caller", json!({})))
-        .turn(Turn::text("done"))
-        .build();
-
-    let mut agent = Agent::new(
-        Arc::new(provider),
-        vec![
-            Arc::new(CallerTool),
-            Arc::new(InnerTool {
-                ran: Arc::clone(&ran),
-            }),
-        ],
-        model(),
-        "test-key",
-    )
-    .with_hooks(Arc::new(TerminateInnerHooks));
-
-    let (_, log) = run_agent(&mut agent, Message::user("invoke caller")).await;
-    assert!(
-        !ran.load(Ordering::SeqCst),
-        "NestedScope must NOT execute tool on ToolDecision::Terminate"
-    );
-    assert!(
-        log.tool_ends()
-            .iter()
-            .any(|(_, name, output, is_error)| *name == "caller"
-                && *is_error
-                && output.contains("blocked by policy")),
-        "expected caller to receive policy termination error"
     );
 }

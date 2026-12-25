@@ -11,17 +11,6 @@ pub enum ConstrainedSampling {
     Grammar { variants: GrammarVariants },
 }
 
-impl ConstrainedSampling {
-    /// What a tool's `constrainedSampling` value means, given how it crosses the boundary from an
-    /// extension.
-    pub fn from_wire(value: Option<Value>) -> Option<Self> {
-        match value {
-            None | Some(Value::Bool(false)) => None,
-            Some(other) => serde_json::from_value(other).ok(),
-        }
-    }
-}
-
 /// How firmly [`ConstrainedSampling::JsonSchema`] is meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,18 +35,6 @@ pub struct GrammarVariants {
 pub enum ToolExecutionMode {
     Sequential,
     Parallel,
-}
-
-impl ToolExecutionMode {
-    /// What a tool's `executionMode` string means, given how it crosses the boundary from an
-    /// extension.
-    pub fn from_wire(value: Option<&str>) -> Option<Self> {
-        match value {
-            Some("sequential") => Some(ToolExecutionMode::Sequential),
-            Some("parallel") => Some(ToolExecutionMode::Parallel),
-            _ => None,
-        }
-    }
 }
 
 /// How the model reaches a tool.
@@ -203,22 +180,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicitly_disabling_constrained_sampling_is_the_same_as_omitting_it() {
-        assert_eq!(ConstrainedSampling::from_wire(None), None);
-        assert_eq!(
-            ConstrainedSampling::from_wire(Some(Value::Bool(false))),
-            None
-        );
-    }
-
-    #[test]
     fn a_json_schema_config_parses_off_the_wire() {
         let value = serde_json::json!({ "type": "json_schema", "strict": "require" });
         assert_eq!(
-            ConstrainedSampling::from_wire(Some(value)),
-            Some(ConstrainedSampling::JsonSchema {
+            serde_json::from_value::<ConstrainedSampling>(value).unwrap(),
+            ConstrainedSampling::JsonSchema {
                 strict: JsonSchemaStrictness::Require
-            })
+            }
         );
     }
 
@@ -229,20 +197,14 @@ mod tests {
             "variants": { "openai_lark": "start: WORD" },
         });
         assert_eq!(
-            ConstrainedSampling::from_wire(Some(value)),
-            Some(ConstrainedSampling::Grammar {
+            serde_json::from_value::<ConstrainedSampling>(value).unwrap(),
+            ConstrainedSampling::Grammar {
                 variants: GrammarVariants {
                     openai_lark: Some("start: WORD".to_string()),
                     openai_regex: None,
                 }
-            })
+            }
         );
-    }
-
-    #[test]
-    fn an_unrecognized_shape_is_read_as_absent() {
-        let value = serde_json::json!({ "type": "something_else" });
-        assert_eq!(ConstrainedSampling::from_wire(Some(value)), None);
     }
 
     #[test]
@@ -293,19 +255,5 @@ mod tests {
             None
         );
         assert_eq!(ToolAnnotations::from_wire(None), None);
-    }
-
-    #[test]
-    fn execution_mode_reads_its_two_names_and_nothing_else() {
-        assert_eq!(
-            ToolExecutionMode::from_wire(Some("sequential")),
-            Some(ToolExecutionMode::Sequential)
-        );
-        assert_eq!(
-            ToolExecutionMode::from_wire(Some("parallel")),
-            Some(ToolExecutionMode::Parallel)
-        );
-        assert_eq!(ToolExecutionMode::from_wire(Some("concurrent")), None);
-        assert_eq!(ToolExecutionMode::from_wire(None), None);
     }
 }

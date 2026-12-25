@@ -46,10 +46,6 @@ const DOCUMENTS: &[Document] = &[
         content: include_str!("../../../docs/security.md"),
     },
     Document {
-        path: "docs/extensions.md",
-        content: include_str!("../../../docs/extensions.md"),
-    },
-    Document {
         path: "docs/project-context.md",
         content: include_str!("../../../docs/project-context.md"),
     },
@@ -99,13 +95,13 @@ impl Tool for MicroDocs {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "micro_docs".into(),
-            description: "Read or search micro's built-in documentation. Use this when asked about micro itself, its configuration, extensions, tools, sandbox, or architecture.".into(),
+            description: "Read or search micro's built-in documentation. Use this when asked about micro itself, its configuration, tools, sandbox, or architecture.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Embedded document path to read, such as docs/extensions.md. Omit to list documents."
+                        "description": "Embedded document path to read, such as docs/configuration.md. Omit to list documents."
                     },
                     "query": {
                         "type": "string",
@@ -215,7 +211,7 @@ mod tests {
     #[tokio::test]
     async fn lists_documents_when_not_given_a_path_or_query() {
         let output = MicroDocs::new().execute(&json!({})).await.unwrap();
-        assert!(output.contains("docs/extensions.md"));
+        assert!(output.contains("docs/configuration.md"));
     }
 
     #[tokio::test]

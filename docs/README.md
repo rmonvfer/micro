@@ -19,20 +19,16 @@ If this is your first time using micro, follow [Getting started](getting-started
 - [Codemode](codemode.md): let the model write scripts that call tools and models side by side.
 - [Project context](project-context.md): instruction files, skills, system prompts, and prompt templates.
 - [Providers and models](providers.md): subscription and API-key sign-in, model selection, live listings, and custom endpoints.
-- [Image and classifier models](models.md): image generation and classification for extensions and scripts.
+- [Image and classifier models](models.md): image generation and classification for scripts.
 - [Remote control](remote-control.md): pair a phone and publish an active terminal session.
 
-## Configure and extend it
+## Configure it
 
 - [Configuration](configuration.md): settings, paths, models, trust defaults, and MCP servers.
-- [Extensions](extensions.md): write, install, and permission TypeScript extensions.
-- [Unified TUI & GUI plugins](plugins.md): build capability-gated plugins with native GPUI views, storage, and brokered auth/HTTP.
-- [Virtual models](virtual-models.md): route each request to a physical model from an extension.
-- [Testing extensions](extension-testing.md): compatibility and terminal test harnesses.
 
 ## Security and internals
 
-- [Security model](security.md): project trust, command confinement, and extension capabilities.
+- [Security model](security.md): project trust and command confinement.
 - [Command sandbox](sandbox.md): policies, platform support, and refusal behavior.
 - [RPC mode](rpc.md): control micro from another process over newline-delimited JSON.
 - [Ledger format](ledger.md): the JSONL schema and the events recorded for each session.

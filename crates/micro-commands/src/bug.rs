@@ -14,7 +14,7 @@ const OPEN_ISSUE: &str = "--open-issue";
 
 const DISCLAIMER: &str = "The archive stays on this machine until you attach it. It holds micro's \
                           version, the platform and terminal, settings with secrets removed, \
-                          loaded extensions, and errors recorded in this session.";
+                          and errors recorded in this session.";
 
 const TRANSCRIPT_NOTE: &str = "The transcript holds your messages, model output, tool calls and \
                                their results, including file contents and command output.";

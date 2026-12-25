@@ -21,7 +21,7 @@ pub struct Bill {
     pub turns: Vec<TurnBill>,
     /// What summarizing the conversation cost, each time it was summarized.
     pub compactions: Vec<CompactionBill>,
-    /// What extensions and scripts spent on image and classifier models.
+    /// What scripts spent on image and classifier models.
     pub model_calls: Vec<ModelCallBill>,
     /// What tools said they spent on models themselves, as they priced it.
     pub tool_costs: Vec<ToolCostBill>,
@@ -120,7 +120,7 @@ pub enum Side {
 pub struct ModelCallBill {
     /// `generate_images` or `classify`.
     pub operation: String,
-    /// The extension or tool that made the request.
+    /// The tool that made the request.
     pub requested_by: String,
     pub provider: String,
     pub model: String,
@@ -322,7 +322,7 @@ pub async fn bill_with_activity(
     for (turn, usage, charged, provider, model) in usages {
         let requested = requests.iter().find(|(at, _)| *at == turn);
         // The recorded rates are those of the model the request named. When another model
-        // answered, as when a virtual model routed the request, that model's own rates apply.
+        // answered, that model's own rates apply.
         let answered = format!("{provider}/{model}");
         let recorded = requested
             .filter(|(_, requested)| requested.named == answered)
@@ -482,8 +482,7 @@ pub async fn bill_with_activity(
 
 /// What one turn's request was built from, as far as pricing it cares.
 pub(super) struct Requested {
-    /// The model the request named, as `provider/id`, which for a virtual model is not the one
-    /// that answered.
+    /// The model the request named, as `provider/id`, which may not be the one that answered.
     pub(super) named: String,
     pub(super) pricing: Option<ModelPricing>,
     pub(super) tools_blob: String,
@@ -662,7 +661,7 @@ pub(super) fn message_bytes(message: &Message) -> u64 {
 
 impl Bill {
     /// What each model was paid, most expensive first: every turn, summary and model call goes to
-    /// the model that served it, which for a virtual model is the physical model it was routed to.
+    /// the model that served it.
     pub fn by_model(&self) -> Vec<(String, f64)> {
         let mut spent: Vec<(String, f64)> = Vec::new();
         let billed = self

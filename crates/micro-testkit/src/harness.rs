@@ -182,7 +182,6 @@ fn name_of(event: &AgentEvent) -> &'static str {
         AgentEvent::AgentSettled => "AgentSettled",
         AgentEvent::ChildAgent { .. } => "ChildAgent",
         AgentEvent::Compaction { .. } => "Compaction",
-        AgentEvent::ToolDeclined { .. } => "ToolDeclined",
         AgentEvent::MessageStart { .. } => "MessageStart",
         AgentEvent::MessageDelta { .. } => "MessageDelta",
         AgentEvent::MessageEnd { .. } => "MessageEnd",

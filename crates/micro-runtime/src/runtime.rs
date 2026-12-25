@@ -20,8 +20,6 @@ use micro_session::Session;
 use micro_session::SessionStore;
 use micro_types::Message;
 use micro_types::ThinkingLevel;
-use serde_json::Value;
-use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,7 +29,7 @@ const BASE_PROMPT: &str = "You are micro, an agent working in a terminal. Use th
 provided tools to inspect and change the workspace in order to complete tasks. \
 Read a file before editing it. Prefer the search tools over shell commands for finding code. \
 Be concise: report what you did and what the user should do next. \
-For questions about micro itself (its configuration, tools, sandbox, extensions, architecture, \
+For questions about micro itself (its configuration, tools, sandbox, architecture, \
 or usage—use the micro_docs tool to consult its built-in documentation. \
 For display mathematics, use a Typst math block delimited by `$$` on its own lines. \
 Use Typst math syntax, such as `frac(a, b)`, `sqrt(x)`, and `sum_(i=1)^n i`, not LaTeX and not inside backticks. \
@@ -85,43 +83,6 @@ pub struct Opening {
     pub session_id: Option<String>,
     /// The name the session goes by from the start.
     pub name: Option<String>,
-    /// Extension hosts shared by every session of the app, instead of one started per session.
-    pub hosts: Option<Arc<crate::host_pool::HostPool>>,
-}
-
-/// Host surface capabilities injected into runtime construction.
-#[derive(Clone)]
-pub struct SurfaceCapabilities {
-    pub mode: String,
-    pub has_ui: bool,
-    pub trusted: bool,
-    pub gui_sink: Option<Arc<dyn crate::gui_bridge::GuiSink>>,
-    pub harness_backend: Option<Arc<dyn crate::harness::HarnessBackend>>,
-}
-
-impl SurfaceCapabilities {
-    pub fn new(mode: impl Into<String>, has_ui: bool, trusted: bool) -> Self {
-        Self {
-            mode: mode.into(),
-            has_ui,
-            trusted,
-            gui_sink: None,
-            harness_backend: None,
-        }
-    }
-
-    pub fn with_gui_sink(mut self, sink: Arc<dyn crate::gui_bridge::GuiSink>) -> Self {
-        self.gui_sink = Some(sink);
-        self
-    }
-
-    pub fn with_harness_backend(
-        mut self,
-        backend: Arc<dyn crate::harness::HarnessBackend>,
-    ) -> Self {
-        self.harness_backend = Some(backend);
-        self
-    }
 }
 
 /// One loaded resource category reported to the host UI on startup.
@@ -162,34 +123,14 @@ impl LoadedResources {
 /// Where a run looks for what it loads, when the command line says something about it.
 #[derive(Debug, Clone, Default)]
 pub struct Resources {
-    pub package_skill_paths: Vec<PathBuf>,
-    pub package_prompt_paths: Vec<PathBuf>,
     /// Skills from here as well as from the usual two places.
     pub skills: Vec<PathBuf>,
     pub no_skills: bool,
-    /// Extensions from here as well as the installed ones.
-    pub extensions: Vec<String>,
-    pub no_extensions: bool,
     /// Prompt templates from here as well.
     pub prompt_templates: Vec<PathBuf>,
     pub no_prompt_templates: bool,
     /// Whether AGENTS.md and its kind are read at all.
     pub no_context_files: bool,
-}
-
-impl Resources {
-    pub fn scan_packages(&mut self, root: &Path, configured: &[String]) -> Vec<PathBuf> {
-        self.package_skill_paths.clear();
-        self.package_prompt_paths.clear();
-        let mut themes = Vec::new();
-        for path in configured.iter().chain(&self.extensions) {
-            let package = micro_extensions::package_resources(&root.join(path));
-            self.package_skill_paths.extend(package.skills);
-            self.package_prompt_paths.extend(package.prompts);
-            themes.extend(package.themes);
-        }
-        themes
-    }
 }
 
 /// The two things a run needs from a provider: something to talk to it with, and the credential to
@@ -206,7 +147,6 @@ pub struct Runtime {
     #[cfg(target_os = "macos")]
     pub attachment_reader: Option<Arc<attachment_read::ReadAttachment>>,
     pub agent: Agent,
-    pub theme_paths: Vec<PathBuf>,
 
     pub notice: Option<String>,
     /// Why the run is on the default model, when the saved one could not be used.
@@ -221,13 +161,11 @@ pub struct Runtime {
     pub resumed: bool,
     pub history: Vec<Message>,
     pub model: ModelDef,
-    /// Every model of every type and the credentials to call them, for extensions and scripts.
-    pub models: micro_provider::ModelRuntime,
 
     pub subscription: bool,
     pub recorder: tokio::sync::mpsc::UnboundedReceiver<micro_agent::Record>,
     pub activity_recorder: tokio::sync::mpsc::WeakUnboundedSender<micro_agent::Record>,
-    /// Delivers agent lifecycle events to extensions and remote observers.
+    /// Delivers agent lifecycle events to remote observers.
     pub forwarder: tokio::task::JoinHandle<()>,
     /// Every time the agent's model or reasoning level is set.
     pub selections: tokio::sync::mpsc::UnboundedReceiver<micro_agent::SelectionChange>,
@@ -235,35 +173,11 @@ pub struct Runtime {
     pub snapshot: Arc<Mutex<crate::remote::Snapshot>>,
     /// How the interface runs slash commands.
     pub commands: CliCommands,
-    /// The extension host, when there was anything to load and a runtime to load it.
-    pub extensions: Option<Arc<micro_extensions::Host>>,
-    /// What each loaded extension may ask micro for, and where the fact that it asked is written
-    /// down.
-    pub broker: Option<crate::extensions::Broker>,
-    /// Every tool the model may call, by name, for whoever asks what is available.
-    pub tool_names: Vec<String>,
-
-    pub tool_definitions: Vec<micro_tools::CallableTool>,
-    /// Which tools the model is told about, when an extension has narrowed them.
-    pub offered_tools: Arc<std::sync::RwLock<Option<Vec<String>>>>,
-
-    pub self_framed_tools: HashSet<String>,
     /// The half of the phone seam the interface keeps, so a session handed to a phone can be
     /// reached from one.
     pub remote: crate::remote::Remote,
     /// What was loaded before the session started, for the first screen to name.
     pub resources: LoadedResources,
-
-    /// The session's MCP servers, which extensions may add to while it runs.
-    pub mcp: micro_mcp::Servers,
-    pub system_prompt: String,
-
-    pub custom_prompt: Option<String>,
-
-    pub appended_prompt: Option<String>,
-
-    pub context_files: Vec<(PathBuf, String)>,
-
     pub skills: Vec<micro_skills::Skill>,
 }
 
@@ -356,13 +270,6 @@ fn assumed_model(catalog: &Catalog, selection: &Selection) -> Option<ModelDef> {
     catalog.assume(micro_auth::canonical_provider(provider), id)
 }
 
-/// Whether a conversation can be held with `model`: it is a chat model, and something here speaks
-/// for it. Only an extension host speaks for a virtual model.
-fn can_converse(model: &ModelDef, has_extensions: bool) -> bool {
-    model.kind() == micro_models::ModelType::Chat
-        && (model.api != micro_models::WireApi::Virtual || has_extensions)
-}
-
 /// Whether micro knows `provider`, from its own table or because the catalog lists models of it.
 fn knows_provider(catalog: &Catalog, provider: &str) -> bool {
     micro_auth::providers().contains(&provider) || catalog.by_provider(provider).next().is_some()
@@ -420,24 +327,20 @@ fn may_give_way(catalog: &Catalog, selection: &Selection) -> bool {
 
 /// Whether the model a session was held with, by its qualified id, belongs to a provider that can
 /// still be reached.
-fn can_restore(catalog: &Catalog, model_id: &str, has_extensions: bool) -> bool {
+fn can_restore(catalog: &Catalog, model_id: &str) -> bool {
     let Some((provider, id)) = model_id.split_once('/') else {
         return false;
     };
     let provider = micro_auth::canonical_provider(provider);
     match catalog.get(provider, id) {
-        Some(model) => can_converse(model, has_extensions),
+        Some(model) => model.kind() == micro_models::ModelType::Chat,
         None => knows_provider(catalog, provider),
     }
 }
 
 /// The model a run uses when the saved one cannot be used: the one the settings name, or the first
 /// one there is a credential for.
-fn model_without_saved(
-    catalog: &Catalog,
-    settings: &micro_config::Settings,
-    has_extensions: bool,
-) -> Result<ModelDef> {
+fn model_without_saved(catalog: &Catalog, settings: &micro_config::Settings) -> Result<ModelDef> {
     let configured = Selection {
         model: settings.model.clone(),
         model_origin: ModelOrigin::Configured,
@@ -447,7 +350,7 @@ fn model_without_saved(
     let model = listed_model(catalog, &configured)
         .ok()
         .or_else(|| assumed_model(catalog, &configured))
-        .filter(|model| can_converse(model, has_extensions));
+        .filter(|model| model.kind() == micro_models::ModelType::Chat);
     match model {
         Some(model) => Ok(model),
         None => default_model(catalog, settings.provider.as_deref())
@@ -488,39 +391,6 @@ fn default_model(catalog: &Catalog, provider: Option<&str>) -> Result<ModelDef> 
         })
 }
 
-/// Build the agent with explicit `SurfaceCapabilities`, opening or resuming a session and wiring durable persistence.
-#[allow(clippy::too_many_arguments)]
-pub async fn build_with_capabilities(
-    root: &Path,
-    selection: &Selection,
-    opening: &Opening,
-    settings: &micro_config::Settings,
-    surface: &SurfaceCapabilities,
-    sandbox: micro_sandbox::Sandbox,
-    access_approver: Option<Arc<dyn micro_tools::AccessApprover>>,
-    sandbox_overridden: bool,
-) -> Result<Runtime> {
-    if let Some(sink) = &surface.gui_sink {
-        let _ = crate::gui_bridge::set_sink(Arc::clone(sink));
-    }
-    if let Some(backend) = &surface.harness_backend {
-        crate::harness::set_backend(Arc::clone(backend));
-    }
-    build(
-        root,
-        selection,
-        opening,
-        settings,
-        surface.trusted,
-        surface.has_ui,
-        &surface.mode,
-        sandbox,
-        access_approver,
-        sandbox_overridden,
-    )
-    .await
-}
-
 /// Build the agent, opening or resuming a session and wiring durable persistence.
 #[allow(clippy::too_many_arguments)]
 pub async fn build(
@@ -529,7 +399,6 @@ pub async fn build(
     opening: &Opening,
     settings: &micro_config::Settings,
     trusted: bool,
-    has_ui: bool,
     mode: &str,
     sandbox: micro_sandbox::Sandbox,
     access_approver: Option<Arc<dyn micro_tools::AccessApprover>>,
@@ -540,29 +409,6 @@ pub async fn build(
     let store = Arc::new(AuthStore::open().context("cannot open the credential store")?);
     let mut catalog = Catalog::load().unwrap_or_else(|_| Catalog::bundled());
 
-    let mut sources = selection.resources.clone();
-    let home = micro_dirs::data_dir().unwrap_or_default();
-    let configured = configured_extension_paths(root, &home, &settings.extensions, trusted);
-    let theme_paths = sources.scan_packages(root, &configured);
-
-    let mut extension_roots: Vec<(PathBuf, String)> = Vec::new();
-    let (extensions, grants, capability_notices) = load_extensions(
-        root,
-        settings,
-        trusted,
-        has_ui,
-        mode,
-        &sources,
-        &configured,
-        &mut extension_roots,
-        opening
-            .hosts
-            .as_ref()
-            .filter(|_| crate::host_pool::sharing_enabled()),
-    )
-    .await;
-    let grants = Arc::new(grants);
-    let declared = apply_declared_providers(&mut catalog, extensions.as_deref(), settings);
     let codex_selected = selection
         .provider
         .as_deref()
@@ -585,7 +431,6 @@ pub async fn build(
         }
         eprintln!("note: could not refresh Codex models: {error}");
     }
-    crate::virtual_models::add_to_catalog(&mut catalog, extensions.as_deref());
 
     // A model is looked up so that what it costs and how much it holds are known, not for permission
     // to use it. When neither the catalog on hand nor the provider's own listing has heard of the
@@ -595,12 +440,12 @@ pub async fn build(
         Ok(model) => Ok(model),
 
         Err(unknown) => {
-            if !settings.live_models && !codex_selected {
-                if let Err(error) = merge_live_listings(&mut catalog, &store).await {
-                    catalog.apply_codex_listing(&[]);
-                    eprintln!("note: could not refresh Codex models: {error}");
-                }
-                crate::virtual_models::add_to_catalog(&mut catalog, extensions.as_deref());
+            if !settings.live_models
+                && !codex_selected
+                && let Err(error) = merge_live_listings(&mut catalog, &store).await
+            {
+                catalog.apply_codex_listing(&[]);
+                eprintln!("note: could not refresh Codex models: {error}");
             }
             match listed_model(&catalog, selection) {
                 Ok(model) => Ok(model),
@@ -626,11 +471,11 @@ pub async fn build(
     let mut model_notice = None;
     let model = match (picked, saved) {
         (Ok(model), None) => model,
-        (Ok(model), Some(_)) if can_converse(&model, extensions.is_some()) => model,
+        (Ok(model), Some(_)) if model.kind() == micro_models::ModelType::Chat => model,
         (Err(unknown), None) => return Err(unknown),
         (_, Some(saved)) => {
             taken_at_its_word = None;
-            let model = model_without_saved(&catalog, settings, extensions.is_some())?;
+            let model = model_without_saved(&catalog, settings)?;
             model_notice = Some(could_not_restore(saved, &model.qualified_id()));
             model
         }
@@ -643,53 +488,27 @@ pub async fn build(
         .unwrap_or_else(|| model.provider.clone());
     let recorded_model_cost = taken_at_its_word.is_none().then(|| model.cost.clone());
 
-    let models = micro_provider::ModelRuntime::new(catalog.clone(), Arc::clone(&store))
-        .with_keys(declared.clone());
-    let router =
-        match (model.api, extensions.as_ref()) {
-            (micro_models::WireApi::Virtual, Some(host)) => Some(
-                crate::virtual_models::Router::new(Arc::clone(host), models.clone(), model.clone()),
-            ),
-            _ => None,
-        };
+    let models = micro_provider::ModelRuntime::new(catalog.clone(), Arc::clone(&store));
 
-    // A virtual model needs no credential of its own: each request carries the credential of the
-    // physical model its router picks.
-    let mut resolved = match &router {
-        Some(router) => Resolved {
-            client: Arc::new(router.clone()),
-            api_key: "virtual".into(),
+    let mut resolved = match micro_provider::resolve(&store, &model).await {
+        Ok(resolved) => Resolved {
+            client: resolved.client,
+            api_key: resolved.api_key,
+            base_url: resolved.base_url,
+        },
+        // A provider that would not resolve now may resolve later: a token service having a bad
+        // minute is not a session's problem unless it lasts. The credential stays tied to the store
+        // so every request asks it again, rather than being frozen as the nothing it is at present.
+        Err(_) => Resolved {
+            client: micro_provider::client_for_model(&model),
+            api_key: micro_provider::ApiKey::Stored {
+                store: Arc::clone(&store),
+                provider: provider_name.clone(),
+                resolved: String::new(),
+            },
             base_url: None,
         },
-        None => match micro_provider::resolve(&store, &model).await {
-            Ok(resolved) => Resolved {
-                client: resolved.client,
-                api_key: resolved.api_key,
-                base_url: resolved.base_url,
-            },
-            // A provider that would not resolve now may resolve later: a token service having a bad
-            // minute is not a session's problem unless it lasts. The credential stays tied to the store
-            // so every request asks it again, rather than being frozen as the nothing it is at present.
-            Err(_) => Resolved {
-                client: micro_provider::client_for_model(&model),
-                api_key: match declared.get(&provider_name) {
-                    Some(key) => key.clone().into(),
-                    None => micro_provider::ApiKey::Stored {
-                        store: Arc::clone(&store),
-                        provider: provider_name.clone(),
-                        resolved: String::new(),
-                    },
-                },
-                base_url: None,
-            },
-        },
     };
-
-    if resolved.api_key.is_blank()
-        && let Some(key) = declared.get(&provider_name)
-    {
-        resolved.api_key = key.clone().into();
-    }
 
     let notice = match (
         resolved.api_key.is_blank(),
@@ -706,7 +525,7 @@ pub async fn build(
         )),
     };
 
-    if router.is_none() && micro_auth::canonical_provider(&provider_name) == "openai-codex" {
+    if micro_auth::canonical_provider(&provider_name) == "openai-codex" {
         let transport = micro_provider::Transport::named(&settings.transport).unwrap_or_default();
         resolved.client =
             std::sync::Arc::new(micro_provider::Codex::new().with_transport(transport));
@@ -733,7 +552,7 @@ pub async fn build(
     if resumed
         && selection.model_origin != ModelOrigin::Named
         && !held_with.is_empty()
-        && !can_restore(&catalog, &held_with, extensions.is_some())
+        && !can_restore(&catalog, &held_with)
     {
         let running = model.qualified_id();
         model_notice = Some(could_not_restore(&held_with, &running));
@@ -743,20 +562,13 @@ pub async fn build(
             .context("cannot record the session's model")?;
     }
     let session_id = session.id().to_string();
-    // A host shared with other sessions knows this one by the name it was attached under, until
-    // it is told which session that is.
-    if let Some(host) = extensions.as_ref() {
-        let _ = host.bind_session(&session_id).await;
-    }
     let session = Arc::new(Mutex::new(session));
 
     let (decisions, refusals) = tokio::sync::mpsc::unbounded_channel();
-
-    let crossings = decisions.downgrade();
     let guard = crate::sandbox::guard(&sandbox, Some(decisions));
     let mut tools = micro_tools::builtin_tools(root.to_path_buf(), guard.clone());
     #[cfg(target_os = "macos")]
-    let attachment_reader = (mode == "gui" || mode == "harness").then(|| {
+    let attachment_reader = (mode == "gui").then(|| {
         let reader = Arc::new(attachment_read::ReadAttachment::new(
             sessions.root(),
             &history,
@@ -785,41 +597,22 @@ pub async fn build(
 
     let builtin: Vec<String> = tools.iter().map(|tool| tool.definition().name).collect();
 
-    let mut self_framed_tools = HashSet::new();
-    if let Some(host) = extensions.as_ref() {
-        let registered = host.tools();
-        for tool in registered {
-            if tool.render_shell.as_deref() == Some("self") {
-                self_framed_tools.insert(tool.name.clone());
-            }
-            tools.push(Arc::new(micro_extensions::ExtensionTool::new(
-                tool,
-                Arc::clone(host),
-                crate::remote::events::content_json,
-            )));
-        }
-    }
-
-    let mcp = mcp_servers(root, trusted, &store, selection, extensions.as_deref());
-    let (mut kept, mcp_notices) = connect_mcp(&mcp, &mut tools).await;
-    kept.extend(builtin.iter().cloned());
+    let mcp = mcp_servers(root, trusted, &store, selection);
+    let mcp_notices = connect_mcp(&mcp, &mut tools).await;
     if opening.task_checklists {
         let name = crate::tasks::UPDATE_PLAN;
         if !tools.iter().any(|tool| tool.definition().name == name) {
             tools.push(Arc::new(crate::tasks::UpdatePlan));
         }
-        kept.push(name.to_string());
         let name = crate::tasks::PROPOSE_PLAN;
         if !tools.iter().any(|tool| tool.definition().name == name) {
             tools.push(Arc::new(crate::tasks::ProposePlan));
         }
-        kept.push(name.to_string());
     }
-    if let Some(access) = &opening.device_access {
-        if !tools.iter().any(|tool| tool.definition().name == "device") {
-            tools.push(Arc::new(micro_device::DeviceTool::new(access.clone())));
-        }
-        kept.push("device".to_owned());
+    if let Some(access) = &opening.device_access
+        && !tools.iter().any(|tool| tool.definition().name == "device")
+    {
+        tools.push(Arc::new(micro_device::DeviceTool::new(access.clone())));
     }
 
     let codemode = crate::codemode::wanted(&selection.tools, &selection.exclude_tools);
@@ -829,16 +622,10 @@ pub async fn build(
             Arc::clone(&session),
             models.clone(),
         ));
-        kept.push(micro_codemode::CODEMODE_TOOL_NAME.to_string());
     }
 
     let tools = offered(tools, &selection.tools, &selection.exclude_tools);
-    let tools = searchable_beyond(
-        tools,
-        &kept,
-        settings.tool_search_threshold,
-        &mcp.arrivals(),
-    );
+    let tools = with_search(tools, &mcp.arrivals());
     let undeclared = undeclared_servers(&mcp, &tools);
     let mcp_section = mcp.prompt_section(&undeclared, codemode);
     let servers_section = crate::mcp::ServersSection::new(mcp.clone(), undeclared, codemode);
@@ -856,20 +643,12 @@ pub async fn build(
         .clone()
         .unwrap_or_else(|| available_tools.clone());
 
-    let tool_definitions: Vec<micro_tools::CallableTool> = tools
-        .iter()
-        .map(|tool| micro_tools::CallableTool::of(tool.as_ref()))
-        .collect();
-
     let context = load_context(
         root,
         settings.skill_commands,
         trusted,
-        &sources,
-        extensions.as_deref(),
-        &tool_names,
+        &selection.resources,
         mcp_section.as_deref(),
-        "startup",
     )
     .await;
     if settings.quiet_startup.lists_resources() {
@@ -878,19 +657,14 @@ pub async fn build(
         }
     }
 
-    let prompts = load_prompts(root, trusted, &sources, &context.extra_prompt_paths);
-    let resources = resources(&context, &prompts, extensions.as_deref(), &extension_roots);
+    let prompts = load_prompts(root, trusted, &selection.resources);
+    let resources = resources(&context, &prompts);
 
     let (recorder, receiver) = tokio::sync::mpsc::unbounded_channel();
     let activity_recorder = recorder.downgrade();
     tokio::spawn(record_decisions(refusals, recorder.clone()));
 
-    let broker = crate::extensions::Broker {
-        grants: Arc::clone(&grants),
-        crossings: Some(crossings),
-    };
     let mut warnings = mcp_notices;
-    warnings.extend(capability_notices);
     warnings.extend(taken_at_its_word);
     if sandbox.policy().allows_all_writes() {
         let _ = recorder.send(micro_agent::Record::Event {
@@ -914,11 +688,6 @@ pub async fn build(
     let (watching, watched) = tokio::sync::mpsc::unbounded_channel();
     let (selection_watch, selections) = tokio::sync::mpsc::unbounded_channel();
 
-    let system_prompt = context.system_prompt.clone();
-
-    let custom_prompt = context.custom_prompt.clone();
-    let appended_prompt = context.appended_prompt.clone();
-    let context_files = context.context_files.clone();
     let skills = context.skills.clone();
 
     let offered_tools: Arc<std::sync::RwLock<Option<Vec<String>>>> =
@@ -965,16 +734,6 @@ pub async fn build(
     let prefix = agent.prefix_control();
     let cache_warming = agent.cache_warming_watch();
 
-    let agent = match extensions.as_ref() {
-        Some(host) => agent.with_hooks(Arc::new(crate::extensions::ExtensionHooks::new(
-            Arc::clone(host),
-            broker.clone(),
-            prefix.clone(),
-            root.display().to_string(),
-        ))),
-        None => agent,
-    };
-
     let agent = match settings.auto_compact {
         true => agent,
         false => agent.without_compaction(),
@@ -986,23 +745,7 @@ pub async fn build(
     };
 
     let mirror: crate::remote::Mirror = Arc::default();
-    let forwarder = tokio::spawn(forward_events(
-        watched,
-        extensions.as_ref().map(Arc::clone),
-        Arc::clone(&mirror),
-        session_id.clone(),
-        root.display().to_string(),
-    ));
-
-    if let Some(router) = &router {
-        router.attach_session(Arc::clone(&session));
-    }
-    if let Some(host) = extensions
-        .as_ref()
-        .filter(|host| host.listens_to("provider_stream_event"))
-    {
-        forward_provider_events(Arc::clone(host));
-    }
+    let forwarder = tokio::spawn(forward_events(watched, Arc::clone(&mirror)));
 
     let (seam, remote) = crate::remote::Seam::build();
     let snapshot = Arc::new(Mutex::new(crate::remote::Snapshot {
@@ -1019,7 +762,6 @@ pub async fn build(
     let commands = CliCommands::new(crate::commands::HostParts {
         catalog,
         auth: Arc::clone(&store),
-        models: models.clone(),
         sessions,
         workspace: root.to_path_buf(),
         provider: provider_name,
@@ -1030,22 +772,21 @@ pub async fn build(
         config_home: micro_dirs::config_dir().unwrap_or_default(),
         data_home: micro_dirs::data_dir().unwrap_or_default(),
         scoped_models: settings.scoped_models.clone(),
-        resources: sources,
+        resources: selection.resources.clone(),
         tree_filter: settings.tree_filter_mode,
         cache_warming: cache_warming.clone(),
         skills_enabled: settings.skill_commands,
         collapse_changelog: settings.collapse_changelog,
         thinking: selection.thinking,
-        extensions: extensions.clone(),
         anthropic_extra_usage: settings.anthropic_extra_usage,
         prompts,
         skills: skills.clone(),
-        tool_names: tool_names.clone(),
-        mcp: mcp.clone(),
-        mcp_section: mcp_section.clone(),
+        tool_names,
+        mcp,
+        mcp_section,
         available_tools,
         default_tools,
-        offered_tools: Arc::clone(&offered_tools),
+        offered_tools,
         sandbox: guard.clone(),
         project_trusted: trusted,
         sandbox_overridden,
@@ -1058,16 +799,9 @@ pub async fn build(
         #[cfg(target_os = "macos")]
         attachment_reader,
         agent,
-        theme_paths,
-        tool_definitions,
         notice,
         model_notice,
         warnings,
-        extensions,
-        broker: Some(broker),
-        tool_names,
-        offered_tools,
-        self_framed_tools,
         session,
         resumed,
         history,
@@ -1076,18 +810,12 @@ pub async fn build(
         resources,
         remote,
         model,
-        models,
         recorder: receiver,
         activity_recorder,
         forwarder,
         selections,
         snapshot,
         commands,
-        mcp,
-        system_prompt,
-        custom_prompt,
-        appended_prompt,
-        context_files,
         skills,
     })
 }
@@ -1244,16 +972,12 @@ mod persistence;
 #[cfg(test)]
 mod tests;
 
+pub use context::discover_file_commands;
 use context::{
-    apply_declared_providers, connect_mcp, forward_events, forward_provider_events,
-    load_extensions, mcp_servers, offered, resources, searchable_beyond, spending_limit,
-    undeclared_servers,
+    connect_mcp, forward_events, mcp_servers, offered, resources, spending_limit,
+    undeclared_servers, with_search,
 };
-pub use context::{
-    configured_extension_paths, discover_file_commands, extension_name, extension_paths,
-    load_context, LoadedContext,
-};
-pub(crate) use context::{load_prompts, start_extension_host};
+pub(crate) use context::{load_context, load_prompts};
 use persistence::append_record;
 pub use persistence::{persist, Persistence, PersistenceFlusher};
 

@@ -42,7 +42,7 @@ impl PendingResponse {
 
     pub(super) fn stopped_compaction(&mut self) -> Option<CompactionActivity> {
         let mut activity = self.compaction.take()?;
-        activity.status = CompactionStatus::Stopped { detail: None };
+        activity.status = CompactionStatus::Stopped;
         Some(activity)
     }
 

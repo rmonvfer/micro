@@ -182,8 +182,7 @@ pub enum CommandOutcome {
     /// nothing when there is no leaf, with `draft` in the editor.
     Fork {
         session_id: String,
-        /// The entry chosen: the prompt forked before, or the entry forked at.
-        entry_id: String,
+        /// The last entry the copy keeps, or none when it starts empty.
         leaf: Option<String>,
         draft: Option<String>,
         /// Whether the whole conversation is copied, rather than what came before a prompt.
@@ -515,14 +514,12 @@ impl fmt::Debug for CommandOutcome {
                 .finish(),
             CommandOutcome::Fork {
                 session_id,
-                entry_id,
                 leaf,
                 draft,
                 whole,
             } => formatter
                 .debug_struct("Fork")
                 .field("session_id", session_id)
-                .field("entry_id", entry_id)
                 .field("leaf", leaf)
                 .field("draft", draft)
                 .field("whole", whole)

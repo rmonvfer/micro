@@ -1,13 +1,13 @@
 //! What every request opens with, and the only ways it is allowed to change.
 
 use micro_agent::Agent;
-use micro_agent::Hooks;
 use micro_agent::PrefixControl;
 use micro_agent::Record;
 use micro_testkit::run_agent;
 use micro_testkit::FakeProvider;
 use micro_testkit::FakeTool;
 use micro_testkit::Turn;
+use micro_tools::Tool;
 use micro_types::content_hash;
 use micro_types::EventSource;
 use micro_types::LedgerEvent;
@@ -15,8 +15,10 @@ use micro_types::Message;
 use micro_types::Model;
 use micro_types::PrefixSpan;
 use micro_types::ThinkingLevel;
+use micro_types::ToolDefinition;
 use serde_json::json;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 fn model() -> Model {
     Model {
@@ -177,78 +179,6 @@ async fn a_reloaded_prompt_lands_at_the_next_turn_and_is_recorded_once() {
     );
 }
 
-/// A prompt overridden for one run holds for every turn of that run and no longer: the next run
-/// opens with the settled prompt again, without anyone asking. An extension reading the prompt
-/// while its override waits sees the settled one, so overriding never compounds.
-#[tokio::test]
-async fn an_overridden_prompt_lasts_one_run_and_the_settled_one_returns() {
-    let provider = FakeProvider::builder()
-        .turn(Turn::text("first"))
-        .turn(Turn::text("looking").with_tool_call("call_1", "read", json!({})))
-        .turn(Turn::text("done"))
-        .turn(Turn::text("last"))
-        .build();
-    let (recorder, mut recorded) = tokio::sync::mpsc::unbounded_channel();
-
-    let mut agent = Agent::new(
-        Arc::new(provider.clone()),
-        vec![Arc::new(FakeTool::new("read").returning("contents"))],
-        model(),
-        "test-key",
-    )
-    .with_system_prompt("be brief")
-    .with_prefix_spans(vec![span("be brief", EventSource::SystemPrompt)])
-    .with_recorder(recorder);
-
-    let prefix = agent.prefix_control();
-    run_agent(&mut agent, Message::user("first")).await;
-    drain(&mut recorded);
-    assert_eq!(provider.call(0).system_prompt(), Some("be brief"));
-
-    prefix.override_run(
-        "be brief\n\nthe goal: ship it",
-        vec![
-            span("be brief", EventSource::SystemPrompt),
-            span(
-                "\n\nthe goal: ship it",
-                EventSource::Extension("goal".into()),
-            ),
-        ],
-        "extension",
-    );
-    assert_eq!(
-        prefix.system_prompt(),
-        "be brief",
-        "what is settled is what an extension is shown, never its own stand-in"
-    );
-
-    run_agent(&mut agent, Message::user("second")).await;
-    let overridden = drain(&mut recorded);
-    assert_eq!(
-        provider.call(1).system_prompt(),
-        Some("be brief\n\nthe goal: ship it"),
-    );
-    assert_eq!(
-        provider.call(2).system_prompt(),
-        Some("be brief\n\nthe goal: ship it"),
-        "the override holds for every turn of its run"
-    );
-    let changes = prefix_changes(&overridden);
-    assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].0, "extension");
-
-    run_agent(&mut agent, Message::user("third")).await;
-    let reverted = drain(&mut recorded);
-    assert_eq!(
-        provider.call(3).system_prompt(),
-        Some("be brief"),
-        "a run no one overrides opens with the settled prompt"
-    );
-    let changes = prefix_changes(&reverted);
-    assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].0, "override ended");
-}
-
 /// Narrowing the tools is a change to the head of the request.
 #[tokio::test]
 async fn narrowing_the_tools_lands_at_a_turn_boundary_and_is_recorded() {
@@ -290,15 +220,24 @@ async fn narrowing_the_tools_lands_at_a_turn_boundary_and_is_recorded() {
 #[tokio::test]
 async fn a_change_asked_for_mid_turn_waits_for_the_next_one() {
     struct AsksMidTurn {
-        prefix: PrefixControl,
+        prefix: Arc<OnceLock<PrefixControl>>,
     }
 
     #[async_trait::async_trait]
-    impl Hooks for AsksMidTurn {
-        async fn before_request(&self, context: micro_types::Context) -> micro_types::Context {
-            self.prefix
-                .change("something else entirely", Vec::new(), "extension");
-            context
+    impl Tool for AsksMidTurn {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "read".into(),
+                description: "asks for another prompt while its turn runs".into(),
+                parameters: json!({ "type": "object", "properties": {} }),
+                constrained_sampling: None,
+            }
+        }
+
+        async fn execute(&self, _arguments: &serde_json::Value) -> Result<String, String> {
+            let prefix = self.prefix.get().ok_or("no prefix to change")?;
+            prefix.change("something else entirely", Vec::new(), "reload");
+            Ok("contents".into())
         }
     }
 
@@ -308,16 +247,18 @@ async fn a_change_asked_for_mid_turn_waits_for_the_next_one() {
         .build();
     let (recorder, mut recorded) = tokio::sync::mpsc::unbounded_channel();
 
-    let agent = Agent::new(
+    let prefix = Arc::new(OnceLock::new());
+    let mut agent = Agent::new(
         Arc::new(provider.clone()),
-        vec![Arc::new(FakeTool::new("read").returning("contents"))],
+        vec![Arc::new(AsksMidTurn {
+            prefix: Arc::clone(&prefix),
+        })],
         model(),
         "test-key",
     )
     .with_system_prompt("be brief")
     .with_recorder(recorder);
-    let prefix = agent.prefix_control();
-    let mut agent = agent.with_hooks(Arc::new(AsksMidTurn { prefix }));
+    assert!(prefix.set(agent.prefix_control()).is_ok());
 
     run_agent(&mut agent, Message::user("go")).await;
     let events = drain(&mut recorded);
@@ -325,7 +266,7 @@ async fn a_change_asked_for_mid_turn_waits_for_the_next_one() {
     assert_eq!(
         provider.call(0).system_prompt(),
         Some("be brief"),
-        "the request that was being assembled is not the one that changed"
+        "the turn that was running is not the one that changed"
     );
     assert_eq!(
         provider.call(1).system_prompt(),
@@ -334,7 +275,7 @@ async fn a_change_asked_for_mid_turn_waits_for_the_next_one() {
     );
     let changes = prefix_changes(&events);
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].0, "extension");
+    assert_eq!(changes[0].0, "reload");
 }
 
 /// A conversation that arrives holding an unanswered tool call is repaired where it arrives.

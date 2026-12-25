@@ -935,7 +935,7 @@ impl Thread {
                 };
                 if matches!(
                     activity.status,
-                    CompactionStatus::Stopped { .. } | CompactionStatus::Failed { .. }
+                    CompactionStatus::Stopped | CompactionStatus::Failed { .. }
                 ) {
                     self.follow_ups.paused = true;
                 }

@@ -134,7 +134,6 @@ struct Exchange {
     retry: Option<AgentEvent>,
     provider_retry: Option<AgentEvent>,
     compaction: Option<AgentEvent>,
-    declines: Vec<AgentEvent>,
     after_turn_start: bool,
     synthetic_summary: bool,
 }
@@ -152,7 +151,6 @@ impl Exchange {
                 self.assistant = Some(assistant);
                 self.blocks.clear();
                 self.tools.clear();
-                self.declines.clear();
                 self.compaction = None;
                 self.provider_retry = None;
                 self.retry = None;
@@ -231,9 +229,6 @@ impl Exchange {
                 }
             }
             AgentEvent::Compaction { .. } => self.compaction = Some(event),
-            AgentEvent::ToolDeclined { .. } if self.declines.len() < MAX_OPEN_TOOLS => {
-                self.declines.push(event);
-            }
             AgentEvent::Retry { .. } => self.retry = Some(event),
             AgentEvent::ProviderRetry { .. } => self.provider_retry = Some(event),
             _ => return false,
@@ -270,7 +265,6 @@ impl Exchange {
             events.push(start.clone());
             events.extend(latest.iter().cloned());
         }
-        events.extend(self.declines.iter().cloned());
         ChildLiveSnapshot {
             completed_messages: self.completed,
             messages: self.messages.iter().cloned().collect(),

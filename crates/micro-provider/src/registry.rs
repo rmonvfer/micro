@@ -69,8 +69,7 @@ pub fn client_for(api: WireApi, provider: &str) -> Arc<dyn Provider> {
         WireApi::OpenrouterImages
         | WireApi::OpenrouterImageGenerations
         | WireApi::TypesafeSystemOne
-        | WireApi::CloudflareWorkersAiSystemOne
-        | WireApi::Virtual => Arc::new(NotForChat {
+        | WireApi::CloudflareWorkersAiSystemOne => Arc::new(NotForChat {
             provider: provider.to_string(),
             api,
         }),
@@ -96,11 +95,8 @@ impl Provider for NotForChat {
         _api_key: String,
     ) -> tokio::sync::mpsc::UnboundedReceiver<micro_types::StreamEvent> {
         let qualified = format!("{}/{}", model.provider, model.id);
-        crate::error_stream(match (self.api, self.api.model_type()) {
-            (WireApi::Virtual, _) => format!(
-                "{qualified} is a virtual model, and the extension that routes it is not loaded"
-            ),
-            (_, micro_models::ModelType::Image) => {
+        crate::error_stream(match self.api.model_type() {
+            micro_models::ModelType::Image => {
                 format!("{qualified} is an image model, not a chat model")
             }
             _ => format!("{qualified} is a classifier model, not a chat model"),

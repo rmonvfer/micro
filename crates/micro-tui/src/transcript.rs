@@ -451,7 +451,6 @@ impl Transcript {
             | AgentEvent::AgentSettled
             | AgentEvent::ChildAgent { .. }
             | AgentEvent::Compaction { .. }
-            | AgentEvent::ToolDeclined { .. }
             | AgentEvent::ProviderRetry { .. } => {}
             AgentEvent::AgentEnd { .. } => self.close(),
         }

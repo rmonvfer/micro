@@ -29,15 +29,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.0"
       - name: Test workspace
         run: cargo test --workspace
-      - name: Test UI runtime reconciler
-        run: bun test crates/micro-extensions/host/ui-runtime/reconciler.test.tsx
-      - name: Test extension compatibility
-        run: cargo test -p micro-cli --test extension_compatibility -- --ignored --nocapture
   sandbox:
     runs-on: macos-latest
     steps:

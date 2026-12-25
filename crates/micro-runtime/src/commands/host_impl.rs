@@ -83,43 +83,7 @@ impl Commands for CliCommands {
         }
     }
 
-    async fn before_bash(
-        &mut self,
-        command: &str,
-        exclude_from_context: bool,
-        cwd: &str,
-    ) -> Option<BashRun> {
-        let answers = crate::extensions::consult(
-            self.extensions.as_ref(),
-            "user_bash",
-            serde_json::json!({
-                "command": command,
-                "excludeFromContext": exclude_from_context,
-                "cwd": cwd,
-            }),
-        )
-        .await;
-
-        if let Some(overridden) = answers.iter().find_map(|answer| {
-            let result = answer.get("result")?;
-            let output = result
-                .get("output")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let failed = result
-                .get("cancelled")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false)
-                || result
-                    .get("exitCode")
-                    .and_then(serde_json::Value::as_i64)
-                    .is_some_and(|code| code != 0);
-            Some(BashRun { output, failed })
-        }) {
-            return Some(overridden);
-        }
-
+    async fn before_bash(&mut self, command: &str, cwd: &str) -> Option<BashRun> {
         // Route `!` shell escapes through the active session sandbox policy rather than raw `sh -c`.
         let wrapped = self.sandbox.sandbox().wrap(
             "sh",
@@ -234,9 +198,6 @@ impl Commands for CliCommands {
         if let Some(outcome) = self.skill_command(line).await {
             return Some(outcome);
         }
-        if let Some(outcome) = self.extension_command(line).await {
-            return Some(outcome);
-        }
 
         micro_commands::dispatch(line, &self.context(state)).await
     }
@@ -245,14 +206,10 @@ impl Commands for CliCommands {
         match outcome {
             CommandOutcome::Fork {
                 session_id,
-                entry_id,
                 leaf,
                 draft,
                 whole,
-            } => {
-                self.fork(&session_id, &entry_id, leaf.as_deref(), draft, whole)
-                    .await
-            }
+            } => self.fork(&session_id, leaf.as_deref(), draft, whole).await,
 
             CommandOutcome::Branch { entry_id } => self.branch(&entry_id).await,
 

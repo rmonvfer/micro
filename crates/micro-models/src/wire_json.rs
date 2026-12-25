@@ -1,4 +1,3 @@
-use crate::Catalog;
 use crate::Modality;
 use crate::ModelDef;
 use crate::ModelType;
@@ -6,7 +5,7 @@ use crate::WireApi;
 use serde_json::json;
 use serde_json::Value;
 
-/// The pi-ai `Api` id a wire protocol is named by.
+/// The id a wire protocol is named by.
 pub fn wire_api_name(api: WireApi) -> &'static str {
     match api {
         WireApi::AnthropicMessages => "anthropic-messages",
@@ -19,7 +18,6 @@ pub fn wire_api_name(api: WireApi) -> &'static str {
         WireApi::OpenrouterImageGenerations => "openrouter-image-generations",
         WireApi::TypesafeSystemOne => "typesafe-system-one",
         WireApi::CloudflareWorkersAiSystemOne => "cloudflare-workers-ai-system-one",
-        WireApi::Virtual => "virtual",
     }
 }
 
@@ -33,7 +31,7 @@ pub fn modality_name(modality: Modality) -> &'static str {
     }
 }
 
-/// One model, in the shape pi-ai's own catalog entries take.
+/// One model, as a script reads it.
 pub fn model_json(def: &ModelDef) -> Value {
     let mut described = json!({
         "id": def.id,
@@ -52,7 +50,7 @@ pub fn model_json(def: &ModelDef) -> Value {
             "cacheWrite": def.cost.cache_write,
         },
     });
-    // Chat is the default type, so chat entries leave `type` out as pi-ai's own do.
+    // Chat is the default type, so chat entries leave `type` out.
     if def.kind() != ModelType::Chat {
         described["type"] = json!(def.kind().as_str());
     }
@@ -67,21 +65,13 @@ pub fn model_json(def: &ModelDef) -> Value {
     described
 }
 
-pub fn catalog_json(catalog: &Catalog, provider: Option<&str>) -> Value {
-    let providers: Vec<&str> = catalog.providers();
-    let models: Vec<Value> = match provider {
-        Some(provider) => catalog.by_provider(provider).map(model_json).collect(),
-        None => catalog.models().iter().map(model_json).collect(),
-    };
-    json!({ "models": models, "providers": providers })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Catalog;
 
-    /// An image model says what it is and what it returns; a chat model is described as pi-ai
-    /// describes one, without a type.
+    /// An image model says what it is and what it returns; a chat model is described
+    /// without a type.
     #[test]
     fn a_typed_model_names_its_type() {
         let catalog = Catalog::from_json(

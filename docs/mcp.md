@@ -48,8 +48,6 @@ Connecting to an HTTP server is retried twice after a network failure or a trans
 
 Server names may use letters, digits, `_`, and `-`. Tools are named `mcp__<server>__<tool>`, with every other character, including `-`, written as `_`. Tools of one server whose names then collide all get a hash suffix, and server names that differ only in `-` and `_` are rejected. An invalid entry is reported and skipped; the other servers still connect.
 
-Extensions can add servers for the session with [`micro.registerMcpServer()`](extensions.md#add-mcp-servers); they appear in `/mcp` with the `extension` scope.
-
 Use `"protocol": "2026-07-28"` on a server to select stateless MCP discovery and tool calls. Without that field, Micro tries the initialized protocol first and falls back when the server rejects the initialize method.
 
 Servers that advertise resources provide tools to list resources and URI templates and to read a URI. List results include the next cursor when the server paginates.
@@ -119,7 +117,7 @@ OAuth applies to HTTP servers without an `Authorization` header or `auth`. The `
 { "mcpServers": { "hosted": { "url": "https://mcp.example.com/mcp", "auth": { "provider": "openai" } } } }
 ```
 
-The global `mcp.json` and extensions you install may use it; a project's `mcp.json` and the extensions a project keeps in `.micro/extensions` may not, so a repository cannot choose where your credential goes. The URL must use https except on loopback.
+The global `mcp.json` may use it; a project's `mcp.json` may not, so a repository cannot choose where your credential goes. The URL must use https except on loopback.
 
 ## Manage servers
 

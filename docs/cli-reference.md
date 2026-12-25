@@ -48,8 +48,6 @@ Use `@path` to attach a text or image file to the first prompt. Piped stdin is p
 | `-x`, `--exclude-tools <NAMES>` | Comma-separated denylist of tools.                            |
 | `--skill <PATH>`                | Load an additional skill file or directory. Repeatable.       |
 | `-s`, `--no-skills`             | Disable skill discovery.                                      |
-| `-e`, `--extension <PATH>`      | Load an additional extension. Repeatable.                     |
-| `--no-extensions`               | Disable extension loading.                                    |
 | `--prompt-template <PATH>`      | Load an additional prompt template file or directory.         |
 | `--no-prompt-templates`         | Disable prompt-template discovery.                            |
 | `--no-context-files`            | Ignore `AGENTS.md`, `CLAUDE.md`, and other instruction files. |
@@ -104,16 +102,6 @@ micro update
 ```
 
 Updates are available only for installations created by the release installer. See [Getting started](getting-started.md) for automatic-update controls.
-
-### Extensions
-
-```bash
-micro install [-l|--local] <SOURCE>
-micro remove [-l|--local] <SOURCE>
-micro list
-```
-
-Sources may be npm packages, Git repositories, or local paths. See [Extensions](extensions.md).
 
 ### MCP servers
 
@@ -190,4 +178,4 @@ Type `/help` in the interface for the list from the installed version.
 | `/new`, `/clear`                | Start a fresh conversation.                                                     |
 | `/quit`                         | Exit micro.                                                                     |
 
-Extensions and prompt templates may add more commands.
+Prompt templates and skills may add more commands.

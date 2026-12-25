@@ -1067,7 +1067,7 @@ impl App {
     pub fn apply_event(&mut self, event: AgentEvent) {
         let answers_before = self.answers;
         self.transcript.apply(&event);
-        if let AgentEvent::MessageEnd { .. } = &event {
+        if matches!(event, AgentEvent::MessageEnd { .. }) {
             self.answers = self.answers.saturating_add(1);
             self.report_cache_miss(answers_before);
         }

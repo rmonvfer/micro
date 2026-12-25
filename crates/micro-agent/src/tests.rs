@@ -192,33 +192,6 @@ fn updated_direct_tools_replace_initial_definitions_and_calls() {
     assert!(agent.tool_definitions().is_empty());
 }
 
-/// A tool whose provider is gone is gone: the model stops being told about it, and it can no
-/// longer be found by name either.
-#[test]
-fn a_removed_tool_is_neither_offered_nor_findable() {
-    let mut agent = Agent::new(
-        Arc::new(NoProvider),
-        vec![
-            Arc::new(NamedTool("read")),
-            Arc::new(NamedTool("from-an-extension")),
-        ],
-        Model::anthropic("test-model"),
-        "test-key",
-    );
-    assert_eq!(agent.tool_definitions().len(), 2);
-
-    agent.remove_tools(&["from-an-extension".to_string()]);
-
-    let offered: Vec<String> = agent
-        .tool_definitions()
-        .into_iter()
-        .map(|definition| definition.name)
-        .collect();
-    assert_eq!(offered, vec!["read".to_string()]);
-    assert!(agent.find_tool("from-an-extension").is_none());
-    assert!(agent.find_tool("read").is_some());
-}
-
 struct NoProvider;
 
 impl Provider for NoProvider {
@@ -493,7 +466,6 @@ fn warm_request(
             ..ModelCost::default()
         },
         recorder: Some(recorder),
-        hooks: None,
     }
 }
 
@@ -615,16 +587,6 @@ async fn a_changed_section_joins_the_conversation_and_the_system_prompt_stays() 
     );
 }
 
-struct Refusing;
-
-#[async_trait::async_trait]
-impl Hooks for Refusing {
-    async fn cache_warming_decision(&self, decision: &WarmingDecision) -> Option<WarmingAction> {
-        assert!(decision.warm, "micro would have warmed: {decision:?}");
-        Some(WarmingAction::Stop)
-    }
-}
-
 #[tokio::test]
 async fn a_refresh_is_announced_and_the_status_follows_it() {
     let provider = RecordingProvider::new("anthropic");
@@ -650,34 +612,11 @@ async fn a_refresh_is_announced_and_the_status_follows_it() {
     tokio::time::sleep(Duration::from_millis(1_400)).await;
     let notices = notices.lock().unwrap().clone();
     assert_eq!(notices.len(), 1);
-    assert!(!notices[0].extension_override);
 
     warmer.stop("model changed");
     assert_eq!(
         format_warming_status(&watch.status(), std::time::SystemTime::now()),
         "Inactive (model changed)"
-    );
-}
-
-#[tokio::test]
-async fn an_extension_can_stop_a_refresh_micro_would_send() {
-    let provider = RecordingProvider::new("anthropic");
-    let (recorder, _recorded) = tokio::sync::mpsc::unbounded_channel();
-    let mut warmer = warming::Warmer::default();
-    let _running = warmer.run_started();
-    let mut request = warm_request(&provider, recorder);
-    request.hooks = Some(Arc::new(Refusing));
-    warmer.start(&short_lived(CacheWarmingMode::Streaming), request);
-
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    assert!(provider.calls().is_empty(), "the extension stopped it");
-    let status = warmer.watch().status();
-    assert_eq!(status.state, WarmingState::Inactive);
-    assert!(status.extension_override);
-    let line = format_warming_status(&status, std::time::SystemTime::now());
-    assert!(
-        line.starts_with("Stopped (extension override, 100% continuation"),
-        "{line}"
     );
 }
 

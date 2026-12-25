@@ -27,16 +27,9 @@ fn offered(context: &CommandContext<'_>) -> Vec<ModelDef> {
         .collect()
 }
 
-/// Whether a model can be used as things stand: its provider is signed in or, for a virtual model
-/// listed under a provider of its own, there is nothing to sign in to.
+/// Whether a model can be used as things stand: its provider is signed in.
 fn reachable(context: &CommandContext<'_>, model: &ModelDef) -> bool {
-    if context.auth.status_of(&model.provider).is_authenticated() {
-        return true;
-    }
-    model.api == micro_models::WireApi::Virtual
-        && !context.catalog.models().iter().any(|other| {
-            other.provider == model.provider && other.api != micro_models::WireApi::Virtual
-        })
+    context.auth.status_of(&model.provider).is_authenticated()
 }
 
 /// What is said about the ones left out.

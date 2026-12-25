@@ -1,10 +1,8 @@
 //! Calls a tool makes to other tools while it runs, such as those of a `codemode` script. Each
-//! one goes through the same checks as a call the model made, is reported with the id of the call
-//! that made it, and is recorded on that call's result.
+//! one is reported with the id of the call that made it, and is recorded on that call's result.
 
 use crate::events::Fan;
 use crate::tools::run_tool_with_progress;
-use crate::tools::EvaluatedDecision;
 use crate::Agent;
 use async_trait::async_trait;
 use micro_tools::CallableTool;
@@ -63,37 +61,23 @@ impl Recorder {
             self.complete = false;
             return None;
         }
-        self.calls.push(NestedToolCall {
-            id: id.to_string(),
-            name: name.to_string(),
-            status: NestedCallStatus::Unfinished,
-            arguments: None,
-            arguments_bytes: None,
-            duration_ms: None,
-            error: None,
-        });
-        self.started.push(Instant::now());
-        let index = Some(self.calls.len() - 1);
-        self.set_arguments(index, arguments);
-        index
-    }
-
-    fn set_arguments(&mut self, index: Option<usize>, arguments: &Value) {
-        let Some(index) = index else {
-            return;
-        };
-        let call = &mut self.calls[index];
-        if let Some(previous) = &call.arguments {
-            self.argument_bytes -= previous.to_string().len();
-        }
         let bytes = arguments.to_string().len();
         let keep = bytes <= MAX_ARGUMENT_BYTES_PER_CALL
             && self.argument_bytes + bytes <= MAX_ARGUMENT_BYTES_TOTAL;
         if keep {
             self.argument_bytes += bytes;
         }
-        call.arguments = keep.then(|| arguments.clone());
-        call.arguments_bytes = (!keep).then_some(bytes);
+        self.calls.push(NestedToolCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            status: NestedCallStatus::Unfinished,
+            arguments: keep.then(|| arguments.clone()),
+            arguments_bytes: (!keep).then_some(bytes),
+            duration_ms: None,
+            error: None,
+        });
+        self.started.push(Instant::now());
+        Some(self.calls.len() - 1)
     }
 
     fn finish(&mut self, index: Option<usize>, output: &ToolOutput) {
@@ -178,7 +162,7 @@ impl<'a> NestedScope<'a> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Run the call once the hooks have let it through.
+    /// Run the call, waiting its turn when the tool runs alone.
     async fn run(
         &self,
         tool: Arc<dyn Tool>,
@@ -250,50 +234,21 @@ impl ToolCaller for NestedScope<'_> {
             arguments: arguments.clone(),
         });
 
-        let raw_output = match self
-            .agent
-            .evaluate_tool_decision(&id, name, &arguments)
-            .await
-        {
-            EvaluatedDecision::Denied { reason, .. } => {
-                self.agent.decline_tool(
-                    micro_types::ToolDecline {
-                        id: id.clone(),
-                        parent_id: Some(self.parent_id.clone()),
-                        reason: reason.clone(),
-                    },
-                    self.events,
-                );
-                ToolOutput::error(reason)
-            }
-            EvaluatedDecision::Allowed { rewritten } => {
-                let arguments = match rewritten {
-                    Some(replacement) => {
-                        self.recorder().set_arguments(recorded, &replacement);
-                        replacement
-                    }
-                    None => arguments,
-                };
-                match self.agent.find_callable(name) {
-                    Some(tool) => self.run(tool, &id, name, &arguments).await,
-                    None => ToolOutput::error(format!(
-                        "tool not found: {name}. Only tools listed as callable can be called \
-                         from another tool."
-                    )),
-                }
-            }
+        let output = match self.agent.find_callable(name) {
+            Some(tool) => self.run(tool, &id, name, &arguments).await,
+            None => ToolOutput::error(format!(
+                "tool not found: {name}. Only tools listed as callable can be called \
+                 from another tool."
+            )),
         };
-
-        let (output, rewritten) = self.agent.apply_after_tool(&id, name, raw_output).await;
-        let is_error = output.is_error;
 
         self.recorder().finish(recorded, &output);
         self.events.send(AgentEvent::NestedToolEnd {
             parent_id: self.parent_id.clone(),
             id: id.clone(),
             name: name.to_string(),
-            output: rewritten,
-            is_error,
+            output: output.text_content(),
+            is_error: output.is_error,
         });
         NestedOutcome { id, output }
     }
@@ -344,21 +299,6 @@ mod tests {
         let record = record.unwrap();
         assert!(!record.complete);
         assert_eq!(record.calls[0].status, NestedCallStatus::Unfinished);
-    }
-
-    #[test]
-    fn rewritten_arguments_replace_the_original_record() {
-        let mut recorder = Recorder::new();
-        let original = json!({"path": "x".repeat(MAX_ARGUMENT_BYTES_PER_CALL)});
-        let index = recorder.start("a/1", "read", &original);
-        let replacement = json!({"path": "README.md"});
-        recorder.set_arguments(index, &replacement);
-        recorder.finish(index, &ToolOutput::text("ok"));
-
-        let record = recorder.take().0.unwrap();
-        assert!(record.complete);
-        assert_eq!(record.calls[0].arguments, Some(replacement));
-        assert_eq!(record.calls[0].arguments_bytes, None);
     }
 
     #[test]

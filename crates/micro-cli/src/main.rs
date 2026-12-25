@@ -827,11 +827,9 @@ async fn run(mut cli: Cli) -> Result<()> {
     let resources = runtime::Resources {
         skills: cli.skills.clone(),
         no_skills: cli.no_skills,
-        no_extensions: true,
         prompt_templates: cli.prompt_templates.clone(),
         no_prompt_templates: cli.no_prompt_templates,
         no_context_files: cli.no_context_files,
-        ..Default::default()
     };
     let thinking = cli.thinking.unwrap_or(settings.thinking);
     let selection = Selection {
@@ -868,7 +866,6 @@ async fn run(mut cli: Cli) -> Result<()> {
         },
         session_id: cli.session_id.clone(),
         name: cli.name.clone(),
-        hosts: None,
     };
 
     let mode = match (cli.rpc, cli.print, cli.json) {
@@ -894,7 +891,6 @@ async fn run(mut cli: Cli) -> Result<()> {
         &opening,
         &settings,
         trusted,
-        has_ui,
         mode,
         confined.clone(),
         asker.as_ref().map(|asker| {

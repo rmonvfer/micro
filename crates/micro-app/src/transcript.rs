@@ -533,7 +533,7 @@ impl Transcript {
             if let Entry::CompactionActivity(activity) = entry
                 && matches!(activity.status, CompactionStatus::Running)
             {
-                activity.status = CompactionStatus::Stopped { detail: None };
+                activity.status = CompactionStatus::Stopped;
             }
         }
     }
@@ -586,7 +586,6 @@ impl Transcript {
                     matches!(activity.status, CompactionStatus::Completed { .. });
                 self.compaction_activity(activity);
             }
-            AgentEvent::ToolDeclined { decline } => self.decline_tool(&decline),
             AgentEvent::MessageStart { message }
                 if awaiting_summary && micro_context::is_summary(&message) => {}
             AgentEvent::MessageStart { message } => match message {
@@ -1200,7 +1199,7 @@ mod tests {
             activity: activity.clone(),
         });
         transcript.interrupted(Some(3));
-        activity.status = CompactionStatus::Stopped { detail: None };
+        activity.status = CompactionStatus::Stopped;
         assert_eq!(transcript.entries[1], Entry::CompactionActivity(activity));
     }
 

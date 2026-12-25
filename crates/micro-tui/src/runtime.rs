@@ -444,7 +444,7 @@ async fn run_bash(
     let overridden = match commands {
         Some(commands) => {
             commands
-                .before_bash(command, !shared, &app.workspace.display().to_string())
+                .before_bash(command, &app.workspace.display().to_string())
                 .await
         }
         None => None,

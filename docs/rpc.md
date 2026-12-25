@@ -133,11 +133,11 @@ RPC `bash` uses the active session sandbox. Under the default `workspace-write` 
 
 `set_model` and `cycle_model` rebuild the provider client, credentials, context limits, summarizer, and budget pricing. A session can switch between providers without restarting the RPC process.
 
-If `get_entries.since` is unknown, the command returns an empty list. `get_commands` includes commands supplied by discovered skills and prompt templates, but not extension-registered commands.
+If `get_entries.since` is unknown, the command returns an empty list. `get_commands` includes commands supplied by discovered skills and prompt templates.
 
 ## Project trust
 
-RPC mode cannot ask an interactive trust question. Use a saved decision, `--approve`, or `--no-approve` when the project contains `.micro/` resources. The command sandbox applies to model-invoked tools, brokered extension commands, and RPC `bash`.
+RPC mode cannot ask an interactive trust question. Use a saved decision, `--approve`, or `--no-approve` when the project contains `.micro/` resources. The command sandbox applies to model-invoked tools and RPC `bash`.
 
 ## Minimal client
 

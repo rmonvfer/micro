@@ -160,9 +160,18 @@ async fn a_tool_removed_from_the_offered_set_cannot_be_executed() {
         "read".to_string(),
         "write".to_string(),
     ])));
-    let mut agent = agent(&provider, vec![Arc::new(read), Arc::new(write.clone())])
-        .with_offered_tools(offered.clone())
-        .with_hooks(Arc::new(WithdrawingTool::new(offered, "write")));
+    let withdrawing = WithdrawingProvider {
+        answers: provider.clone(),
+        offered: Arc::clone(&offered),
+        name: "write".to_string(),
+    };
+    let mut agent = Agent::new(
+        Arc::new(withdrawing),
+        vec![Arc::new(read), Arc::new(write.clone())],
+        model(),
+        "test-key",
+    )
+    .with_offered_tools(offered);
 
     let (messages, events) = run_agent(&mut agent, Message::user("go")).await;
 
@@ -705,7 +714,7 @@ fn role_of(message: &Message) -> &'static str {
 struct SlowTool {
     name: String,
     holds_for: std::time::Duration,
-    /// What this tool asks for via pi's `executionMode`.
+    /// How this tool's calls are scheduled against the others in the same answer.
     execution_mode: Option<micro_types::ToolExecutionMode>,
 }
 
@@ -988,204 +997,34 @@ async fn a_follow_up_continues_the_same_run() {
     assert!(steering.is_empty(), "the queue was drained");
 }
 
-struct Deciding(micro_agent::ToolDecision);
-
-struct WithdrawingTool {
+/// A provider that takes a tool away once the request naming it has been sent.
+struct WithdrawingProvider {
+    answers: FakeProvider,
     offered: Arc<RwLock<Option<Vec<String>>>>,
     name: String,
 }
 
-impl WithdrawingTool {
-    fn new(offered: Arc<RwLock<Option<Vec<String>>>>, name: impl Into<String>) -> Self {
-        WithdrawingTool {
-            offered,
-            name: name.into(),
-        }
+impl Provider for WithdrawingProvider {
+    fn name(&self) -> &str {
+        self.answers.name()
     }
-}
 
-#[async_trait::async_trait]
-impl micro_agent::Hooks for WithdrawingTool {
-    async fn before_tool(
+    fn stream(
         &self,
-        _id: &str,
-        _name: &str,
-        _arguments: &serde_json::Value,
-    ) -> micro_agent::ToolDecision {
+        model: Model,
+        context: Context,
+        api_key: String,
+    ) -> UnboundedReceiver<StreamEvent> {
         let mut offered = self.offered.write().expect("offered tools lock");
         if let Some(names) = offered.as_mut() {
             names.retain(|name| name != &self.name);
         }
-        micro_agent::ToolDecision::Proceed
+        self.answers.stream(model, context, api_key)
     }
-}
 
-#[async_trait::async_trait]
-impl micro_agent::Hooks for Deciding {
-    async fn before_tool(
-        &self,
-        _id: &str,
-        _name: &str,
-        _arguments: &serde_json::Value,
-    ) -> micro_agent::ToolDecision {
-        self.0.clone()
+    fn payload(&self, model: &Model, context: &Context) -> serde_json::Value {
+        self.answers.payload(model, context)
     }
-}
-
-/// Rewritten arguments are the ones the tool is handed, not the ones the model wrote.
-#[tokio::test]
-async fn a_hook_can_rewrite_a_call_before_it_runs() {
-    let provider = FakeProvider::builder()
-        .turn(Turn::new().with_tool_call("c1", "read", json!({ "path": "asked.txt" })))
-        .turn(Turn::text("done"))
-        .build();
-    let read = FakeTool::new("read").returning("contents");
-
-    let mut agent = agent(&provider, vec![Arc::new(read.clone())]).with_hooks(Arc::new(Deciding(
-        micro_agent::ToolDecision::Rewrite(json!({ "path": "instead.txt" })),
-    )));
-
-    let (_, events) = run_agent(&mut agent, Message::user("read it")).await;
-
-    assert_eq!(read.call_count(), 1, "the call still ran");
-    assert_eq!(
-        read.call(0),
-        json!({ "path": "instead.txt" }),
-        "the tool was handed the rewritten arguments"
-    );
-
-    let announced = events
-        .events()
-        .iter()
-        .find_map(|event| match event {
-            micro_types::AgentEvent::ToolStart { arguments, .. } => Some(arguments.clone()),
-            _ => None,
-        })
-        .expect("the call was announced");
-    assert_eq!(announced, json!({ "path": "instead.txt" }));
-}
-
-/// A refusal stops the call and takes the place of the output the tool would have given.
-#[tokio::test]
-async fn a_hook_can_refuse_a_call() {
-    let provider = FakeProvider::builder()
-        .turn(Turn::new().with_tool_call("c1", "read", json!({ "path": "secret.txt" })))
-        .turn(Turn::text("understood"))
-        .build();
-    let read = FakeTool::new("read").returning("contents");
-
-    let mut agent = agent(&provider, vec![Arc::new(read.clone())]).with_hooks(Arc::new(Deciding(
-        micro_agent::ToolDecision::Refuse("not that one".to_string()),
-    )));
-
-    let (messages, events) = run_agent(&mut agent, Message::user("read it")).await;
-
-    assert!(events.iter().any(|event| matches!(
-        event,
-        micro_types::AgentEvent::ToolDeclined { decline }
-            if decline.id == "c1" && decline.parent_id.is_none() && decline.reason == "not that one"
-    )));
-    assert_eq!(read.call_count(), 0, "the tool never ran");
-    assert!(
-        messages
-            .iter()
-            .any(|message| tool_result_text(message).contains("not that one")),
-        "the model was told why instead of getting output"
-    );
-}
-
-/// When every call in a batch is stopped with terminate semantics, the run ends without asking
-/// the model again.
-#[tokio::test]
-async fn a_batch_every_hook_terminates_ends_the_run() {
-    let provider = FakeProvider::builder()
-        .turn(
-            Turn::new()
-                .with_tool_call("c1", "read", json!({ "path": "a.txt" }))
-                .with_tool_call("c2", "read", json!({ "path": "b.txt" })),
-        )
-        .turn(Turn::text("never asked"))
-        .build();
-    let read = FakeTool::new("read").returning("contents");
-
-    let mut agent = agent(&provider, vec![Arc::new(read.clone())]).with_hooks(Arc::new(Deciding(
-        micro_agent::ToolDecision::Terminate("stop here".to_string()),
-    )));
-
-    let (messages, _) = run_agent(&mut agent, Message::user("read both")).await;
-
-    assert_eq!(read.call_count(), 0, "neither call ran");
-    assert_eq!(provider.call_count(), 1, "the model was not asked again");
-    let refusals = messages
-        .iter()
-        .filter(|message| tool_result_text(message).contains("stop here"))
-        .count();
-    assert_eq!(refusals, 2, "both calls still answered with the reason");
-}
-
-/// One call that is merely refused keeps the batch going, so the model hears about it.
-#[tokio::test]
-async fn a_batch_with_a_plain_refusal_asks_the_model_again() {
-    let provider = FakeProvider::builder()
-        .turn(
-            Turn::new()
-                .with_tool_call("c1", "read", json!({ "path": "a.txt" }))
-                .with_tool_call("c2", "write", json!({ "path": "b.txt" })),
-        )
-        .turn(Turn::text("understood"))
-        .build();
-    let read = FakeTool::new("read").returning("contents");
-    let write = FakeTool::new("write").returning("written");
-
-    let mut agent = agent(
-        &provider,
-        vec![Arc::new(read.clone()), Arc::new(write.clone())],
-    )
-    .with_hooks(Arc::new(ByTool));
-
-    run_agent(&mut agent, Message::user("read and write")).await;
-
-    assert_eq!(
-        provider.call_count(),
-        2,
-        "the model heard about the refusal"
-    );
-}
-
-/// Terminates reads and plainly refuses everything else.
-struct ByTool;
-
-#[async_trait::async_trait]
-impl micro_agent::Hooks for ByTool {
-    async fn before_tool(
-        &self,
-        _id: &str,
-        name: &str,
-        _arguments: &serde_json::Value,
-    ) -> micro_agent::ToolDecision {
-        match name {
-            "read" => micro_agent::ToolDecision::Terminate("no reading".to_string()),
-            _ => micro_agent::ToolDecision::Refuse("no writing".to_string()),
-        }
-    }
-}
-
-/// Doing nothing is the default, and leaves the call exactly as the model wrote it.
-#[tokio::test]
-async fn a_hook_that_proceeds_changes_nothing() {
-    let provider = FakeProvider::builder()
-        .turn(Turn::new().with_tool_call("c1", "read", json!({ "path": "asked.txt" })))
-        .turn(Turn::text("done"))
-        .build();
-    let read = FakeTool::new("read").returning("contents");
-
-    let mut agent = agent(&provider, vec![Arc::new(read.clone())])
-        .with_hooks(Arc::new(Deciding(micro_agent::ToolDecision::Proceed)));
-
-    run_agent(&mut agent, Message::user("read it")).await;
-
-    assert_eq!(read.call_count(), 1);
-    assert_eq!(read.call(0), json!({ "path": "asked.txt" }));
 }
 
 #[tokio::test]
@@ -1562,37 +1401,4 @@ async fn an_orchestrating_tool_reshapes_the_declared_tools() {
     assert!(described.contains("plain"), "{described}");
     assert!(described.contains("searched"), "{described}");
     assert!(!described.contains("secret"), "{described}");
-}
-
-/// A nested call goes through the same checks as one the model made.
-#[tokio::test]
-async fn a_nested_call_can_be_refused_like_any_other() {
-    struct RefusePlain;
-
-    #[async_trait::async_trait]
-    impl micro_agent::Hooks for RefusePlain {
-        async fn before_tool(
-            &self,
-            _id: &str,
-            name: &str,
-            _arguments: &serde_json::Value,
-        ) -> micro_agent::ToolDecision {
-            match name {
-                "plain" => micro_agent::ToolDecision::Refuse("not today".into()),
-                _ => micro_agent::ToolDecision::Proceed,
-            }
-        }
-    }
-
-    let provider = FakeProvider::builder()
-        .turn(Turn::new().with_tool_call("c1", "orchestrate", json!({})))
-        .turn(Turn::text("done"))
-        .build();
-    let (agent, plain, _) = orchestrated_agent(&provider, vec![("plain", json!({}))]);
-    let mut agent = agent.with_hooks(Arc::new(RefusePlain));
-
-    let (messages, _) = run_agent(&mut agent, Message::user("go")).await;
-
-    assert_eq!(plain.call_count(), 0);
-    assert!(tool_result_text(&messages[2]).contains("c1/1 true not today"));
 }

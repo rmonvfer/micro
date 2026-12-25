@@ -665,3 +665,22 @@ fn layering_prefers_the_nearest_source() {
     assert_eq!(layered(None, None, Some(3)), Some(3));
     assert_eq!(layered::<u8>(None, None, None), None);
 }
+
+#[test]
+fn a_config_that_lists_extensions_still_loads() {
+    let path = scratch("extensions-key").join("config.json");
+    fs::write(
+        &path,
+        r#"{"model": "anthropic/claude-opus-5", "extensions": ["./x.ts"], "budget": 2.5}"#,
+    )
+    .unwrap();
+
+    let config = Config::load_from(&path).unwrap();
+    assert_eq!(config.extra["extensions"], serde_json::json!(["./x.ts"]));
+
+    config.save_to(&path).unwrap();
+    let saved = Config::load_from(&path).unwrap();
+    assert_eq!(saved, config);
+    assert_eq!(saved.model.as_deref(), Some("anthropic/claude-opus-5"));
+    assert_eq!(saved.budget, Some(2.5));
+}

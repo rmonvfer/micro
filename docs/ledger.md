@@ -42,7 +42,7 @@ Conversation entries, labels, and compaction markers retain their existing line 
 
 ## Turn requests
 
-`turn_request` is serialized, hashed, and enqueued after context hooks run and before the provider call. The recorder writes it asynchronously.
+`turn_request` is serialized, hashed, and enqueued before the provider call. The recorder writes it asynchronously.
 
 ```json
 {
@@ -73,7 +73,7 @@ Conversation entries, labels, and compaction markers retain their existing line 
 
 `request_hash` is the SHA-256 hash of the serialized provider body. `request_body_blob` points to the exact body passed to the provider transport. Events may omit it; their readers must reconstruct and verify the body before presenting it as exact.
 
-`prefix_hash` covers the cacheable prompt head. `prefix_spans` attribute byte ranges to sources such as the system prompt, project instructions, skills, extensions, tools, users, model messages, compaction, sandbox output, and subagents.
+`prefix_hash` covers the cacheable prompt head. `prefix_spans` attribute byte ranges to sources such as the system prompt, project instructions, skills, tools, users, model messages, compaction, sandbox output, and subagents.
 
 `message_entry_ids` records the conversation path used by the request. It is also how readers find a turn's parent when the session has branches.
 
@@ -99,7 +99,7 @@ Retries keep the same turn number and increment `attempt`. A failed attempt that
 }
 ```
 
-`micro bill` combines these counts with the pricing snapshot in the matching request. Sessions recorded without a snapshot fall back to the current catalog, as does a turn answered by a model other than the one its request named, which is how a virtual model's turns are priced at the rates of the physical model that answered. Prompt-source attribution uses the spans from the matching request and is an estimate. See [Sessions](sessions.md).
+`micro bill` combines these counts with the pricing snapshot in the matching request. Sessions recorded without a snapshot fall back to the current catalog, as does a turn answered by a model other than the one its request named. Prompt-source attribution uses the spans from the matching request and is an estimate. See [Sessions](sessions.md).
 
 ## Other event types
 
@@ -107,13 +107,12 @@ Retries keep the same turn number and increment `attempt`. A failed attempt that
 | ------------------------ | ------------------------------------------------------------------ |
 | `compaction`             | Older context was summarized. Includes summary content and usage.  |
 | `head_moved`             | The active conversation branch changed.                            |
-| `tool_denied`            | A hook or policy refused a tool call.                              |
+| `tool_denied`            | A tool call was refused.                                           |
 | `sandbox_decision`       | The command or file sandbox allowed or refused an operation.       |
-| `extension_crossing`     | An extension requested a host operation and received a result.     |
 | `prefix_changed`         | The cacheable prompt prefix changed.                               |
 | `budget_stop`            | The session reached its configured cost limit.                     |
 | `tool_cost`              | A tool call spent on models itself, nested calls included; carries its usage and the cost it reported. |
-| `model_call`             | An extension or script used an image or classifier model; carries its usage, rates and who asked. |
+| `model_call`             | A script used an image or classifier model; carries its usage, rates and who asked. |
 | `request_attempt_failed` | A provider attempt failed, including whether its usage is unknown. |
 | `cache_warm`             | A one-token replay kept a turn's prompt cache alive; billed beside that turn. |
 | `marker`                 | A named runtime marker without a dedicated event type.             |
@@ -122,7 +121,7 @@ New event types may be added without changing the outer envelope version.
 
 ## Prefix changes
 
-Changes requested by reloads, tool selection, or extensions are applied at turn boundaries and recorded:
+Changes requested by reloads or tool selection are applied at turn boundaries and recorded:
 
 ```json
 {

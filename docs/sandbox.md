@@ -71,10 +71,9 @@ Built-in file tools reject absolute paths and lexical `..` traversal outside the
 The policy applies to:
 
 - the built-in command and file tools;
-- commands an extension runs through `micro.exec`;
 - commands run through micro's other built-in agent tools.
 
-It does not wrap configured extension-host or MCP-server processes, manual `!` commands, or micro's provider connections. See [Security model](security.md).
+It does not wrap configured MCP-server processes, manual `!` commands, or micro's provider connections. See [Security model](security.md).
 
 ## Refusals
 
@@ -92,8 +91,6 @@ cannot write /etc/hosts: workspace-write allows writes under /home/you/project o
 ```
 
 The model receives the refusal and can choose another approach. A `sandbox_decision` event is appended to the session ledger.
-
-Extension calls through `micro.exec` receive `denied: true` and the policy name in addition to the command result.
 
 ## Test a command
 

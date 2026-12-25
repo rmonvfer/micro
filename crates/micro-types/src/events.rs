@@ -52,9 +52,7 @@ pub enum CompactionStatus {
     Failed {
         error: String,
     },
-    Stopped {
-        detail: Option<String>,
-    },
+    Stopped,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -114,6 +112,7 @@ impl ProviderRetryActivity {
     pub const RECORD: &'static str = "provider_retry";
 }
 
+/// A tool call that was refused, as a session records it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ToolDecline {
     pub id: String,
@@ -187,9 +186,6 @@ pub enum AgentEvent {
     },
     Compaction {
         activity: CompactionActivity,
-    },
-    ToolDeclined {
-        decline: ToolDecline,
     },
     AgentStart,
     TurnStart,
@@ -268,4 +264,20 @@ pub enum AgentEvent {
     },
     /// The agent has nothing left to do and nothing queued behind it.
     AgentSettled,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_compaction_recorded_with_a_detail_still_reads() {
+        for detail in [r#""the user stopped it""#, "null"] {
+            let line = format!(
+                r#"{{"id":"c1","reason":"requested","tokens_before":90,"status":{{"status":"stopped","detail":{detail}}}}}"#
+            );
+            let activity: CompactionActivity = serde_json::from_str(&line).unwrap();
+            assert_eq!(activity.status, CompactionStatus::Stopped);
+        }
+    }
 }

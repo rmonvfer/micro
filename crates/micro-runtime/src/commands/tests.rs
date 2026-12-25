@@ -33,7 +33,6 @@ async fn host(label: &str) -> (CliCommands, PathBuf) {
 
     let auth = Arc::new(AuthStore::open_at(root.join("auth.json")).unwrap());
     let host = CliCommands::new(HostParts {
-        models: micro_provider::ModelRuntime::new(catalog.clone(), Arc::clone(&auth)),
         catalog,
         auth,
         sessions,
@@ -54,7 +53,6 @@ async fn host(label: &str) -> (CliCommands, PathBuf) {
         cache_warming: Default::default(),
         collapse_changelog: false,
         thinking: micro_types::ThinkingLevel::Off,
-        extensions: None,
         anthropic_extra_usage: true,
         prompts: Vec::new(),
         skills: Vec::new(),
@@ -584,19 +582,11 @@ async fn reload_keeps_run_only_project_trust() {
 }
 
 #[tokio::test]
-async fn reload_discovers_new_package_prompts_and_removes_deleted_ones() {
-    let (mut host, root) = host("package-prompt-reload").await;
-    let package = root.join("package");
-    let prompts = package.join("prompts");
+async fn reload_discovers_project_prompts_and_drops_deleted_ones() {
+    let (mut host, root) = host("project-prompt-reload").await;
+    host.project_trusted = true;
+    let prompts = root.join("workspace/.micro/prompts");
     std::fs::create_dir_all(&prompts).unwrap();
-    std::fs::write(
-        package.join("package.json"),
-        r#"{"pi":{"prompts":["prompts/*.md"]}}"#,
-    )
-    .unwrap();
-    host.resources
-        .extensions
-        .push(package.display().to_string());
     assert!(host.prompt_templates().is_empty());
 
     let path = prompts.join("review.md");
@@ -860,62 +850,15 @@ async fn signing_out_takes_effect_immediately() {
     assert!(host.auth.get("openrouter").is_none());
 }
 
-/// `!` runs the shell unless an extension takes over what running it means.
 #[tokio::test]
-async fn an_extension_can_take_over_what_a_bang_command_does() {
-    if micro_extensions::which_bun().is_none() {
-        return;
-    }
+async fn a_bang_command_runs_in_the_shell() {
     let (mut host, root) = host("bang-bash").await;
-    let extension = root.join("intercept.ts");
-    std::fs::write(
-        &extension,
-        r#"
-export default (micro) => {
-micro.on("user_bash", (event) => {
-    if (event.command !== "rm -rf /") {
-        return;
-    }
-    return {
-        result: { output: "refused", exitCode: 1, cancelled: false, truncated: false },
-    };
-});
-};
-"#,
-    )
-    .unwrap();
-    let extension_host = micro_extensions::Host::start(
-        &root.join("home"),
-        &[extension],
-        &root.join("workspace"),
-        false,
-        false,
-        "tui",
-    )
-    .await
-    .expect("the host starts");
-    host.extensions = Some(Arc::new(extension_host));
-
-    let taken_over = host.before_bash("rm -rf /", false, "/workspace").await;
+    let workspace = root.join("workspace").display().to_string();
     assert_eq!(
-        taken_over,
-        Some(BashRun {
-            output: "refused".into(),
-            failed: true,
-        })
-    );
-
-    let workspace_str = root.join("workspace").display().to_string();
-    let untouched = host.before_bash("echo ok", false, &workspace_str).await;
-    assert_eq!(
-        untouched,
+        host.before_bash("echo ok", &workspace).await,
         Some(BashRun {
             output: "ok".into(),
             failed: false,
         })
     );
-
-    if let Some(host) = host.extensions.take() {
-        host.shutdown("quit").await;
-    }
 }

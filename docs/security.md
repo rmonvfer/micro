@@ -1,10 +1,10 @@
 # Security model
 
-micro has separate controls for project-provided configuration, commands, and extensions. They apply at different points in startup and execution.
+micro has separate controls for project-provided configuration and for commands. They apply at different points in startup and execution.
 
 ## Project trust
 
-A project can include a `.micro/` directory with settings, MCP servers, extensions, skills, prompts, themes, and system-prompt overrides. micro asks for a trust decision before loading those resources.
+A project can include a `.micro/` directory with settings, MCP servers, skills, prompts, and system-prompt overrides. micro asks for a trust decision before loading those resources.
 
 A project without `.micro/` does not require a decision.
 
@@ -37,7 +37,7 @@ The default command policy is `workspace-write`:
 - network access is blocked;
 - built-in file tools reject absolute paths, lexical traversal, and symlinks that resolve outside the workspace;
 
-Extension commands sent through micro use the same command policy. The extension host has a separate, stricter process sandbox. Configured MCP servers remain outside the command sandbox.
+Configured MCP servers remain outside the command sandbox.
 
 Select another policy for one run:
 
@@ -48,45 +48,27 @@ micro --sandbox full
 
 `full` removes command confinement. [Command sandbox](sandbox.md) documents platform support, custom writable roots, diagnostics, and known gaps.
 
-## Extension capabilities
-
-An extension can declare the host features it uses, such as `tools`, `commands`, `exec`, `context`, or `ui`.
-
-```ts
-export const capabilities = ["commands", "ui"];
-```
-
-The extension host rejects requests outside that set. The extension receives a named error, the session continues, and the attempt is written to the ledger.
-
-Legacy extensions without a manifest may require a one-time capability decision. A trusted project does not prompt again for capabilities of the extensions it ships because project trust already covers loading that code.
-
-The Bun host runs with an empty inherited environment, no network access, and read-only access to the active workspace and loaded package roots. It is disabled on platforms where micro cannot enforce that sandbox.
-
-Capabilities decide which host operations an extension may request. Direct filesystem writes from the Bun process are denied. A brokered `exec` request enters the active command sandbox, so the extension cannot widen the session policy through `micro.exec`.
-
 ## What the sandbox does not cover
 
 The command sandbox does not wrap:
 
-- MCP server processes, whether configured in `mcp.json` or registered by an extension with the `mcp_servers` capability;
+- MCP server processes configured in `mcp.json`;
 - commands entered manually with `!` in the terminal;
 - micro's own provider network requests.
 
-Those processes and actions run with the permissions of the user who started micro. The extension host is covered by its own confinement described above.
+Those processes and actions run with the permissions of the user who started micro.
 
-A project's `.micro/mcp.json` cannot send a provider credential to a server with `auth.provider`; only the global `mcp.json` and extensions with the `mcp_servers` capability can. Review that capability in project extensions before trusting the project.
-
-Plugin packages also declare scoped capabilities (`harness_read`, `harness_control`, `storage`, `gui`, `network:<domain>`, and `auth:<provider>`); see [Unified TUI & GUI Plugins](plugins.md#capabilities--sandboxing).
+A project's `.micro/mcp.json` cannot send a provider credential to a server with `auth.provider`; only the global `mcp.json` can.
 
 ## Recorded decisions
 
-Sandbox refusals and extension capability crossings are recorded in the session ledger. Export it with:
+Sandbox refusals are recorded in the session ledger. Export it with:
 
 ```bash
 micro sessions export <SESSION_ID>
 ```
 
-The ledger is an audit record, not a prevention mechanism. The sandbox and capability broker make the decision; the ledger preserves what they decided.
+The ledger is an audit record, not a prevention mechanism. The sandbox makes the decision; the ledger preserves what it decided.
 
 ## Data and privacy
 

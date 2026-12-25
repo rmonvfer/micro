@@ -27,7 +27,6 @@ use std::path::PathBuf;
 
 /// Confine the current thread to `rules`.
 pub(crate) fn apply(rules: &SandboxRules) -> Result<(), String> {
-    crate::linux_plan::validate_rules(rules)?;
     set_no_new_privs()?;
     install_seccomp_filter(rules.allow_network)?;
     install_filesystem_rules(rules)
@@ -78,14 +77,7 @@ fn install_filesystem_rules(rules: &SandboxRules) -> Result<(), String> {
     let writable_paths = crate::linux_plan::plan_writable_paths(&rules.writable_roots)?;
     let writable: Vec<&Path> = writable_paths.iter().map(PathBuf::as_path).collect();
 
-    let readable: Option<Vec<&Path>> = rules.readable_roots.as_ref().map(|roots| {
-        roots
-            .iter()
-            .map(|path| path.as_path())
-            .filter(|root| root.exists())
-            .collect()
-    });
-    let status = restrict_current_thread(&writable, readable.as_deref())
+    let status = restrict_current_thread(&writable)
         .map_err(|error| format!("the filesystem ruleset would not apply: {error}"))?;
     if status.ruleset == RulesetStatus::NotEnforced {
         return Err("this kernel does not enforce Landlock".to_string());
@@ -93,10 +85,7 @@ fn install_filesystem_rules(rules: &SandboxRules) -> Result<(), String> {
     Ok(())
 }
 
-fn restrict_current_thread(
-    writable: &[&Path],
-    readable: Option<&[&Path]>,
-) -> Result<RestrictionStatus, RulesetError> {
+fn restrict_current_thread(writable: &[&Path]) -> Result<RestrictionStatus, RulesetError> {
     let abi = ABI::V5;
     let access_rw = AccessFs::from_all(abi);
     let access_ro = AccessFs::from_read(abi);
@@ -106,17 +95,8 @@ fn restrict_current_thread(
         .handle_access(access_rw)?
         .create()?
         .add_rules(path_beneath_rules(["/dev/null"], access_rw))?
+        .add_rules(path_beneath_rules(["/"], access_ro))?
         .no_new_privs(true);
-
-    match readable {
-        Some(roots) if !roots.is_empty() => {
-            ruleset = ruleset.add_rules(path_beneath_rules(roots, access_ro))?;
-        }
-        Some(_) => {}
-        None => {
-            ruleset = ruleset.add_rules(path_beneath_rules(["/"], access_ro))?;
-        }
-    }
 
     if !writable.is_empty() {
         ruleset = ruleset.add_rules(path_beneath_rules(writable, access_rw))?;

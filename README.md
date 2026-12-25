@@ -52,9 +52,8 @@ micro "explain this repository"
 - Reports provider usage and estimated cost by turn with `micro bill`, and keeps prompt caches warm during long tool runs.
 - Provides a local prompt-prefix diagnostic for cache misses with `micro why-miss`.
 - Uses Seatbelt on macOS and Landlock with seccomp on Linux to restrict commands.
-- Loads TypeScript extensions in a confined Bun process with explicit host capabilities; extensions can add tools, MCP servers, and virtual models that route each request.
 
-The core agent is a native Rust binary. Bun is only needed for TypeScript extensions.
+micro is a native Rust binary with no language runtime to install.
 
 ## Basic use
 
@@ -101,7 +100,7 @@ micro --continue
 
 ## Session records
 
-micro writes each session while it is running. The log contains the conversation and a versioned ledger of requests, provider usage, sandbox refusals, extension capability checks, and other runtime events.
+micro writes each session while it is running. The log contains the conversation and a versioned ledger of requests, provider usage, sandbox refusals, and other runtime events.
 
 ```bash
 micro sessions list
@@ -129,10 +128,6 @@ micro sandbox try -- touch ../outside.txt
 
 See [Security model](docs/security.md) and [Command sandbox](docs/sandbox.md) before using `full` or trusting project-provided configuration.
 
-## Extension host
-
-TypeScript extensions run in a Bun process with an empty inherited environment, no network access, and read-only access to the workspace and loaded packages. Host API calls pass through the capability broker, and brokered command execution still uses the session sandbox. On a platform where micro cannot enforce the host sandbox, extensions do not run.
-
 ## Documentation
 
 Read the [documentation site](https://rmonvfer.github.io/micro/) or browse the Markdown in [`docs/`](docs/README.md).
@@ -149,10 +144,6 @@ Read the [documentation site](https://rmonvfer.github.io/micro/) or browse the M
 - [Configuration](docs/configuration.md)
 - [Security model](docs/security.md)
 - [Command sandbox](docs/sandbox.md)
-- [Extensions](docs/extensions.md)
-- [Unified TUI & GUI plugins](docs/plugins.md)
-- [Virtual models](docs/virtual-models.md)
-- [Testing extensions](docs/extension-testing.md)
 - [Remote control](docs/remote-control.md)
 - [RPC mode](docs/rpc.md)
 - [Ledger format](docs/ledger.md)

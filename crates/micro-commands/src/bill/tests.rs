@@ -287,10 +287,10 @@ async fn recorded_prices_survive_catalog_changes() {
     assert!(billed.unpriced.is_empty());
 }
 
-/// A virtual model names itself in the request, priced at nothing, and a physical model
-/// answers: the turn is billed at the physical model's rates, to that model.
+/// The request names one model, priced at nothing, and another answers: the turn is billed at
+/// the answering model's rates, to that model.
 #[tokio::test]
-async fn a_routed_turn_is_billed_to_the_model_that_answered() {
+async fn a_turn_is_billed_to_the_model_that_answered() {
     let harness = Harness::new("bill-routed");
     let mut session = harness
         .sessions
@@ -341,7 +341,7 @@ async fn a_routed_turn_is_billed_to_the_model_that_answered() {
     );
 }
 
-/// What an extension spent on an image or classifier model is part of what the session cost.
+/// What a script spent on an image or classifier model is part of what the session cost.
 #[tokio::test]
 async fn model_calls_count_toward_the_session() {
     let harness = Harness::new("bill-model-calls");
@@ -381,8 +381,7 @@ async fn model_calls_count_toward_the_session() {
         .contains("generate_images openrouter/acme/painter (painter)"));
 }
 
-/// What a tool said it spent on models, such as a script's classifier calls or a nested
-/// extension tool's, counts toward the session.
+/// What a tool said it spent on models, such as a script's classifier calls, counts toward the session.
 #[tokio::test]
 async fn tool_costs_count_toward_the_session() {
     let harness = Harness::new("bill-tool-costs");

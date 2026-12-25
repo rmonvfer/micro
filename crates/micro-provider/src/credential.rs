@@ -6,8 +6,7 @@ use std::sync::Arc;
 /// The key a request carries, asked for again before every request.
 #[derive(Clone)]
 pub enum ApiKey {
-    /// A key that does not change: an API key, or one an extension declared alongside the provider
-    /// it serves.
+    /// A key that does not change: an API key.
     Fixed(String),
     /// A credential the store keeps current.
     Stored {

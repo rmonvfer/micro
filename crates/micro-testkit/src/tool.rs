@@ -54,8 +54,7 @@ impl FakeTool {
         self.mutate(|definition| definition.parameters = parameters)
     }
 
-    /// Declare how this tool's calls are scheduled against the rest of a turn's, the way an
-    /// extension's `executionMode` does.
+    /// Declare how this tool's calls are scheduled against the rest of a turn's.
     pub fn with_execution_mode(self, mode: micro_types::ToolExecutionMode) -> Self {
         let mut inner = Arc::try_unwrap(self.inner)
             .unwrap_or_else(|_| panic!("configure a FakeTool before sharing it with an agent"));

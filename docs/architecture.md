@@ -1,6 +1,6 @@
 # Architecture
 
-micro is a 30-crate Rust workspace organized as a 6-layer acyclic DAG. Leaf vocabulary, core configuration and models, protocol subsystems, the agent loop, the shared headless runtime, and the terminal, CLI, and desktop frontends are separated into distinct layers.
+micro is a 28-crate Rust workspace organized as a 6-layer acyclic DAG. Leaf vocabulary, core configuration and models, protocol subsystems, the agent loop, the shared headless runtime, and the terminal, CLI, and desktop frontends are separated into distinct layers.
 
 ## Main request path
 
@@ -12,7 +12,7 @@ micro-cli / micro-app
         -> model API
 ```
 
-`micro-runtime` resolves the workspace, model, credential, settings, trust decision, sandbox policy, tools, extensions, MCP servers, and session for both `micro-cli` (interactive TUI, print, and RPC modes) and `micro-app` (the native macOS desktop app).
+`micro-runtime` resolves the workspace, model, credential, settings, trust decision, sandbox policy, tools, MCP servers, and session for both `micro-cli` (interactive TUI, print, and RPC modes) and `micro-app` (the native macOS desktop app).
 
 `micro-agent` owns the model/tool loop. It builds a provider-neutral `Context`, records request metadata, streams a response, executes requested tools, appends tool results, and repeats until the model returns a response with no more tool calls.
 
@@ -55,8 +55,6 @@ The workspace is structured into six acyclic layers. Lower-level crates never de
 | `micro-provider`   | Provider request formats, SSE/stream parsers, and retry handling.                         |
 | `micro-mcp`        | MCP servers over stdio and streamable HTTP, OAuth sign-in, and their tools.               |
 | `micro-codemode`   | The `codemode` tool's QuickJS sandbox, script globals, and tool bridge.                   |
-| `micro-extensions` | Unified Bun extension host, capability broker, and plugin manifest/storage/fetch/auth platform. |
-| `micro-plugin`     | Thin compatibility re-export facade over `micro-extensions::plugin`.                      |
 | `micro-device`     | iOS simulator and Android device discovery, streaming, pointer control, and `device` tool. |
 
 ### Layer 3 — Headless orchestration, commands, and testkit
@@ -72,7 +70,7 @@ The workspace is structured into six acyclic layers. Lower-level crates never de
 
 | Crate           | Responsibility                                                                               |
 | --------------- | -------------------------------------------------------------------------------------------- |
-| `micro-runtime` | Headless session/runtime assembly, `SessionController`, `HostPool`, dependency-injected `SurfaceCapabilities`, `GuiSink`/`HarnessBackend` bridges, sandbox/MCP/attachment wiring. |
+| `micro-runtime` | Headless session/runtime assembly, `SessionController`, and sandbox/MCP/attachment wiring. |
 
 ### Layer 5 — Frontends and binary assemblers
 
@@ -95,13 +93,12 @@ The provider prepares one serialized request value. The agent hashes and enqueue
 For each turn, the agent:
 
 1. builds the current context;
-2. applies context and extension hooks;
-3. records `turn_request` data;
-4. asks the provider to stream a response;
-5. emits `AgentEvent` values for the caller;
-6. records usage and the completed assistant message;
-7. executes valid tool calls;
-8. appends tool results and starts another provider turn when needed.
+2. records `turn_request` data;
+3. asks the provider to stream a response;
+4. emits `AgentEvent` values for the caller;
+5. records usage and the completed assistant message;
+6. executes valid tool calls;
+7. appends tool results and starts another provider turn when needed.
 
 A response cut off by the output-token limit does not execute incomplete tool calls. Tool errors are returned to the model as error results so the turn can recover.
 
@@ -114,7 +111,7 @@ A transient failure is a 408, 409, 425, 429, 500, 502, 503, or 504 response, ret
 `micro-agent` also supports child-agent delegation (`delegation.rs`) and nested tool scopes (`nested.rs`):
 
 - **Delegation (`subagent`)**: when enabled for persistent sessions, the parent agent can delegate a bounded task to a child `Agent` instance with its own conversation history while sharing the parent's cost budget, cancellation signal, and progress reporting.
-- **Nested scopes**: tools such as `codemode` can invoke other session tools inside a nested execution scope that applies the same tool hooks and progress forwarding before returning results to the outer turn.
+- **Nested scopes**: tools such as `codemode` can invoke other session tools inside a nested execution scope that applies the same sandbox and progress forwarding before returning results to the outer turn.
 
 ## Streaming
 
@@ -128,7 +125,7 @@ This lets the TUI, print renderer, RPC server, and tests consume the same loop.
 
 The agent sends messages, compaction records, and ledger events through one recorder channel. A separate task appends them to the session file in receive order.
 
-Session observability lives behind the shared session reader. The CLI and TUI use the same billing, request-inspection, prefix-diff, sandbox-event, and extension-event records. The TUI may cache totals for rendering, but it does not keep a second accounting source.
+Session observability lives behind the shared session reader. The CLI and TUI use the same billing, request-inspection, prefix-diff, and sandbox-event records. The TUI may cache totals for rendering, but it does not keep a second accounting source.
 
 Writing during the run limits data loss if the process exits unexpectedly. The agent does not wait for individual filesystem writes, but shutdown waits for the recorder channel to drain.
 
@@ -140,12 +137,8 @@ See [Ledger format](ledger.md).
 
 `micro-runtime` decides project trust before loading `.micro/` resources. It then resolves the sandbox and builds tools around that policy for whichever frontend (`micro-cli`, `micro-tui`, RPC, or `micro-app`) launched the session.
 
-This keeps untrusted extensions, settings, prompts, and skills out of the runtime rather than adding checks at each later use.
-
-Extension capabilities are enforced separately at the host boundary. The Bun host has an empty inherited environment, no network access, and read-only access to the active workspace and loaded packages. State changes use brokered APIs. Commands requested through the broker still pass through the session sandbox policy.
+This keeps untrusted settings, prompts, and skills out of the runtime rather than adding checks at each later use.
 
 ## Tests
 
 `micro-testkit` provides a scripted provider and deterministic tools for agent-loop tests. CLI tests run the built binary against scratch configuration and workspaces. Terminal behavior is tested under a pseudo-terminal and, when necessary, by replaying escape sequences into a screen grid.
-
-See [Testing extensions](extension-testing.md) for the extension-specific harnesses.

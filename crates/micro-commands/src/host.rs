@@ -98,8 +98,7 @@ impl Applied {
     }
 }
 
-/// What running a `!` command amounted to, when whatever was listening decided instead of the
-/// shell.
+/// What running a `!` command amounted to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BashRun {
     pub output: String,
@@ -129,15 +128,10 @@ pub trait Commands: Send {
         None
     }
 
-    /// Ask whatever is listening before running what the user typed with `!`, and let it take over
-    /// the run entirely.
-    async fn before_bash(
-        &mut self,
-        command: &str,
-        exclude_from_context: bool,
-        cwd: &str,
-    ) -> Option<BashRun> {
-        let _ = (command, exclude_from_context, cwd);
+    /// Run what the user typed with `!` under the session's own policy, or return `None` to leave
+    /// the run to the interface.
+    async fn before_bash(&mut self, command: &str, cwd: &str) -> Option<BashRun> {
+        let _ = (command, cwd);
         None
     }
 

@@ -36,8 +36,6 @@ pub enum WireApi {
     TypesafeSystemOne,
     /// System One wrapped in Cloudflare Workers AI's run envelope.
     CloudflareWorkersAiSystemOne,
-    /// A model an extension registered that sends each request to a physical model of its choice.
-    Virtual,
 }
 
 impl WireApi {
@@ -412,20 +410,6 @@ impl Catalog {
             self.models[first..first + count]
                 .sort_by_key(|model| rank.get(model.id.as_str()).copied().unwrap_or(usize::MAX));
         }
-    }
-
-    /// Insert a model, replacing any existing entry with the same type, `provider` and `id`.
-    pub fn upsert(&mut self, model: ModelDef) {
-        let kind = model.kind();
-        if model.provider == "openai-codex" && kind == ModelType::Chat {
-            self.configured_codex
-                .insert(model.id.clone(), model.clone());
-        }
-        match self.position_of(kind, &model.provider, &model.id) {
-            Some(index) => self.shelf(kind)[index] = model,
-            None => self.shelf(kind).push(model),
-        }
-        self.sort();
     }
 
     /// Merge models discovered from a live provider listing.

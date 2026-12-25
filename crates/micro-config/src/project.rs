@@ -18,7 +18,6 @@ pub struct ProjectConfig {
     pub sandbox: Option<Value>,
     /// Laid over the user's `default_tools`; see [`crate::merge_default_tools`].
     pub default_tools: Option<Vec<String>>,
-    pub extensions: Vec<String>,
 }
 
 impl ProjectConfig {

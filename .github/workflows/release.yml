@@ -16,14 +16,9 @@ jobs:
         with:
           components: clippy,rustfmt
       - uses: Swatinem/rust-cache@v2
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.0"
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      - run: bun test crates/micro-extensions/host/ui-runtime/reconciler.test.tsx
-      - run: cargo test -p micro-cli --test extension_compatibility -- --ignored --nocapture
       - run: bash -n scripts/install.sh && bash -n scripts/stage-dist.sh
 
   build:

@@ -75,7 +75,6 @@ pub struct Settings {
     pub default_project_trust: ProjectTrust,
     pub http_idle_timeout: u64,
     pub scoped_models: Vec<String>,
-    pub tool_search_threshold: usize,
     /// The `default_tools` entries, as written; [`resolve_default_tools`] reads them.
     pub default_tools: Option<Vec<String>>,
     pub compaction: CompactionSettings,
@@ -88,7 +87,6 @@ pub struct Settings {
     pub sandbox: Option<Value>,
     /// What one session may spend before it stops, in US dollars.
     pub budget: f64,
-    pub extensions: Vec<String>,
     /// How `codemode` presents the other tools while it is offered.
     pub codemode_mode: CodemodeMode,
     /// Estimated tokens the tool declarations in the `codemode` description may use.
@@ -152,7 +150,6 @@ impl Default for Settings {
             default_project_trust: ProjectTrust::default(),
             http_idle_timeout: DEFAULT_HTTP_IDLE_TIMEOUT,
             scoped_models: Vec::new(),
-            tool_search_threshold: 15,
             default_tools: None,
             compaction: CompactionSettings::default(),
             image_limits: ImageLimitSettings::default(),
@@ -162,7 +159,6 @@ impl Default for Settings {
             transport: DEFAULT_TRANSPORT.to_string(),
             sandbox: None,
             budget: 0.0,
-            extensions: Vec::new(),
             codemode_mode: CodemodeMode::default(),
             codemode_inline_budget: DEFAULT_CODEMODE_INLINE_BUDGET,
             external_editor: None,

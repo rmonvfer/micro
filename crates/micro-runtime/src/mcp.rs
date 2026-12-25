@@ -498,7 +498,7 @@ async fn sign_in(
 }
 
 /// The `mcp_servers` system prompt section as the servers stand when a run starts, so a server
-/// that connected since, and said what it offers, or that an extension added, is listed with it.
+/// that connected since, and said what it offers, is listed with it.
 pub struct ServersSection {
     servers: Servers,
     /// The servers whose tools were not declared to the model when the session started.

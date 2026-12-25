@@ -520,10 +520,7 @@ fn model_selection(
     thinking: Option<ThinkingLevel>,
 ) -> runtime::Selection {
     runtime::Selection {
-        resources: runtime::Resources {
-            no_extensions: true,
-            ..Default::default()
-        },
+        resources: runtime::Resources::default(),
         model: selected
             .map(|(provider, id)| format!("{provider}/{id}"))
             .or_else(|| settings.model.clone()),
@@ -1458,7 +1455,7 @@ async fn wait_for_compaction(
             result = &mut operation => return result,
             Some(request) = questions.recv() => forward_question(request, events).await,
             command = commands.recv() => match command {
-                Some(Command::Stop) | None => return Err(CompactionStatus::Stopped { detail: None }),
+                Some(Command::Stop) | None => return Err(CompactionStatus::Stopped),
                 Some(Command::Prompt(prompt)) => {
                     let _ = events.send(EngineEvent::PromptDeferred(prompt)).await;
                 }
@@ -1811,7 +1808,6 @@ async fn boot(
         resume: None,
         session_id,
         name: None,
-        hosts: None,
     };
     let trusted = project_trusted(&root, &settings, &asker).await;
     let confined = sandbox::around(
@@ -1825,7 +1821,6 @@ async fn boot(
         &opening,
         &settings,
         trusted,
-        true,
         "gui",
         confined.clone(),
         Some(approver.clone()),
@@ -2064,7 +2059,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(result, Err(CompactionStatus::Stopped { detail: None }));
+        assert_eq!(result, Err(CompactionStatus::Stopped));
         assert!(matches!(queued.pop_front(), Some(Command::Slash(line)) if line == "/help"));
         assert!(matches!(
             queued.pop_front(),

@@ -9,8 +9,6 @@ members = [
     "crates/micro-config",
     "crates/micro-auth",
     "crates/micro-provider",
-    "crates/micro-extensions",
-    "crates/micro-plugin",
     "crates/micro-rpc",
     "crates/micro-models",
     "crates/micro-tools",
@@ -52,8 +50,6 @@ micro-mermaid = { path = "crates/micro-mermaid" }
 micro-auth = { path = "crates/micro-auth" }
 micro-config = { path = "crates/micro-config" }
 micro-provider = { path = "crates/micro-provider" }
-micro-extensions = { path = "crates/micro-extensions" }
-micro-plugin = { path = "crates/micro-plugin" }
 micro-rpc = { path = "crates/micro-rpc" }
 micro-models = { path = "crates/micro-models" }
 micro-tools = { path = "crates/micro-tools" }

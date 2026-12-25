@@ -3,9 +3,7 @@
 use std::sync::Arc;
 
 use micro_agent::Agent;
-use micro_agent::Hooks;
 use micro_agent::Record;
-use micro_agent::ToolDecision;
 use micro_provider::Provider;
 use micro_testkit::run_agent;
 use micro_testkit::FakeProvider;
@@ -195,53 +193,4 @@ async fn content_a_record_names_is_handed_over_once() {
         "the prompt, the tool definitions and the model, then one body per turn: {carried:?}"
     );
     assert!(carried.contains(&content_hash(b"you are micro")));
-}
-
-/// A refused tool call reaches the model as a failed call, which says nothing about why.
-#[tokio::test]
-async fn a_refused_call_is_recorded_as_a_refusal() {
-    struct Refusing;
-
-    #[async_trait::async_trait]
-    impl Hooks for Refusing {
-        async fn before_tool(
-            &self,
-            _id: &str,
-            _name: &str,
-            _arguments: &serde_json::Value,
-        ) -> ToolDecision {
-            ToolDecision::Refuse("not while the deploy is running".into())
-        }
-    }
-
-    let provider = FakeProvider::builder()
-        .turn(Turn::text("looking").with_tool_call("call_1", "read", json!({})))
-        .turn(Turn::text("all right then"))
-        .build();
-    let (recorder, mut recorded) = tokio::sync::mpsc::unbounded_channel();
-
-    let mut agent = Agent::new(
-        Arc::new(provider),
-        vec![Arc::new(FakeTool::new("read").returning("contents"))],
-        model(),
-        "test-key",
-    )
-    .with_hooks(Arc::new(Refusing))
-    .with_recorder(recorder);
-
-    run_agent(&mut agent, Message::user("read a.txt")).await;
-    let records = drain(&mut recorded);
-
-    let denials: Vec<LedgerEvent> = events(&records)
-        .into_iter()
-        .filter(|event| matches!(event, LedgerEvent::ToolDenied { .. }))
-        .collect();
-    assert_eq!(
-        denials,
-        vec![LedgerEvent::ToolDenied {
-            tool: "read".into(),
-            reason: "not while the deploy is running".into(),
-            source: EventSource::Extension(String::new()),
-        }]
-    );
 }

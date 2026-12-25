@@ -1,14 +1,10 @@
 //! Core public value types, traits, and control handles for `micro-agent`.
 
-use crate::warming::WarmingAction;
-use crate::warming::WarmingDecision;
 use micro_models::ModelCost;
 use micro_provider::ApiKey;
 use micro_provider::Provider;
-use micro_types::AssistantMessage;
 use micro_types::CompactionCost;
 use micro_types::ContentBlock;
-use micro_types::Context;
 use micro_types::LedgerEvent;
 use micro_types::Message;
 use micro_types::Model;
@@ -38,7 +34,7 @@ pub struct ModelSwap {
     pub source: ModelSource,
 }
 
-/// How a model came to be chosen, in the words pi's `model_select` event uses.
+/// How a model came to be chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelSource {
     /// Named outright.
@@ -47,16 +43,6 @@ pub enum ModelSource {
     Cycle,
     /// Brought back with a session that was using it.
     Restore,
-}
-
-impl ModelSource {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ModelSource::Set => "set",
-            ModelSource::Cycle => "cycle",
-            ModelSource::Restore => "restore",
-        }
-    }
 }
 
 /// What the agent answers with from now on, told to whoever watches it each time its model or
@@ -230,13 +216,11 @@ struct Asked {
     spans: Vec<PrefixSpan>,
     /// Why the prompt above is not the one in force yet.
     reason: Option<String>,
-    /// A prompt standing in for the one above, for a single run only.
-    overriding: Option<(String, Vec<PrefixSpan>, String)>,
 }
 
 impl PrefixControl {
     /// What the model is being told before the conversation, including a change that has been asked
-    /// for and not yet taken effect, but never a run-scoped override.
+    /// for and not yet taken effect.
     pub fn system_prompt(&self) -> String {
         self.lock().prompt.clone()
     }
@@ -254,18 +238,6 @@ impl PrefixControl {
         asked.reason = Some(reason.into());
     }
 
-    /// Tell the model this for the run about to start, and say why. The prompt settled with
-    /// [`Self::change`] returns once that run ends.
-    pub fn override_run(
-        &self,
-        prompt: impl Into<String>,
-        spans: Vec<PrefixSpan>,
-        reason: impl Into<String>,
-    ) {
-        let mut asked = self.lock();
-        asked.overriding = Some((prompt.into(), spans, reason.into()));
-    }
-
     pub(crate) fn opened_with(&self, prompt: &str, spans: &[PrefixSpan]) {
         let mut asked = self.lock();
         asked.prompt = prompt.to_string();
@@ -277,17 +249,6 @@ impl PrefixControl {
         let mut asked = self.lock();
         let reason = asked.reason.take()?;
         Some((asked.prompt.clone(), asked.spans.clone(), reason))
-    }
-
-    /// The stand-in for the coming run, if one was asked for, taken so it is applied once.
-    pub(crate) fn take_override(&self) -> Option<(String, Vec<PrefixSpan>, String)> {
-        self.lock().overriding.take()
-    }
-
-    /// The settled prompt and its spans, unaffected by any run-scoped override.
-    pub(crate) fn settled(&self) -> (String, Vec<PrefixSpan>) {
-        let asked = self.lock();
-        (asked.prompt.clone(), asked.spans.clone())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Asked> {
@@ -376,20 +337,6 @@ impl fmt::Display for CompactionRefusal {
     }
 }
 
-/// What something watching the run decided about a tool call.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ToolDecision {
-    /// Run the call as the model wrote it.
-    Proceed,
-    /// Run it with these arguments in place of the ones the model wrote.
-    Rewrite(Value),
-    /// Do not run it.
-    Refuse(String),
-    /// Do not run it, and when every call in its batch is stopped this way, end the run instead of
-    /// asking the model again.
-    Terminate(String),
-}
-
 /// A part of the system prompt that can change while a session runs, such as the list of MCP
 /// servers. Rewriting the system prompt would throw away the prefix the provider cached, so each
 /// run compares what the section reads now with what the conversation last said, and adds a
@@ -405,48 +352,4 @@ pub trait LiveSection: Send + Sync {
 /// The text of a message's blocks, joined.
 pub(crate) fn text_of(content: &[ContentBlock]) -> String {
     content.iter().map(ContentBlock::as_text).collect()
-}
-
-#[async_trait::async_trait]
-pub trait Hooks: Send + Sync {
-    /// Called before a tool runs, with the chance to change the call or refuse it.
-    async fn before_tool(&self, id: &str, name: &str, arguments: &Value) -> ToolDecision {
-        let _ = (id, name, arguments);
-        ToolDecision::Proceed
-    }
-
-    /// Called once a tool has answered, before the model reads it.
-    async fn after_tool(
-        &self,
-        id: &str,
-        name: &str,
-        output: String,
-        is_error: bool,
-    ) -> (String, bool) {
-        let _ = (id, name);
-        (output, is_error)
-    }
-
-    /// Called with the prompt a run is about to start on.
-    async fn before_agent_start(&self, prompt: &Message) -> Option<Message> {
-        let _ = prompt;
-        None
-    }
-
-    /// Called with everything about to be sent to the model, which may be changed.
-    async fn before_request(&self, context: Context) -> Context {
-        context
-    }
-
-    /// Called with the answer, once it is complete.
-    async fn after_response(&self, message: &AssistantMessage) {
-        let _ = message;
-    }
-
-    /// Called before each prompt-cache refresh with micro's decision; an action returned
-    /// overrules it.
-    async fn cache_warming_decision(&self, decision: &WarmingDecision) -> Option<WarmingAction> {
-        let _ = decision;
-        None
-    }
 }

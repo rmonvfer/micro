@@ -1,4 +1,4 @@
-use super::context::{read_prompt_file, searchable_beyond};
+use super::context::read_prompt_file;
 use super::*;
 
 #[cfg(test)]
@@ -58,13 +58,13 @@ mod chosen_model {
     #[test]
     fn a_session_model_is_restored_while_its_provider_can_be_reached() {
         let mut catalog = Catalog::bundled();
-        assert!(can_restore(&catalog, "anthropic/claude-opus-5", false));
-        assert!(can_restore(&catalog, "anthropic/released-tomorrow", false));
-        assert!(!can_restore(&catalog, "router/auto", false));
-        assert!(!can_restore(&catalog, "no-provider", false));
+        assert!(can_restore(&catalog, "anthropic/claude-opus-5"));
+        assert!(can_restore(&catalog, "anthropic/released-tomorrow"));
+        assert!(!can_restore(&catalog, "router/auto"));
+        assert!(!can_restore(&catalog, "no-provider"));
 
         catalog.retain_providers(&[]);
-        assert!(can_restore(&catalog, "openai-codex/gpt-5", false));
+        assert!(can_restore(&catalog, "openai-codex/gpt-5"));
     }
 
     /// A conversation's model is matched exactly, so one that is gone never becomes the model its
@@ -131,16 +131,16 @@ mod chosen_model {
         };
 
         let named = settings(Some("anthropic/claude-opus-5"), Some("anthropic"));
-        let model = model_without_saved(&catalog, &named, false).unwrap();
+        let model = model_without_saved(&catalog, &named).unwrap();
         assert_eq!(model.qualified_id(), "anthropic/claude-opus-5");
 
         let gone = settings(Some("router/auto"), Some("anthropic"));
-        let model = model_without_saved(&catalog, &gone, false).unwrap();
+        let model = model_without_saved(&catalog, &gone).unwrap();
         assert_eq!(model.provider, "anthropic");
 
         let unreachable = settings(Some("router/auto"), Some("router"));
         assert_eq!(
-            model_without_saved(&catalog, &unreachable, false).unwrap(),
+            model_without_saved(&catalog, &unreachable).unwrap(),
             default_model(&catalog, None).unwrap()
         );
         assert_eq!(
@@ -236,75 +236,6 @@ mod prompt_files {
         assert_eq!(
             read_prompt_file(&root, &home, "SYSTEM.md", true).await,
             None
-        );
-    }
-}
-
-#[cfg(test)]
-mod searchable {
-    use super::*;
-
-    /// A tool that does nothing, for asking how it is exposed.
-    struct Named(&'static str);
-
-    #[async_trait::async_trait]
-    impl micro_tools::Tool for Named {
-        fn definition(&self) -> micro_types::ToolDefinition {
-            micro_types::ToolDefinition {
-                name: self.0.into(),
-                description: String::new(),
-                parameters: serde_json::json!({ "type": "object", "properties": {} }),
-                constrained_sampling: None,
-            }
-        }
-        async fn execute(&self, _arguments: &serde_json::Value) -> Result<String, String> {
-            Ok(String::new())
-        }
-    }
-
-    fn exposed(
-        name: &'static str,
-        exposure: micro_types::ToolExposure,
-    ) -> Arc<dyn micro_tools::Tool> {
-        Arc::new(micro_tools::Exposed::new(Arc::new(Named(name)), exposure))
-    }
-
-    fn exposure_of(tools: &[Arc<dyn micro_tools::Tool>], name: &str) -> micro_types::ToolExposure {
-        tools
-            .iter()
-            .find(|tool| tool.definition().name == name)
-            .map(|tool| tool.exposure())
-            .unwrap()
-    }
-
-    /// Past the threshold, direct tools are left to be searched for, and a tool exposed some other
-    /// way keeps its exposure, so a hidden tool never becomes searchable.
-    #[test]
-    fn only_direct_tools_are_left_to_be_searched_for() {
-        let tools = vec![
-            Arc::new(Named("one")) as Arc<dyn micro_tools::Tool>,
-            Arc::new(Named("two")),
-            exposed("secret", micro_types::ToolExposure::Hidden),
-            exposed("asker", micro_types::ToolExposure::ModelOnly),
-        ];
-
-        let tools = searchable_beyond(tools, &[], 1, &micro_tools::Arrivals::default());
-
-        assert_eq!(
-            exposure_of(&tools, "one"),
-            micro_types::ToolExposure::Deferred
-        );
-        assert_eq!(
-            exposure_of(&tools, "two"),
-            micro_types::ToolExposure::Deferred
-        );
-        assert_eq!(
-            exposure_of(&tools, "secret"),
-            micro_types::ToolExposure::Hidden
-        );
-        assert_eq!(
-            exposure_of(&tools, "asker"),
-            micro_types::ToolExposure::ModelOnly
         );
     }
 }

@@ -150,7 +150,6 @@ impl Agent {
         child.custom_summarizer = self.custom_summarizer;
         child.offered = self.offered.clone();
         child.arrivals = self.arrivals.clone();
-        child.hooks = self.hooks.clone();
         child.compaction = self.compaction;
         child.live_sections = self.live_sections.clone();
         child.model_cost = self.model_cost.clone();

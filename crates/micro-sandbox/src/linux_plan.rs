@@ -2,22 +2,10 @@
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
-use crate::helper::SandboxRules;
 use crate::paths;
 use crate::WritableRoot;
 use std::path::Path;
 use std::path::PathBuf;
-
-/// Validate rules that Linux Landlock + seccomp cannot enforce without widening.
-pub(crate) fn validate_rules(rules: &SandboxRules) -> Result<(), String> {
-    if !rules.allowed_executables.is_empty() {
-        return Err(
-            "Linux sandbox does not support allowed_executables allowlisting; refusing to widen execution permissions"
-                .to_string(),
-        );
-    }
-    Ok(())
-}
 
 /// Expand `writable_roots` into Landlock-representable writable paths by carving out any
 /// `read_only_subpaths` (Landlock rules are purely additive and cannot express denials).
@@ -195,17 +183,5 @@ mod tests {
         .unwrap();
 
         assert!(planned.is_empty(), "{planned:?}");
-    }
-
-    #[test]
-    fn rejects_non_empty_allowed_executables_rather_than_widening() {
-        let rules = SandboxRules {
-            writable_roots: Vec::new(),
-            allow_network: false,
-            readable_roots: Some(vec![PathBuf::from("/usr")]),
-            allowed_executables: vec![PathBuf::from("/usr/local/bin/bun")],
-        };
-        let error = validate_rules(&rules).unwrap_err();
-        assert!(error.contains("allowed_executables"), "{error}");
     }
 }

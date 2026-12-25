@@ -15,9 +15,7 @@ use std::collections::HashMap;
 pub fn name_of(event: &AgentEvent) -> Option<&'static str> {
     match event {
         AgentEvent::AgentStart => Some("agent_start"),
-        AgentEvent::ChildAgent { .. }
-        | AgentEvent::Compaction { .. }
-        | AgentEvent::ToolDeclined { .. } => None,
+        AgentEvent::ChildAgent { .. } | AgentEvent::Compaction { .. } => None,
         AgentEvent::AgentEnd { .. } => Some("agent_end"),
         AgentEvent::TurnStart => Some("turn_start"),
         AgentEvent::TurnEnd { .. } => Some("turn_end"),
@@ -150,7 +148,6 @@ impl Translator {
             AgentEvent::Retry { .. } | AgentEvent::ProviderRetry { .. } => json!({}),
             AgentEvent::ChildAgent { activity } => json!(activity),
             AgentEvent::Compaction { activity } => json!(activity),
-            AgentEvent::ToolDeclined { decline } => json!(decline),
         }
     }
 

@@ -19,7 +19,6 @@ Without `MICRO_DIR`, an existing `~/.micro` remains in use. New installations us
 ├── mcp-auth.json                MCP server sign-ins
 ├── models.json                  model and provider overrides
 ├── trust.json                   saved project trust decisions
-├── capabilities.json            saved extension capability decisions
 ├── config.json                  settings
 ├── SYSTEM.md                    replacement system prompt
 ├── APPEND_SYSTEM.md             text appended to the system prompt
@@ -29,9 +28,6 @@ Without `MICRO_DIR`, an existing `~/.micro` remains in use. New installations us
 
 ~/.local/share/micro/            generated data
 ├── sessions/
-├── npm/
-├── git/
-├── extensions/
 ├── mcp.log                      MCP server logs
 └── remote-control.json
 ```
@@ -117,7 +113,6 @@ Command-line options take precedence over environment variables, which take prec
 | `http_idle_timeout` | `120` | Seconds without provider output before a request fails. |
 | `http_proxy` | unset | Proxy URL applied as `HTTP_PROXY` and `HTTPS_PROXY` to micro's HTTP clients. |
 | `scoped_models` | `[]` | Model queries allowed in the workspace. Empty permits the full catalog. |
-| `tool_search_threshold` | `15` | Number of extension tools declared directly before they move behind `tool_search`. |
 | `default_tools` | unset | Built-in tools a session starts with; `+name` and `-name` adjust the defaults. See [Tools](tools.md#select-tools). |
 | `compaction` | unset | Compaction budgets in tokens, with per-model overrides. |
 | `image_limits` | 2000×2000, 4.5 MiB | Size limits for images sent to a model, with per-model overrides. |
@@ -127,7 +122,6 @@ Command-line options take precedence over environment variables, which take prec
 | `transport` | `sse` | `sse` or `auto` for the ChatGPT Codex backend. |
 | `sandbox` | unset | Command policy; runtime default is `workspace-write`. |
 | `budget` | `0` | Session cost limit in USD. Zero disables it. |
-| `extensions` | `[]` | Additional extension paths or package sources. |
 | `codemode.mode` | `on` | `on` keeps declared tools declared while `codemode` is offered; `only` lists them in the `codemode` description instead. |
 | `codemode.inline_budget` | `3000` | Estimated tokens the tool declarations in the `codemode` description may use. |
 | `copy_on_select` | `true` | Copy text to the clipboard as soon as the mouse selects it. When off, `ctrl+x` copies the selection. |
@@ -151,7 +145,7 @@ Unknown keys are preserved when micro rewrites the file but have no effect in a 
 
 Sets the default reasoning effort. Supported values include `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`; the selected model may support only part of that range.
 
-The model catalog records which levels each model offers. A model that does not reason offers only `off`; one that does offers every level its catalog entry does not mark unsupported, and `xhigh` and `max` only where the entry names them. A requested level the model lacks, whether from settings, `--thinking`, an extension, or a model switch, becomes the nearest offered level above it, or below it when none is higher. The footer shows the level in use, and switching back to a model that offers the requested level restores it. `/thinking` lists and accepts only the current model's levels, and `shift+tab` cycles through them.
+The model catalog records which levels each model offers. A model that does not reason offers only `off`; one that does offers every level its catalog entry does not mark unsupported, and `xhigh` and `max` only where the entry names them. A requested level the model lacks, whether from settings, `--thinking`, or a model switch, becomes the nearest offered level above it, or below it when none is higher. The footer shows the level in use, and switching back to a model that offers the requested level restores it. `/thinking` lists and accepts only the current model's levels, and `shift+tab` cycles through them.
 
 ### updates
 
@@ -205,10 +199,6 @@ The default is `ask`. See [Security model](security.md).
 ### budget
 
 Sets a per-session cost ceiling in US dollars. `0` disables the ceiling. The total includes earlier runs resumed under the same session ID.
-
-### tool_search_threshold
-
-When extensions add more tools than this threshold, micro exposes them through `tool_search` instead of sending every tool definition on every request. The default is `15`. Set it to `0` to declare every extension tool directly. How MCP tools are reached is decided by each server's [`exposure`](mcp.md#control-exposure) instead.
 
 ### codemode
 
@@ -291,7 +281,7 @@ A provider's prompt cache expires a few minutes after its last use, so a tool th
 
 A refresh goes out at 90% of the cache lifetime, leaving at least ten seconds of margin, and only when it is expected to save at least $0.05: the extra cost of a cache miss, weighted by the chance that another request comes before expiry (certain while a run is going, 15% while idle), less the cost of the refresh. Warming stops after an hour, when a new request is sent, when the conversation is compacted or replaced, or when the model changes. Anthropic requests with extended thinking are never replayed, because the output cap changes the thinking budget their cache is keyed on.
 
-A model is eligible only when its cache lifetime is known. Anthropic's five-minute lifetime is built in; `prompt_cache_lifetimes` declares others, keyed by exact `provider/model` or by provider. Each refresh is recorded in the session ledger as `cache_warm` and counts toward the session bill, but never enters the conversation; with `cache_miss_notices` on, the transcript shows each one with its cost. `/session` shows the mode, the next decision with its economics, or why nothing is being warmed, and extensions can override each decision with [`cache_warming_decision`](extensions.md#events).
+A model is eligible only when its cache lifetime is known. Anthropic's five-minute lifetime is built in; `prompt_cache_lifetimes` declares others, keyed by exact `provider/model` or by provider. Each refresh is recorded in the session ledger as `cache_warm` and counts toward the session bill, but never enters the conversation; with `cache_miss_notices` on, the transcript shows each one with its cost. `/session` shows the mode, the next decision with its economics, or why nothing is being warmed.
 
 ```json
 { "cache_warming": "idle", "prompt_cache_lifetimes": { "openai": 300 } }
@@ -369,7 +359,7 @@ See [MCP servers](mcp.md) for HTTP servers, OAuth, exposure, and the `micro mcp`
 
 ## Project configuration
 
-A trusted project may provide `.micro/settings.json`, `.micro/mcp.json`, extensions, skills, prompts, themes, `SYSTEM.md`, and `APPEND_SYSTEM.md`. Project `settings.json` accepts `sandbox` and `default_tools`; other user settings remain controlled by `config.json`, environment variables, and command-line options.
+A trusted project may provide `.micro/settings.json`, `.micro/mcp.json`, skills, prompts, `SYSTEM.md`, and `APPEND_SYSTEM.md`. Project `settings.json` accepts `sandbox` and `default_tools`; other user settings remain controlled by `config.json`, environment variables, and command-line options.
 
 `--approve` and `--no-approve` override trust for one run. `/trust on` and `/trust off` save a decision for later runs.
 

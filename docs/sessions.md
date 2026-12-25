@@ -93,7 +93,7 @@ These commands are explicit. micro does not upload sessions automatically.
 
 `/bug [description]` writes a bug report to `micro-bug-report-<id>.zip` in the workspace and prints its path. It first asks whether to include the session transcript; the choice is also available directly as `/bug --transcript` or `/bug --no-transcript`, followed by the description.
 
-The report holds micro's version, the platform and terminal, the model and thinking level, the tools offered, loaded extensions and the ones that failed to load, and the failed replies and request attempts this session recorded, without conversation content. Global and project settings are included with secret-looking values replaced by `<redacted>` (keys such as `api_key`, `token`, `secret`, `password` or `authorization`, plus credentials in URLs) and the installation's `device_id` removed. Paths under the home directory are written with `~`. A transcript, when included, is the raw session log, so review it before sharing.
+The report holds micro's version, the platform and terminal, the model and thinking level, the tools offered, and the failed replies and request attempts this session recorded, without conversation content. Global and project settings are included with secret-looking values replaced by `<redacted>` (keys such as `api_key`, `token`, `secret`, `password` or `authorization`, plus credentials in URLs) and the installation's `device_id` removed. Paths under the home directory are written with `~`. A transcript, when included, is the raw session log, so review it before sharing.
 
 micro uploads nothing. Attach the archive to an issue at `https://github.com/rmonvfer/micro/issues/new`; `/bug --open-issue` opens that page in the browser.
 
@@ -136,7 +136,7 @@ Inspect local evidence for why a turn did not reuse its parent turn's cached pro
 micro why-miss <SESSION_ID> 4
 ```
 
-If the recorded prefix hash changed, micro identifies the changed prompt span and shows a line diff when the source content is available. It also reports a nearby local event, such as a reload, tool-list update, or extension hook.
+If the recorded prefix hash changed, micro identifies the changed prompt span and shows a line diff when the source content is available. It also reports a nearby local event, such as a reload or tool-list update.
 
 If the prefix did not change, the report checks conversation-side changes such as compaction or branching. It cannot observe provider eviction, cache lifetime, eligibility, or the provider's cache-read decision, so its output is diagnostic rather than proof of the provider-side cause.
 

@@ -1,6 +1,6 @@
 # Getting started
 
-The release installer downloads the native binary for macOS on Apple Silicon and Linux on x86_64 or ARM64. Linux binaries require glibc 2.35 or later; musl builds are not provided. Bun is optional and only required for TypeScript extensions.
+The release installer downloads the native binary for macOS on Apple Silicon and Linux on x86_64 or ARM64. Linux binaries require glibc 2.35 or later; musl builds are not provided.
 
 ## Install
 
@@ -77,7 +77,7 @@ micro treats the current directory as the workspace. Use `-C` to select another 
 micro -C /path/to/project "run the tests and summarize the failures"
 ```
 
-Every session opens on micro's mark with the version and the most useful keys beside it, followed by the instruction files, skills, prompts and extensions that loaded. It is the first block of the scrollback: startup notes and the conversation follow it, and scrolling back up, searching and selecting reach it like any other message. Press `ctrl+o` to list every key and the path each resource was read from; press it again to fold the list back. Starting a new session or resuming another keeps it at the top, an extension's `setHeader` takes its place, and `quiet_startup` in [Configuration](configuration.md) shortens or hides it.
+Every session opens on micro's mark with the version and the most useful keys beside it, followed by the instruction files, skills and prompts that loaded. It is the first block of the scrollback: startup notes and the conversation follow it, and scrolling back up, searching and selecting reach it like any other message. Press `ctrl+o` to list every key and the path each resource was read from; press it again to fold the list back. Starting a new session or resuming another keeps it at the top, and `quiet_startup` in [Configuration](configuration.md) shortens or hides it.
 
 The default sandbox policy allows writes inside the workspace and blocks network access. Built-in file tools keep `.git` and `.micro` read-only; command-level protected-path enforcement is platform-specific. See [Security model](security.md) before changing the policy.
 
@@ -153,5 +153,4 @@ Inside the interface, `/sessions`, `/resume`, `/tree`, and `/fork` provide the s
 - Read [Sessions](sessions.md) to inspect requests, costs, and cache misses.
 - Read [Configuration](configuration.md) to set defaults and add project instructions.
 - Read [MCP servers](mcp.md) to connect external tools.
-- Read [Extensions](extensions.md) to add tools, commands, and UI components.
 - Use `micro --help` and [CLI reference](cli-reference.md) for the full command list.

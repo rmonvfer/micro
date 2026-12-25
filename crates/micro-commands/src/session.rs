@@ -149,7 +149,6 @@ pub(crate) async fn fork(argument: Option<&str>, context: &CommandContext<'_>) -
     if at {
         return CommandOutcome::Fork {
             session_id: session_id.to_string(),
-            entry_id: entry.id.clone(),
             leaf: Some(entry.id.clone()),
             draft: None,
             whole: false,
@@ -163,7 +162,6 @@ pub(crate) async fn fork(argument: Option<&str>, context: &CommandContext<'_>) -
 
     CommandOutcome::Fork {
         session_id: session_id.to_string(),
-        entry_id: entry.id.clone(),
         leaf: entry.parent_id.clone(),
         draft: Some(text),
         whole: false,
@@ -385,8 +383,8 @@ pub(crate) async fn info(context: &CommandContext<'_>) -> CommandOutcome {
         }
     }
 
-    // What the ledger billed, model by model: a virtual model's turns are billed to the physical
-    // models it routed them to, and extensions' image and classifier calls to theirs.
+    // What the ledger billed, model by model: turns and scripts' image and classifier calls, each
+    // to the model that served it.
     let billed = crate::bill::bill(context.sessions, context.catalog, session_id)
         .await
         .ok()
@@ -481,7 +479,6 @@ pub(crate) async fn clone(context: &CommandContext<'_>) -> CommandOutcome {
 
     CommandOutcome::Fork {
         session_id: session_id.to_string(),
-        entry_id: head.to_string(),
         leaf: Some(head.to_string()),
         draft: None,
         whole: true,
@@ -760,7 +757,6 @@ mod tests {
         let outcome = dispatch("/fork 3", &context).await.unwrap();
         let CommandOutcome::Fork {
             session_id,
-            entry_id,
             leaf,
             draft,
             whole,
@@ -769,7 +765,6 @@ mod tests {
             panic!("expected a fork, got {outcome:?}");
         };
         assert_eq!(session_id, id);
-        assert_eq!(entry_id, "3");
         assert_eq!(leaf.as_deref(), Some("2"));
         assert_eq!(draft.as_deref(), Some("second prompt"));
         assert!(!whole);

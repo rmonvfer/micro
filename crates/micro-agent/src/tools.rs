@@ -1,11 +1,10 @@
-//! Unified tool loadout, decision, progress-forwarding, and post-processing pipeline
+//! Unified tool loadout, progress-forwarding, and post-processing pipeline
 //! shared by top-level [`Agent`] calls and [`crate::nested::NestedScope`] calls.
 
 use crate::events::Fan;
 use crate::events::Updates;
 use crate::nested;
 use crate::Agent;
-use crate::ToolDecision;
 use micro_tools::CallableTool;
 use micro_tools::Loadout;
 use micro_tools::Tool;
@@ -13,22 +12,13 @@ use micro_tools::ToolContext;
 use micro_tools::ToolOutput;
 use micro_types::now_ms;
 use micro_types::AgentEvent;
-use micro_types::ContentBlock;
-use micro_types::EventSource;
 use micro_types::LedgerEvent;
 use micro_types::Message;
-use micro_types::ToolDecline;
 use micro_types::ToolDefinition;
 use micro_types::ToolExposure;
 use micro_types::Usage;
 use serde_json::Value;
 use std::sync::Arc;
-
-/// Outcome of evaluating `before_tool` hooks for a single tool invocation.
-pub(crate) enum EvaluatedDecision {
-    Allowed { rewritten: Option<Value> },
-    Denied { reason: String, terminate: bool },
-}
 
 /// Run one tool, forwarding progress strings through `make_event` into `events`,
 /// and passing `nested` as the tool's [`micro_tools::ToolCaller`].
@@ -61,100 +51,6 @@ where
 }
 
 impl Agent {
-    /// What anything watching the run has decided about this call.
-    pub(crate) async fn decide(&self, id: &str, name: &str, arguments: &Value) -> ToolDecision {
-        match &self.hooks {
-            Some(hooks) => hooks.before_tool(id, name, arguments).await,
-            None => ToolDecision::Proceed,
-        }
-    }
-
-    /// Evaluate `before_tool` hooks uniformly for both top-level and nested tool calls.
-    ///
-    /// Records `LedgerEvent::ToolDenied` for both `Refuse` and `Terminate`. The caller emits
-    /// `decline_tool` once the corresponding start event has been published.
-    pub(crate) async fn evaluate_tool_decision(
-        &self,
-        id: &str,
-        name: &str,
-        arguments: &Value,
-    ) -> EvaluatedDecision {
-        match self.decide(id, name, arguments).await {
-            ToolDecision::Refuse(reason) => {
-                self.record_event(LedgerEvent::ToolDenied {
-                    tool: name.to_string(),
-                    reason: reason.clone(),
-                    source: EventSource::Extension(String::new()),
-                });
-                EvaluatedDecision::Denied {
-                    reason,
-                    terminate: false,
-                }
-            }
-            ToolDecision::Terminate(reason) => {
-                self.record_event(LedgerEvent::ToolDenied {
-                    tool: name.to_string(),
-                    reason: reason.clone(),
-                    source: EventSource::Extension(String::new()),
-                });
-                EvaluatedDecision::Denied {
-                    reason,
-                    terminate: true,
-                }
-            }
-            ToolDecision::Rewrite(replacement) => EvaluatedDecision::Allowed {
-                rewritten: Some(replacement),
-            },
-            ToolDecision::Proceed => EvaluatedDecision::Allowed { rewritten: None },
-        }
-    }
-
-    /// The result as it should reach the model, after anything watching has had it.
-    pub(crate) async fn rewritten(
-        &self,
-        id: &str,
-        name: &str,
-        output: String,
-        is_error: bool,
-    ) -> (String, bool) {
-        match &self.hooks {
-            Some(hooks) => hooks.after_tool(id, name, output, is_error).await,
-            None => (output, is_error),
-        }
-    }
-
-    /// Apply `after_tool` hooks uniformly to a [`ToolOutput`], returning the updated output and
-    /// its final text representation.
-    pub(crate) async fn apply_after_tool(
-        &self,
-        id: &str,
-        name: &str,
-        output: ToolOutput,
-    ) -> (ToolOutput, String) {
-        let said = output.text_content();
-        let (rewritten, is_error) = self
-            .rewritten(id, name, said.clone(), output.is_error)
-            .await;
-        let updated = match rewritten == said {
-            true => ToolOutput { is_error, ..output },
-            false => ToolOutput {
-                content: vec![ContentBlock::text(rewritten.clone())],
-                structured: None,
-                is_error,
-                usage: output.usage,
-                cost: output.cost,
-            },
-        };
-        (updated, rewritten)
-    }
-
-    pub(crate) fn decline_tool(&self, decline: ToolDecline, events: &Fan<'_>) {
-        if let Ok(data) = serde_json::to_value(&decline) {
-            self.record_custom(ToolDecline::RECORD, data);
-        }
-        events.send(AgentEvent::ToolDeclined { decline });
-    }
-
     pub(crate) async fn finish_call(
         &self,
         id: String,
@@ -213,14 +109,14 @@ impl Agent {
             raw_output.usage = None;
         }
 
-        let (final_output, output_text) = self.apply_after_tool(&id, &name, raw_output).await;
+        let output_text = raw_output.text_content();
         let ToolOutput {
             content,
             is_error,
             usage,
             cost,
             ..
-        } = final_output;
+        } = raw_output;
 
         events.send(AgentEvent::ToolEnd {
             id: id.clone(),

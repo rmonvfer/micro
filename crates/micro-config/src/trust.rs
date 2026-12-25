@@ -13,7 +13,6 @@ pub const TRUST_FILE_NAME: &str = "trust.json";
 const TRUST_REQUIRING: &[&str] = &[
     "settings.json",
     "mcp.json",
-    "extensions",
     "skills",
     "prompts",
     "themes",

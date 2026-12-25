@@ -5,17 +5,16 @@ use crate::WritableRoot;
 use std::path::PathBuf;
 
 const BASE_POLICY: &str = include_str!("seatbelt_base_policy.sbpl");
+const READ_POLICY: &str = "; allow read-only file operations\n(allow file-read*)";
+const PROCESS_POLICY: &str =
+    "; child processes inherit the policy\n(allow process-exec)\n(allow process-fork)";
 const NETWORK_POLICY: &str = include_str!("seatbelt_network_policy.sbpl");
 
 /// Only the copy in `/usr/bin` is ever run.
 pub(crate) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 pub(crate) fn seatbelt_args(rules: &SandboxRules, command: Vec<String>) -> Vec<String> {
-    let (write_policy, mut definitions) = write_policy(&rules.writable_roots);
-    let (read_policy, read_definitions) = read_policy(rules.readable_roots.as_deref());
-    definitions.extend(read_definitions);
-    let (process_policy, process_definitions) = process_policy(&rules.allowed_executables);
-    definitions.extend(process_definitions);
+    let (write_policy, definitions) = write_policy(&rules.writable_roots);
     let network_policy = if rules.allow_network {
         format!("(allow network-outbound)\n(allow network-inbound)\n{NETWORK_POLICY}")
     } else {
@@ -23,7 +22,7 @@ pub(crate) fn seatbelt_args(rules: &SandboxRules, command: Vec<String>) -> Vec<S
     };
 
     let profile =
-        format!("{BASE_POLICY}\n{process_policy}\n{read_policy}\n{write_policy}\n{network_policy}");
+        format!("{BASE_POLICY}\n{PROCESS_POLICY}\n{READ_POLICY}\n{write_policy}\n{network_policy}");
 
     let mut args = vec!["-p".to_string(), profile];
     args.extend(
@@ -34,63 +33,6 @@ pub(crate) fn seatbelt_args(rules: &SandboxRules, command: Vec<String>) -> Vec<S
     args.push("--".to_string());
     args.extend(command);
     args
-}
-
-fn read_policy(roots: Option<&[PathBuf]>) -> (String, Vec<(String, PathBuf)>) {
-    let Some(roots) = roots else {
-        return (
-            "; allow read-only file operations\n(allow file-read*)".to_string(),
-            Vec::new(),
-        );
-    };
-    let mut matches = Vec::new();
-    let mut definitions = Vec::new();
-    for (index, root) in roots.iter().enumerate() {
-        let name = format!("READABLE_ROOT_{index}");
-        definitions.push((name.clone(), root.clone()));
-        matches.push(format!("(literal (param \"{name}\"))"));
-        matches.push(format!("(subpath (param \"{name}\"))"));
-    }
-    if matches.is_empty() {
-        return (String::new(), definitions);
-    }
-
-    matches.push("(literal \"/\")".to_string());
-    (
-        format!(
-            "; extension read allowlist, and the root directory every path in it is reached
-; through: seatbelt grants a subtree without granting the directory the walk starts from, and a
-; runtime that cannot stat `/` dies before it can say why. The literal admits the root directory
-; itself, not what is under it, so the allowlist above still decides what can be read.
-(allow file-read*\n{}\n)",
-            matches.join("\n")
-        ),
-        definitions,
-    )
-}
-
-fn process_policy(executables: &[PathBuf]) -> (String, Vec<(String, PathBuf)>) {
-    if executables.is_empty() {
-        return (
-            "; child processes inherit the policy\n(allow process-exec)\n(allow process-fork)"
-                .to_string(),
-            Vec::new(),
-        );
-    }
-    let mut matches = Vec::new();
-    let mut definitions = Vec::new();
-    for (index, executable) in executables.iter().enumerate() {
-        let name = format!("ALLOWED_EXECUTABLE_{index}");
-        definitions.push((name.clone(), executable.clone()));
-        matches.push(format!("(literal (param \"{name}\"))"));
-    }
-    (
-        format!(
-            "; extension runtime only\n(allow process-exec {})",
-            matches.join(" ")
-        ),
-        definitions,
-    )
 }
 
 /// The `file-write*` rule for `roots`, plus the parameter definitions it refers to.
@@ -138,8 +80,6 @@ mod tests {
         SandboxRules {
             writable_roots: roots,
             allow_network,
-            readable_roots: None,
-            allowed_executables: Vec::new(),
         }
     }
 
@@ -230,26 +170,5 @@ mod tests {
         );
         let separator = args.iter().position(|arg| arg == "--").unwrap();
         assert_eq!(&args[separator + 1..], ["/bin/bash", "-c", "-p"]);
-    }
-
-    #[test]
-    fn an_extension_profile_does_not_grant_ambient_reads_or_process_fork() {
-        let rules = SandboxRules {
-            writable_roots: Vec::new(),
-            allow_network: false,
-            readable_roots: Some(vec![PathBuf::from("/host"), PathBuf::from("/extension")]),
-            allowed_executables: vec![PathBuf::from("/usr/local/bin/bun")],
-        };
-        let args = seatbelt_args(&rules, vec!["/usr/local/bin/bun".to_string()]);
-        let profile = &args[1];
-        assert!(
-            !profile
-                .lines()
-                .any(|line| line.trim() == "(allow file-read*)"),
-            "{profile}"
-        );
-        assert!(!profile.contains("(allow process-fork)"), "{profile}");
-        assert!(profile.contains("ALLOWED_EXECUTABLE_0"), "{profile}");
-        assert!(args.contains(&"-DREADABLE_ROOT_0=/host".to_string()));
     }
 }

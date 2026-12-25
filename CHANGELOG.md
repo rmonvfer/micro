@@ -10,6 +10,7 @@
 ### Removed
 
 - Remove parallel attempts and the compare page from the desktop app. Threads created as attempts stay as worktree threads.
+- Remove TypeScript extensions, plugins, package installs, virtual models and pi compatibility. Skills and prompt templates load from the user and project directories. Bun is no longer needed to build, test or run micro.
 - Remove the llama.cpp router, `micro llama` and local model listings. Providers with a custom `base_url` are unchanged.
 
 ## [0.2.12] - 2026-10-11

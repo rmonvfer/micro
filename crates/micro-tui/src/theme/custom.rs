@@ -12,7 +12,6 @@ pub type Resolved = Vec<(String, Color)>;
 /// A theme file, read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parsed {
-    pub name: String,
     /// The background the theme was made for, when the file says.
     pub appearance: Option<TerminalTheme>,
     pub colors: Resolved,
@@ -31,7 +30,6 @@ fn to_ratatui_color(color: micro_theme::ThemeColor) -> Color {
 pub fn parse(contents: &str, required: &[&str]) -> Result<Parsed, String> {
     let parsed = micro_theme::parse(contents, required)?;
     Ok(Parsed {
-        name: parsed.name,
         appearance: parsed.appearance,
         colors: parsed
             .colors
@@ -64,7 +62,7 @@ mod tests {
 
     #[test]
     fn a_theme_resolves_its_variables() {
-        let name = parse(
+        let resolved = parse(
             r##"{
                 "name": "mine",
                 "vars": { "brand": "#8abeb7", "alias": "brand" },
@@ -72,10 +70,9 @@ mod tests {
             }"##,
             REQUIRED,
         )
-        .unwrap();
-        let (name, resolved) = (name.name, name.colors);
+        .unwrap()
+        .colors;
 
-        assert_eq!(name, "mine");
         assert_eq!(resolved[0], ("accent".into(), Color::Rgb(0x8a, 0xbe, 0xb7)));
         assert_eq!(resolved[1], ("text".into(), Color::Rgb(0xd4, 0xd4, 0xd4)));
     }

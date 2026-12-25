@@ -1,6 +1,6 @@
 # Image and classifier models
 
-The catalog lists three types of model. Chat models hold conversations and are the only ones `/model` and `--model` offer. Image models generate images from a prompt and optional input images. Classifier models answer typed questions about a JSON state with probabilities. Extensions reach the last two through `ctx.modelRegistry` and `codemode` scripts through [`models`](codemode.md#models); their usage is billed to the session like any turn.
+The catalog lists three types of model. Chat models hold conversations and are the only ones `/model` and `--model` offer. Image models generate images from a prompt and optional input images. Classifier models answer typed questions about a JSON state with probabilities. `codemode` scripts reach the last two through [`models`](codemode.md#models); their usage is billed to the session like any turn.
 
 List each type from the command line:
 
@@ -65,16 +65,10 @@ result.answers.approved.probability; // 0.97
 
 A choice answer carries `choice`, every option's `probabilities` and a `confidence`; a score answer carries the expected `score` and a `confidence`; a bool answer carries the `probability` of yes.
 
-## The model registry
-
-`ctx.modelRegistry` answers lookups from the catalog micro last reported: `find(provider, id)` for a chat model, `findOfType(type, provider, id)`, `getAll()`, `getAvailable()`, `getModelsOfType(type)`, `getAvailableOfType(type)`, `getAllModels()` and `getAllAvailable()`. A model is available when its provider has a credential. `refresh()` reads the catalog again after a sign-in.
-
-`generateImages()` and `classify()` need the `provider_stream` capability. Each resolves the provider's credential when it is called, refreshing an expired token, and never hands it to the extension. A failed request resolves with `stopReason: "error"` and an `errorMessage`; a malformed request or an unknown model rejects.
-
 ## Usage and cost
 
-When the service reports token counts, `result.usage` carries them with their cost at the model's catalog price. micro records each call in the session ledger as a `model_call` event naming the extension that made it, so it counts toward the footer's session cost, `/session` and `micro bill`. Models without a catalog price, such as TypeSafe's direct `jev-latest`, report tokens at no cost.
+When the service reports token counts, `result.usage` carries them with their cost at the model's catalog price. micro records each call in the session ledger as a `model_call` event naming the tool that made it, so it counts toward the footer's session cost, `/session` and `micro bill`. Models without a catalog price, such as TypeSafe's direct `jev-latest`, report tokens at no cost.
 
 ## From Rust
 
-`micro_provider::ModelRuntime` is the same registry for code inside micro: `models_of_type`, `available_of_type`, `all_models`, `find_of_type`, `generate_images` and `classify`, each resolving credentials at call time. `micro_provider::model_call_event` turns a result's usage into the ledger event that bills it.
+`micro_provider::ModelRuntime` is the registry for code inside micro: `models_of_type`, `available_of_type`, `find_of_type`, `generate_images` and `classify`, each resolving credentials at call time. `micro_provider::model_call_event` turns a result's usage into the ledger event that bills it.

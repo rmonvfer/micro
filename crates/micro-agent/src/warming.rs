@@ -5,7 +5,6 @@
 //! last request with a one-token output cap shortly before the cache would expire, but only when
 //! the replay is expected to save more than it costs.
 
-use crate::Hooks;
 use crate::Record;
 use micro_models::ModelCost;
 use micro_models::ModelPricingExt;
@@ -196,8 +195,6 @@ pub struct WarmingStatus {
     pub next_warm_at: Option<SystemTime>,
     /// The pending decision, or the one that stopped warming.
     pub decision: Option<WarmingDecision>,
-    /// Whether an extension changed the decision.
-    pub extension_override: bool,
 }
 
 impl WarmingStatus {
@@ -207,7 +204,6 @@ impl WarmingStatus {
             reason: Some(reason.into()),
             next_warm_at: None,
             decision: None,
-            extension_override: false,
         }
     }
 }
@@ -223,8 +219,6 @@ impl Default for WarmingStatus {
 pub struct WarmNotice {
     /// What the refresh cost, in dollars.
     pub cost: f64,
-    /// Whether an extension asked for the refresh against micro's own decision.
-    pub extension_override: bool,
 }
 
 type WarmListener = Arc<dyn Fn(WarmNotice) + Send + Sync>;
@@ -276,36 +270,28 @@ impl WarmingWatch {
             reason: None,
             next_warm_at: Some(next_warm_at),
             decision: Some(decision),
-            extension_override: false,
         };
     }
 
-    fn refreshing(&self, decision: WarmingDecision, extension_override: bool) {
+    fn refreshing(&self, decision: WarmingDecision) {
         let mut watched = self.lock();
         watched.status = WarmingStatus {
             state: WarmingState::Refreshing,
             reason: None,
             next_warm_at: None,
             decision: Some(decision),
-            extension_override,
         };
     }
 
     fn stopped(&self, reason: &str) {
-        self.stopped_on(reason, None, false);
+        self.stopped_on(reason, None);
     }
 
-    fn stopped_on(
-        &self,
-        reason: &str,
-        decision: Option<WarmingDecision>,
-        extension_override: bool,
-    ) {
+    fn stopped_on(&self, reason: &str, decision: Option<WarmingDecision>) {
         let mut watched = self.lock();
         watched.basis = None;
         watched.status = WarmingStatus {
             decision,
-            extension_override,
             ..WarmingStatus::inactive(reason)
         };
     }
@@ -355,8 +341,6 @@ pub(crate) struct WarmRequest {
     pub usage: Usage,
     pub cost: ModelCost,
     pub recorder: Option<UnboundedSender<Record>>,
-    /// What may overrule each decision.
-    pub hooks: Option<Arc<dyn Hooks>>,
 }
 
 /// The warmer for one agent: at most one request is kept warm at a time.
@@ -499,21 +483,12 @@ async fn keep_warm(
             return;
         }
         let decision = decide(prompt_tokens, &request.cost, idling);
-        let action = match &request.hooks {
-            Some(hooks) => hooks
-                .cache_warming_decision(&decision)
-                .await
-                .unwrap_or(decision.action()),
-            None => decision.action(),
-        };
-        let extension_override = action != decision.action();
-        if action == WarmingAction::Stop {
-            let reason = match (extension_override, decision.economics_available) {
-                (true, _) => "stopped by extension",
-                (false, true) => "expected savings below threshold",
-                (false, false) => "cache economics unavailable",
+        if decision.action() == WarmingAction::Stop {
+            let reason = match decision.economics_available {
+                true => "expected savings below threshold",
+                false => "cache economics unavailable",
             };
-            watch.stopped_on(reason, Some(decision), extension_override);
+            watch.stopped_on(reason, Some(decision));
             return;
         }
         if Instant::now().duration_since(due) > margin / 2 {
@@ -521,7 +496,7 @@ async fn keep_warm(
             return;
         }
 
-        watch.refreshing(decision, extension_override);
+        watch.refreshing(decision);
         let Ok(api_key) = request.api_key.current().await else {
             watch.stopped("no credential for the refresh");
             return;
@@ -547,7 +522,6 @@ async fn keep_warm(
                     }
                     watch.notify(WarmNotice {
                         cost: request.cost.price(usage).total(),
-                        extension_override,
                     });
                     break;
                 }
@@ -647,17 +621,13 @@ mod tests {
 
     #[test]
     fn a_refresh_reads_as_its_cost() {
-        let notice = |cost, extension_override| WarmNotice {
-            cost,
-            extension_override,
-        };
         assert_eq!(
-            format_warm_notice(&notice(0.03, false)),
+            format_warm_notice(&WarmNotice { cost: 0.03 }),
             "Cache warmed: $0.030"
         );
         assert_eq!(
-            format_warm_notice(&notice(0.012345, true)),
-            "Cache warmed (extension override): $0.012345"
+            format_warm_notice(&WarmNotice { cost: 0.012345 }),
+            "Cache warmed: $0.012345"
         );
     }
 
@@ -668,7 +638,6 @@ mod tests {
             reason: None,
             next_warm_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_725)),
             decision: Some(decide(1_000_000, &cost(), true)),
-            extension_override: false,
         };
         let line = format_warming_status(&status, SystemTime::UNIX_EPOCH);
         assert!(

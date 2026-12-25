@@ -871,13 +871,13 @@ mod tests {
             .map(|name| (name.to_string(), serde_json::json!("#c4cbd4")))
             .collect();
         let data = serde_json::json!({
-            "name": "Package Test",
+            "name": "Slate Test",
             "appearance": "dark",
             "colors": colors,
             "export": { "pageBg": "#101214", "cardBg": "#202224" }
         });
         let theme = parse_terminal_theme(&data.to_string(), ThemeSource::User).unwrap();
-        assert_eq!(theme.name.as_ref(), "Package Test");
+        assert_eq!(theme.name.as_ref(), "Slate Test");
         assert_eq!(
             to_rgb(theme.surface),
             RgbColor {

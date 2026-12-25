@@ -1,5 +1,5 @@
-//! What image and classifier models are asked and what they answer, in the shapes pi-ai gives
-//! them, so a script or an extension reads the same JSON from micro as from pi.
+//! What image and classifier models are asked and what they answer, in the JSON shapes a script
+//! reads and writes.
 
 use micro_models::token_usage;
 use micro_models::ModelDef;

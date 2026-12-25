@@ -12,15 +12,10 @@ pub const FILE_NAME: &str = "config.json";
 
 pub mod assignments;
 mod atomic;
-mod capabilities;
 mod project;
 mod settings;
 mod trust;
 mod types;
-
-pub use capabilities::CapabilityDecision;
-pub use capabilities::CapabilityStore;
-pub use capabilities::CAPABILITIES_FILE_NAME;
 
 pub use project::ProjectConfig;
 pub use project::PROJECT_SETTINGS_FILE;
@@ -212,9 +207,6 @@ pub struct Config {
     /// Models this workspace may use, when it should not have the whole catalog.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scoped_models: Option<Vec<String>>,
-    /// How many tools beyond the built-in ones are described to the model up front.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_search_threshold: Option<usize>,
     /// Which built-in tools a session starts with: plain names replace the defaults, `+name` and
     /// `-name` add to or take from them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,9 +238,6 @@ pub struct Config {
     /// How the `codemode` tool behaves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codemode: Option<CodemodeConfig>,
-    /// Extensions to load beyond the ones found in the project and the home directory.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub extensions: Option<Vec<String>>,
     /// This installation's stable UUID, created the first time a sign-in needs one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
@@ -468,9 +457,6 @@ impl Config {
                 .unwrap_or(defaults.http_idle_timeout)
                 .max(1),
             scoped_models: self.scoped_models.clone().unwrap_or(defaults.scoped_models),
-            tool_search_threshold: self
-                .tool_search_threshold
-                .unwrap_or(defaults.tool_search_threshold),
             default_tools: self.default_tools.clone(),
             compaction: self.compaction.clone().unwrap_or_default(),
             image_limits: self.image_limits.clone().unwrap_or_default(),
@@ -484,7 +470,6 @@ impl Config {
             sandbox: self.sandbox.clone().or(defaults.sandbox),
 
             budget: self.budget.unwrap_or(defaults.budget).max(0.0),
-            extensions: self.extensions.clone().unwrap_or(defaults.extensions),
             codemode_mode: self
                 .codemode
                 .as_ref()
@@ -556,7 +541,6 @@ impl Config {
             http_idle_timeout: take(&mut fields, "http_idle_timeout", path)?,
             http_proxy: take(&mut fields, "http_proxy", path)?,
             scoped_models: take(&mut fields, "scoped_models", path)?,
-            tool_search_threshold: take(&mut fields, "tool_search_threshold", path)?,
             default_tools: take(&mut fields, "default_tools", path)?,
             compaction: take(&mut fields, "compaction", path)?,
             image_limits: take(&mut fields, "image_limits", path)?,
@@ -567,7 +551,6 @@ impl Config {
             sandbox: take(&mut fields, "sandbox", path)?,
             budget: take(&mut fields, "budget", path)?,
             codemode: take(&mut fields, "codemode", path)?,
-            extensions: take(&mut fields, "extensions", path)?,
             device_id: take(&mut fields, "device_id", path)?,
             external_editor: take(&mut fields, "external_editor", path)?,
             copy_on_select: take(&mut fields, "copy_on_select", path)?,

@@ -96,7 +96,7 @@ pub enum LedgerEvent {
     },
     /// The conversation now continues from a different entry.
     HeadMoved { entry_id: String },
-    /// A tool call something watching the run would not let happen.
+    /// A tool call that was refused. Nothing writes this kind; it is read from the logs that hold it.
     ToolDenied {
         tool: String,
         reason: String,
@@ -110,15 +110,6 @@ pub enum LedgerEvent {
         allowed: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_call_id: Option<String>,
-    },
-    /// An extension asking the host for something, and what it was told.
-    ExtensionCrossing {
-        extension: String,
-        kind: String,
-        name: String,
-        allowed: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        detail: Option<Value>,
     },
     /// The cacheable part of the request changed, and why.
     PrefixChanged {
@@ -137,12 +128,12 @@ pub enum LedgerEvent {
         /// US dollars.
         cost: f64,
     },
-    /// A request to an image or classifier model, made outside the conversation by an extension
-    /// or a script, and what it was billed for.
+    /// A request to an image or classifier model, made outside the conversation by a script,
+    /// and what it was billed for.
     ModelCall {
         /// `generate_images` or `classify`.
         operation: String,
-        /// Who asked: an extension's name, or the tool a script ran in.
+        /// Who asked: the tool a script ran in.
         requested_by: String,
         provider: String,
         model: String,
@@ -217,6 +208,7 @@ pub enum EventSource {
     SystemPrompt,
     ProjectInstructions,
     Skill(String),
+    /// Nothing writes this source; it is read from the logs that name it.
     Extension(String),
     Tool(String),
     Compaction,
@@ -449,13 +441,6 @@ mod tests {
                 allowed: false,
                 tool_call_id: Some("call_1".into()),
             },
-            LedgerEvent::ExtensionCrossing {
-                extension: "deploy".into(),
-                kind: "exec".into(),
-                name: "git".into(),
-                allowed: true,
-                detail: None,
-            },
             LedgerEvent::PrefixChanged {
                 reason: "reload".into(),
                 from_hash: "aa".into(),
@@ -521,6 +506,21 @@ mod tests {
                 cost: CompactionCost::default(),
             }
         );
+    }
+
+    #[test]
+    fn a_log_line_for_a_removed_feature_still_parses() {
+        let crossing = r#"{"type":"extension_crossing","extension":"deploy","kind":"exec","name":"git","allowed":true,"detail":{"code":0}}"#;
+        assert!(matches!(
+            serde_json::from_str::<LedgerEvent>(crossing).unwrap(),
+            LedgerEvent::Unknown
+        ));
+        for source in ["extension", "extension:router"] {
+            let line = format!(
+                r#"{{"type":"tool_denied","tool":"bash","reason":"no","source":"{source}"}}"#
+            );
+            serde_json::from_str::<LedgerEvent>(&line).expect("an old source name still parses");
+        }
     }
 
     /// A log written by a later build carries kinds this one has never seen.
