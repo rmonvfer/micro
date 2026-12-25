@@ -4,17 +4,19 @@
 
 ### Changed
 
-- The file tools (`read`, `write`, `edit`, `multi_edit`, `ls`, `grep` and `find`) accept absolute paths and home-relative paths such as `~/notes.md`, and follow `..` and symlinks out of the workspace.
-- A saved model whose provider is gone gives way to the default model with the notice `/resume` gives, at launch and in the desktop app, instead of stopping the session from opening. A model named with `--model`, `-c model=` or `MICRO_MODEL` still has to resolve.
+- The file tools (`read`, `write`, `edit`, `multi_edit`, `ls`, `grep` and `find`) accept absolute paths and home-relative paths such as `~/notes.md`, and follow `..` and symlinks out of the workspace. `read`, `write`, `edit` and `multi_edit` refuse a path that is not a regular file, such as a device or a named pipe.
+- A saved model whose provider is gone, or a saved `provider` that is gone, gives way to the default model with the notice `/resume` gives, at launch and in the desktop app, instead of stopping the session from opening. A model named with `--model`, `-c model=` or `MICRO_MODEL` still has to resolve, and so does a provider named with `--provider`, `-c provider=` or `MICRO_PROVIDER`.
+- A `models.json` that does not load, such as one naming the removed `api` values `virtual` or `llama-cpp-classify`, stops the run with an error that names the file. It used to be ignored whole, along with every other provider in it. `micro auth` commands report it and carry on.
+- A desktop keymap that names an unknown command keeps its other shortcuts, and Settings shows which commands were skipped.
 - The desktop app skips a saved panel tab of a kind it does not know and restores the rest of its state.
 - A project whose `.micro/` directory holds only `themes` needs no trust decision. Themes load from the user theme directory.
 
 ### Removed
 
 - Remove parallel attempts and the compare page from the desktop app. Threads created as attempts stay as worktree threads.
-- Remove TypeScript extensions, plugins, package installs, virtual models and pi compatibility. Skills and prompt templates load from the user and project directories. Bun is no longer needed to build, test or run micro.
+- Remove TypeScript extensions, plugins, package installs, virtual models and pi compatibility. Skills and prompt templates load from the user and project directories. Bun is no longer needed to build, test or run micro. `micro install`, `micro remove` and `micro list` are gone, and the `extensions` and `tool_search_threshold` settings are ignored.
 - Remove the llama.cpp router, `micro llama` and local model listings. Providers with a custom `base_url` are unchanged.
-- Remove the command sandbox, `--sandbox`, `micro sandbox`, `/sandbox`, access approvals and the desktop app's access setting. Commands and file tools run with the user's own access and are no longer limited to the workspace.
+- Remove the command sandbox, `--sandbox`, `micro sandbox`, `/sandbox`, access approvals and the desktop app's access setting. Commands and file tools run with the user's own access and are no longer limited to the workspace. The `sandbox` setting is ignored.
 
 ## [0.2.12] - 2026-10-11
 

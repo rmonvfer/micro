@@ -56,7 +56,7 @@ pub struct TuiOptions {
     pub thinking: ThinkingLevel,
     /// The palette to paint in.
     pub theme: Option<Theme>,
-    /// Where what the runtime wants said arrives, when anything has something to say.
+    /// Where notices from the runtime arrive, and requests the interface answers.
     pub questions: Option<crate::ui::UiRequests>,
     /// How a slash command is run.
     pub commands: Option<Box<dyn Commands + 'static>>,

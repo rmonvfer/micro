@@ -465,11 +465,6 @@ impl Tree {
         self.index.get(id).and_then(|&idx| self.entries.get(idx))
     }
 
-    /// Where an entry sits along the path from the root to the head, counting from zero.
-    pub fn position_on_path(&self, id: &str) -> Option<usize> {
-        self.path_ids().iter().position(|entry_id| entry_id == id)
-    }
-
     /// Every entry that continues directly from `id`, oldest first.
     pub fn children(&self, id: Option<&str>) -> Vec<&Entry> {
         self.entries

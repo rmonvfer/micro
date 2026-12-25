@@ -559,7 +559,7 @@ mod tests {
             repository: "/tmp/repo".into(),
         });
         let mut json = serde_json::to_value(&thread).unwrap();
-        json["attempt"] = serde_json::json!({ "run": "r1", "index": 1 });
+        json["attempt"] = serde_json::json!({ "run": "r1", "letter": "A" });
         let thread: ThreadState = serde_json::from_value(json).unwrap();
         assert!(thread.worktree.is_some());
     }

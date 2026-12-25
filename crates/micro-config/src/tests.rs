@@ -665,6 +665,21 @@ fn a_config_that_lists_extensions_still_loads() {
 }
 
 #[test]
+fn a_config_that_sets_a_tool_search_threshold_still_loads() {
+    let path = scratch("tool-search-key").join("config.json");
+    fs::write(
+        &path,
+        r#"{"model": "anthropic/claude-opus-5", "tool_search_threshold": 40, "budget": 2.5}"#,
+    )
+    .unwrap();
+
+    let config = Config::load_from(&path).unwrap();
+    config.resolve(&Overrides::default(), |_| None).unwrap();
+    assert_eq!(config.model.as_deref(), Some("anthropic/claude-opus-5"));
+    assert_eq!(config.budget, Some(2.5));
+}
+
+#[test]
 fn a_config_that_names_a_sandbox_still_loads() {
     let path = scratch("sandbox-key").join("config.json");
     for sandbox in [

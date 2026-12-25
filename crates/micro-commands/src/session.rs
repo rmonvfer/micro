@@ -383,8 +383,8 @@ pub(crate) async fn info(context: &CommandContext<'_>) -> CommandOutcome {
         }
     }
 
-    // What the ledger billed: turns and image and classifier calls to the model that served each,
-    // and what tools spent on models to the tool.
+    // What the ledger billed: turns, compaction summaries and image and classifier calls to the
+    // model that served each, and what tools spent on models to the tool.
     let billed = crate::bill::bill(context.sessions, context.catalog, session_id)
         .await
         .ok()
