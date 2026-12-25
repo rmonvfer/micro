@@ -92,6 +92,21 @@ use crate::{
 const APP_IDENTIFIER: &str = "es.ai-labs.harness";
 const APP_NAME: &str = "Harness";
 
+fn hidden_capture() -> bool {
+    cfg!(feature = "dev-control")
+        && std::env::var_os("HARNESS_CONTROL_DIR").is_some()
+        && std::env::var_os("HARNESS_CONTROL_HIDDEN").is_some()
+}
+
+fn minimum_window_width() -> f32 {
+    // Hidden captures also exercise compact headers below the desktop window limit.
+    if hidden_capture() {
+        560.
+    } else {
+        640.
+    }
+}
+
 pub fn run(sessions: micro_session::SessionStore) {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
@@ -140,9 +155,7 @@ pub fn run(sessions: micro_session::SessionStore) {
         .detach();
 
         let bounds = Bounds::centered(None, size(px(1320.), px(840.)), cx);
-        let show_window = !(cfg!(feature = "dev-control")
-            && std::env::var_os("HARNESS_CONTROL_DIR").is_some()
-            && std::env::var_os("HARNESS_CONTROL_HIDDEN").is_some());
+        let show_window = !hidden_capture();
         let opened = cx.open_window(
             WindowOptions {
                 show: show_window,
@@ -156,7 +169,7 @@ pub fn run(sessions: micro_session::SessionStore) {
                     )),
                 }),
                 app_owns_titlebar_drag: true,
-                window_min_size: Some(size(px(640.), px(420.))),
+                window_min_size: Some(size(px(minimum_window_width()), px(420.))),
                 ..Default::default()
             },
             |window, cx| {

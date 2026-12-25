@@ -316,7 +316,9 @@ impl SidebarChromeFooter {
                 .icon("zap")
                 .render(theme)
         } else {
-            IconButton::new("sidebar-command-palette", "zap").render(theme)
+            IconButton::new("sidebar-command-palette", "zap")
+                .wide()
+                .render(theme)
         };
         button
             .track_focus(&self.palette_focus)

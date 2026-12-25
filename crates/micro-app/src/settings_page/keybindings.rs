@@ -481,9 +481,9 @@ impl KeybindingsSettings {
         if let Some(notice) = KeymapStore::notice(cx) {
             top.push(
                 div()
-                    .px(px(16.))
-                    .py(px(8.))
-                    .text_size(px(13.))
+                    .px(theme.spacing(DynamicSpacing::Base16))
+                    .py(theme.spacing(DynamicSpacing::Base08))
+                    .text_size(LabelSize::Default.rems())
                     .text_color(theme.warning())
                     .child(notice)
                     .into_any_element(),
@@ -659,7 +659,7 @@ impl KeybindingsSettings {
                                     |_| key.to_owned(),
                                     |key| key.display(os).to_string(),
                                 );
-                                keycap(label, theme)
+                                KeyBinding::render_labels([label], theme)
                             }))
                             .children(binding.when.map(|expression| {
                                 div()

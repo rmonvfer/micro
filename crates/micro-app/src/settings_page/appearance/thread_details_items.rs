@@ -37,10 +37,9 @@ impl ThreadDetailsItemsRow {
             options,
             theme,
             cx,
-            |index, page, cx| {
+            |index, _, cx| {
                 if let Some(item) = DETAIL_ITEMS.get(index) {
                     SettingsStore::update(cx, |settings| item.toggle(settings));
-                    page.open_dropdown = Some(ID);
                 } else {
                     SettingsStore::update(cx, reset_items);
                 }

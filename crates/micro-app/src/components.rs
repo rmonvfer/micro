@@ -11,6 +11,7 @@ mod tab;
 mod tooltip;
 
 pub use button::{Button, ButtonStyle, IconButton};
+pub(crate) use context_menu::MenuItem;
 pub use context_menu::{ContextMenu, MenuEntry};
 pub use decoration::{Divider, Indicator};
 pub use fade_text::FadeText;

@@ -259,8 +259,9 @@ async fn perform(
         }
         "resize" => {
             let dimensions = coordinates(argument)?;
-            if dimensions.x < px(640.) || dimensions.y < px(420.) {
-                bail!("resize needs at least 640 by 420 points");
+            let minimum = crate::minimum_window_width();
+            if dimensions.x < px(minimum) || dimensions.y < px(420.) {
+                bail!("resize needs at least {minimum} by 420 points");
             }
             window.update(cx, |_, window, _| {
                 window.resize(gpui::size(dimensions.x, dimensions.y));

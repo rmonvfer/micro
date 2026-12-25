@@ -2,7 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::{div, prelude::*, px, Context, Focusable, TestAppContext, Window};
 
-use super::{ContextMenu, ListItem, ListItemSpacing, MenuEntry, Tab};
+use super::{ContextMenu, IconButton, ListItem, ListItemSpacing, MenuEntry, MenuItem, Tab};
 use crate::theme::{self, ActiveThemeExt};
 
 struct ListAndTabs;
@@ -42,6 +42,21 @@ impl Render for ListAndTabs {
         div()
             .flex()
             .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .child(
+                        IconButton::new("square", "zap")
+                            .render(theme)
+                            .debug_selector(|| "square".into()),
+                    )
+                    .child(
+                        IconButton::new("wide", "zap")
+                            .wide()
+                            .render(theme)
+                            .debug_selector(|| "wide".into()),
+                    ),
+            )
             .children(
                 [
                     ("dense", ListItemSpacing::Dense),
@@ -81,6 +96,12 @@ fn list_rows_and_tabs_follow_size_tokens() {
     let (_, cx) = app.add_window_view(|_, _| ListAndTabs);
     cx.run_until_parked();
 
+    let square = cx.debug_bounds("square").unwrap().size;
+    let wide = cx.debug_bounds("wide").unwrap().size;
+    assert_eq!(square.width, square.height);
+    assert_eq!(wide.height, square.height);
+    assert!(wide.width > square.width);
+
     for (selector, height) in [
         ("dense", 24.),
         ("extra-dense", 22.),
@@ -110,19 +131,23 @@ fn context_menu_keyboard_skips_inert_rows_and_dismisses() {
             };
             let mut disabled = item("Disabled");
             disabled.disabled = true;
-            ContextMenu::new(cx)
-                .header("Header")
-                .entry(item("First"))
-                .entry(disabled)
-                .separator()
-                .entry(item("Last"))
-                .on_dismiss(move |_, _| events.borrow_mut().push("Dismiss"))
+            let entries = vec![
+                MenuItem::Header("Header".into()),
+                MenuItem::Entry(item("First")),
+                MenuItem::Entry(disabled),
+                MenuItem::Separator,
+                MenuItem::Entry(item("Last")),
+            ];
+            let mut menu =
+                ContextMenu::new(cx).on_dismiss(move |_, _| events.borrow_mut().push("Dismiss"));
+            menu.set_items(entries);
+            menu
         }
     });
     cx.update(|window, cx| window.focus(&menu.focus_handle(cx), cx));
     cx.run_until_parked();
 
-    cx.simulate_keystrokes("down down enter");
+    cx.simulate_keystrokes("down enter");
     assert_eq!(&*events.borrow(), &["Last", "Dismiss"]);
     cx.simulate_keystrokes("home enter end up enter escape");
     assert_eq!(

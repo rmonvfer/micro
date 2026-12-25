@@ -3,10 +3,10 @@ use std::rc::Rc;
 
 use gpui::{
     div, prelude::*, AnyElement, App, Context, Div, ElementId, FocusHandle, Focusable,
-    KeyDownEvent, Role, ScrollHandle, SharedString, Stateful, Toggled, Window,
+    KeyDownEvent, Rems, Role, ScrollHandle, SharedString, Stateful, Toggled, Window,
 };
 
-use super::{icon, KeyBinding, ListItem, ListSeparator, ListSubHeader};
+use super::{icon, Checkbox, KeyBinding, ListItem, ListSeparator, ListSubHeader};
 use crate::theme::{
     elevated, sizes::MENU_MIN_WIDTH, ActiveThemeExt, DynamicSpacing, Elevation, IconSize, Theme,
     UI_FONT_FAMILY,
@@ -20,6 +20,8 @@ pub struct MenuEntry {
     pub keybinding: Option<KeyBinding>,
     toggled: Option<bool>,
     pub disabled: bool,
+    keep_open: bool,
+    selector: Option<SharedString>,
     on_click: Option<MenuHandler>,
 }
 
@@ -31,6 +33,8 @@ impl MenuEntry {
             keybinding: None,
             toggled: None,
             disabled: false,
+            keep_open: false,
+            selector: None,
             on_click: None,
         }
     }
@@ -44,9 +48,19 @@ impl MenuEntry {
         self.on_click = Some(Rc::new(handler));
         self
     }
+
+    pub(crate) fn keep_open(mut self) -> Self {
+        self.keep_open = true;
+        self
+    }
+
+    pub(crate) fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.selector = Some(selector.into());
+        self
+    }
 }
 
-enum Item {
+pub(crate) enum MenuItem {
     Entry(MenuEntry),
     Separator,
     Header(SharedString),
@@ -56,9 +70,10 @@ enum Item {
 pub struct ContextMenu {
     focus: FocusHandle,
     scroll: ScrollHandle,
-    items: Vec<Item>,
+    items: Vec<MenuItem>,
     selected: Option<usize>,
     on_dismiss: Option<MenuHandler>,
+    size: Option<(Rems, Rems)>,
 }
 
 impl ContextMenu {
@@ -69,27 +84,50 @@ impl ContextMenu {
             items: Vec::new(),
             selected: None,
             on_dismiss: None,
+            size: None,
         }
     }
 
     pub fn entry(mut self, entry: MenuEntry) -> Self {
-        self.items.push(Item::Entry(entry));
+        self.items.push(MenuItem::Entry(entry));
         self
     }
 
     pub fn separator(mut self) -> Self {
-        self.items.push(Item::Separator);
-        self
-    }
-
-    pub fn header(mut self, header: impl Into<SharedString>) -> Self {
-        self.items.push(Item::Header(header.into()));
+        self.items.push(MenuItem::Separator);
         self
     }
 
     pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(handler));
         self
+    }
+
+    pub(crate) fn size(mut self, width: Rems, max_height: Rems) -> Self {
+        self.size = Some((width, max_height));
+        self
+    }
+
+    /// Refreshes the entries while preserving the focused menu and highlighted row.
+    pub(crate) fn set_items(&mut self, items: Vec<MenuItem>) {
+        self.items = items;
+        if self.selected.is_none_or(|index| !self.selectable(index)) {
+            let mut indices = 0..self.items.len();
+            self.selected = indices
+                .clone()
+                .find(|&index| {
+                    self.selectable(index)
+                        && matches!(&self.items[index], MenuItem::Entry(entry) if entry.toggled == Some(true))
+                })
+                .or_else(|| indices.find(|&index| self.selectable(index)));
+            if let Some(index) = self.selected {
+                self.scroll.scroll_to_item(index);
+            }
+        }
+    }
+
+    fn selectable(&self, index: usize) -> bool {
+        matches!(self.items.get(index), Some(MenuItem::Entry(entry)) if !entry.disabled && entry.on_click.is_some())
     }
 
     pub fn surface(theme: &Theme) -> Div {
@@ -134,12 +172,14 @@ impl ContextMenu {
     }
 
     fn activate(&self, index: usize, window: &mut Window, cx: &mut App) {
-        if let Some(Item::Entry(entry)) = self.items.get(index)
+        if let Some(MenuItem::Entry(entry)) = self.items.get(index)
             && !entry.disabled
             && let Some(handle) = &entry.on_click
         {
             handle(window, cx);
-            self.dismiss(window, cx);
+            if !entry.keep_open {
+                self.dismiss(window, cx);
+            }
         }
     }
 
@@ -150,7 +190,7 @@ impl ContextMenu {
         let key = event.keystroke.key.as_str();
         match key {
             "home" | "end" | "up" | "down" => {
-                let selectable = |&index: &usize| matches!(&self.items[index], Item::Entry(entry) if !entry.disabled && entry.on_click.is_some());
+                let selectable = |&index: &usize| self.selectable(index);
                 let range = 0..self.items.len();
                 let next = match key {
                     "home" => range.into_iter().find(selectable),
@@ -208,11 +248,15 @@ impl ContextMenu {
                     .items_center()
                     .gap(theme.spacing(DynamicSpacing::Base06))
                     .when(reserve_check, |slot| {
-                        slot.child(
-                            div()
-                                .when(entry.toggled != Some(true), |check| check.invisible())
-                                .child(icon("check", IconSize::Small.rems(), icon_tint)),
-                        )
+                        if let Some(checked) = entry.toggled.filter(|_| entry.keep_open) {
+                            slot.child(Checkbox::new("choice", checked).decorative().render(theme))
+                        } else {
+                            slot.child(
+                                div()
+                                    .when(entry.toggled != Some(true), |check| check.invisible())
+                                    .child(icon("check", IconSize::Small.rems(), icon_tint)),
+                            )
+                        }
                     })
                     .children(
                         entry
@@ -234,6 +278,9 @@ impl ContextMenu {
             row
         };
         row.render(theme)
+            .when_some(entry.selector.clone(), |row, selector| {
+                row.debug_selector(move || selector.to_string())
+            })
             .role(if entry.toggled.is_some() {
                 Role::MenuItemCheckBox
             } else {
@@ -269,28 +316,33 @@ impl Render for ContextMenu {
         let reserve_check = self
             .items
             .iter()
-            .any(|item| matches!(item, Item::Entry(entry) if entry.toggled.is_some()));
+            .any(|item| matches!(item, MenuItem::Entry(entry) if entry.toggled.is_some()));
         let children: Vec<AnyElement> = self
             .items
             .iter()
             .enumerate()
             .map(|(index, item)| match item {
-                Item::Entry(entry) => self
+                MenuItem::Entry(entry) => self
                     .render_entry(index, entry, reserve_check, theme, cx)
                     .into_any_element(),
-                Item::Separator => ListSeparator.render(theme).into_any_element(),
-                Item::Header(label) => ListSubHeader::new(label.clone())
+                MenuItem::Separator => ListSeparator.render(theme).into_any_element(),
+                MenuItem::Header(label) => ListSubHeader::new(label.clone())
                     .render(theme)
                     .into_any_element(),
             })
             .collect();
 
+        let max_height = window.viewport_size().height * 0.75;
         let menu = Self::surface(theme)
             .id("context-menu")
             .role(Role::Menu)
             .track_focus(&self.focus)
             .track_scroll(&self.scroll)
-            .max_h(window.viewport_size().height * 0.75)
+            .max_h(max_height)
+            .when_some(self.size, |menu, (width, height)| {
+                menu.w(width)
+                    .max_h(max_height.min(height.to_pixels(window.rem_size())))
+            })
             .overflow_y_scroll()
             .occlude()
             .on_key_down(cx.listener(Self::key_down))

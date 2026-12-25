@@ -12,13 +12,29 @@ impl KeyBinding {
         Self(shortcut.into())
     }
 
+    /// Renders key labels that have already been formatted for display.
+    pub fn render_labels(
+        keys: impl IntoIterator<Item = impl Into<SharedString>>,
+        theme: &Theme,
+    ) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(theme.spacing(DynamicSpacing::Base04))
+            .children(keys.into_iter().map(|key| {
+                Label::new(key)
+                    .size(LabelSize::Small)
+                    .color(LabelColor::Muted)
+                    .render(theme)
+            }))
+    }
+
     pub fn render(self, theme: &Theme) -> Div {
-        let spacing = |token: DynamicSpacing| token.for_density(theme.ui_density);
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(spacing(DynamicSpacing::Base06))
+            .gap(theme.spacing(DynamicSpacing::Base06))
             .children(self.0.split_whitespace().map(|stroke| {
                 let (modifiers, key) = stroke.rsplit_once('-').unwrap_or(("", stroke));
                 let modifiers: Vec<_> = modifiers.split('-').collect();
@@ -37,16 +53,7 @@ impl KeyBinding {
                 })
                 .map(str::to_owned)
                 .chain(std::iter::once(key_label(key)));
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(spacing(DynamicSpacing::Base04))
-                    .children(keys.map(|key| {
-                        Label::new(key)
-                            .size(LabelSize::Small)
-                            .color(LabelColor::Muted)
-                            .render(theme)
-                    }))
+                Self::render_labels(keys, theme)
             }))
     }
 }

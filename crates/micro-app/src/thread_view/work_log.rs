@@ -3,12 +3,40 @@ use super::*;
 use crate::components::{ProviderInstanceIcon, TruncateText};
 use crate::engine::known_model_name;
 use crate::theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize};
-use gpui::{Div, Role, Stateful};
+use gpui::{canvas, Div, Role, Stateful, TransformationMatrix};
 use micro_types::{CompactionActivity, CompactionReason, CompactionStatus};
 use micro_types::{ProviderRetryActivity, ProviderRetryReason, ProviderRetryStatus};
 use pulldown_cmark::{Event, Parser, TagEnd};
 
 pub(super) struct WorkLogRow;
+
+// The chevron inherits the row's interaction color while its slot stays in the layout.
+fn disclosure_chevron(open: bool, size: IconSize) -> impl IntoElement {
+    let path: SharedString = if open {
+        "icons/chevron-down.svg"
+    } else {
+        "icons/chevron-right.svg"
+    }
+    .into();
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            let color = window.text_style().color;
+            if color.a > 0. {
+                let _ = window.paint_svg(
+                    bounds,
+                    path,
+                    None,
+                    TransformationMatrix::default(),
+                    color,
+                    cx,
+                );
+            }
+        },
+    )
+    .flex_none()
+    .size(size.rems())
+}
 
 impl WorkLogRow {
     pub(super) fn label_inset(theme: &Theme) -> gpui::Rems {
@@ -47,6 +75,7 @@ impl WorkLogRow {
         let chevron_id = SharedString::from(format!("{id}-chevron"));
         let ring = theme.text_accent;
         let hover = theme.ghost_hover;
+        let disclosure_color = theme.text_muted;
         div()
             .id(header_id.clone())
             .debug_selector(move || header_id.to_string())
@@ -85,6 +114,7 @@ impl WorkLogRow {
                     .flex()
                     .flex_col()
                     .justify_center()
+                    .text_color(theme.text_muted)
                     .child(label),
             )
             .when_some(disclosure, |row, open| {
@@ -92,9 +122,12 @@ impl WorkLogRow {
                     .tab_index(0)
                     .aria_expanded(open)
                     .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
+                    .text_color(disclosure_color.opacity(0.))
+                    .hover(move |style| style.bg(hover).text_color(disclosure_color))
                     .focus_visible(move |style| {
-                        style.shadow(crate::components::focus_ring(ring.opacity(0.7), 2.))
+                        style
+                            .text_color(disclosure_color)
+                            .shadow(crate::components::focus_ring(ring.opacity(0.7), 2.))
                     })
                     .child(
                         div()
@@ -106,15 +139,7 @@ impl WorkLogRow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(
-                                if open {
-                                    "chevron-down"
-                                } else {
-                                    "chevron-right"
-                                },
-                                IconSize::XSmall.rems(),
-                                theme.text_muted.opacity(0.7),
-                            )),
+                            .child(disclosure_chevron(open, IconSize::XSmall)),
                     )
             })
     }
@@ -145,7 +170,7 @@ impl TurnFold {
     ) -> Stateful<Div> {
         let selector = SharedString::from(id);
         let ring = theme.text_accent;
-        let text = theme.text;
+        let disclosure_color = theme.text_muted;
         div()
             .id(selector.clone())
             .debug_selector(move || selector.to_string())
@@ -159,25 +184,26 @@ impl TurnFold {
             .line_height(ButtonSize::Default.rems())
             .text_color(theme.text_muted)
             .aria_label(label.clone())
-            .child(div().min_w_0().truncate_text().child(label))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_color(theme.text_muted)
+                    .truncate_text()
+                    .child(label),
+            )
             .when_some(expanded, |row, open| {
                 row.role(Role::Button)
                     .tab_index(0)
                     .aria_expanded(open)
                     .cursor_pointer()
-                    .hover(move |style| style.text_color(text))
+                    .text_color(disclosure_color.opacity(0.))
+                    .hover(move |style| style.text_color(disclosure_color))
                     .focus_visible(move |style| {
-                        style.shadow(crate::components::focus_ring(ring.opacity(0.7), 2.))
+                        style
+                            .text_color(disclosure_color)
+                            .shadow(crate::components::focus_ring(ring.opacity(0.7), 2.))
                     })
-                    .child(icon(
-                        if open {
-                            "chevron-down"
-                        } else {
-                            "chevron-right"
-                        },
-                        IconSize::Small.rems(),
-                        theme.text_muted,
-                    ))
+                    .child(disclosure_chevron(open, IconSize::Small))
             })
     }
 }
@@ -750,10 +776,18 @@ impl ThreadView {
         if declined > 0 {
             summary.push_str(&format!(" · {declined} declined"));
         }
-        let icon_name = tool_label::group_icon(calls);
+        let (icon_name, color) = if failed > 0 {
+            ("circle-alert", theme.error_foreground())
+        } else if stopped > 0 {
+            ("circle-stop", theme.text_muted)
+        } else if declined > 0 {
+            ("circle-x", theme.warning())
+        } else {
+            (tool_label::group_icon(calls), theme.text_muted)
+        };
         WorkLogRow::render(
             format!("tool-group-{group_key}"),
-            icon(icon_name, IconSize::Small.px(theme), theme.text_muted),
+            icon(icon_name, IconSize::Small.px(theme), color),
             self.composer_glass
                 .label(summary.clone())
                 .font_weight(gpui::FontWeight::MEDIUM)
@@ -1213,6 +1247,15 @@ mod tests {
             }
         }
         let thought = cx.debug_bounds("thinking-1000").unwrap();
+        let thought_label = cx.debug_bounds("thinking-1000-label").unwrap();
+        let thought_chevron = cx.debug_bounds("thinking-1000-chevron").unwrap();
+        cx.simulate_mouse_move(thought.center(), None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("thinking-1000-label"), Some(thought_label));
+        assert_eq!(
+            cx.debug_bounds("thinking-1000-chevron"),
+            Some(thought_chevron)
+        );
         cx.simulate_click(thought.center(), gpui::Modifiers::default());
         assert!(view.read_with(cx, |view, _| view.open_thinking.contains(&(1, 0))));
         let reasoning = cx.debug_bounds("reasoning-detail-1000").unwrap();

@@ -1,9 +1,9 @@
 use crate::components::TruncateText;
-use crate::theme::{DynamicSpacing, IconSize, LabelSize};
+use crate::theme::{ButtonSize, DynamicSpacing, IconSize, LabelSize};
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Div, Entity, Focusable, FontWeight, Render,
+    div, prelude::*, AnyElement, App, Context, Div, Entity, Focusable, FontWeight, Render,
     SharedString, Task, Window,
 };
 use micro_device::device::{
@@ -335,7 +335,7 @@ fn section(label: &'static str, theme: &Theme) -> Div {
 
 fn row(label: &'static str, control: impl IntoElement, theme: &Theme) -> Div {
     div()
-        .min_h(px(28.))
+        .min_h(ButtonSize::Medium.rems())
         .flex()
         .items_center()
         .justify_between()

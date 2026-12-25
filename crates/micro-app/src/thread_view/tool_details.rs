@@ -81,6 +81,25 @@ fn mono(theme: &Theme, font: &SharedString) -> Div {
         .text_color(theme.text_muted)
 }
 
+fn detail_card(body: Div, status: ToolStatus, theme: &Theme) -> Div {
+    let border = if status == ToolStatus::Failed {
+        theme.error_foreground().opacity(0.45)
+    } else {
+        theme.border_variant.opacity(0.8)
+    };
+    body.rounded(crate::theme::sizes::RADIUS_MD)
+        .border_1()
+        .border_color(border)
+        .overflow_hidden()
+        .when(
+            matches!(
+                status,
+                ToolStatus::Failed | ToolStatus::Stopped | ToolStatus::Declined
+            ),
+            |card| card.border_dashed(),
+        )
+}
+
 fn shell_body(
     call: &ToolCall,
     command: &str,
@@ -95,7 +114,6 @@ fn shell_body(
         .flex()
         .flex_col()
         .bg(theme.code_background())
-        .overflow_hidden()
         .child(
             div()
                 .w_full()
@@ -150,7 +168,7 @@ fn shell_body(
                 ),
         );
     }
-    body
+    detail_card(body, call.status, theme)
 }
 
 fn argument_rows(call: &ToolCall, theme: &Theme, font: &SharedString) -> Option<Div> {
@@ -327,17 +345,23 @@ fn diff_box(
                     .child(text.to_owned()),
             )
     };
-    mono(theme, font)
-        .id(SharedString::from(format!("tool-diff-{}", call.id)))
-        .max_h(px(320.))
-        .overflow_y_scroll()
-        .bg(theme.code_background())
-        .py(theme.spacing(DynamicSpacing::Base04))
-        .children(lines.iter().map(|line| match line {
-            EditLine::Context(text) => row(" ", text, theme.text_muted),
-            EditLine::Removed(text) => row("−", text, theme.error()),
-            EditLine::Added(text) => row("+", text, theme.success()),
-        }))
+    detail_card(
+        mono(theme, font).bg(theme.code_background()),
+        call.status,
+        theme,
+    )
+    .child(
+        div()
+            .id(SharedString::from(format!("tool-diff-{}", call.id)))
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .py(theme.spacing(DynamicSpacing::Base04))
+            .children(lines.iter().map(|line| match line {
+                EditLine::Context(text) => row(" ", text, theme.text_muted),
+                EditLine::Removed(text) => row("−", text, theme.error()),
+                EditLine::Added(text) => row("+", text, theme.success()),
+            })),
+    )
 }
 
 /// A line of an edit's before-and-after, for showing what it changed.
@@ -522,6 +546,12 @@ mod tests {
             assert_eq!(command.left(), exit.left());
             assert!(output.right() <= px(width));
             assert_eq!(output.size.height, px(320.));
+            assert!(cx.update(|window, cx| {
+                let expected = cx.theme().error_foreground().opacity(0.45);
+                window.painted_quads().iter().any(|quad| {
+                    quad.border_style == gpui::BorderStyle::Dashed && quad.border_color == expected
+                })
+            }));
             heights.push(command.size.height);
             let scroll = view.read_with(cx, |view, _| view.detail_scrolls["shell"].clone());
             assert!(scroll.max_offset().y > px(850.));

@@ -103,61 +103,155 @@ impl SettingsPage {
         theme: &Theme,
         cx: &mut Context<Self>,
         change: impl Fn(usize, &mut Self, &mut Context<Self>) + 'static,
-    ) -> impl IntoElement {
-        let open = self.open_dropdown == Some(id);
-        let change = Rc::new(change);
-        let trigger = dropdown_button(id, current, open, theme).on_click(cx.listener(
-            move |page, _, window, cx| {
-                let page_entity = cx.entity().downgrade();
-                let menu = cx.new(|cx| {
-                    let weak = page_entity.clone();
-                    let mut menu = ContextMenu::new(cx).on_dismiss(move |window, cx| {
-                        let _ = weak.update(cx, |page, cx| {
-                            if page.open_dropdown == Some(id) {
-                                page.open_dropdown = None;
-                                page.preference_menu = None;
-                                window.focus(&page.focus_handle, cx);
-                                cx.notify();
-                            }
-                        });
-                    });
-                    let mut group = None;
-                    for (index, item) in items.iter().enumerate() {
-                        if item.group.as_ref() != group {
-                            if index > 0 {
-                                menu = menu.separator();
-                            }
-                            if let Some(title) = &item.group {
-                                menu = menu.header(title.clone());
-                            }
-                            group = item.group.as_ref();
-                        }
-                        let change = change.clone();
-                        let weak = page_entity.clone();
-                        menu = menu.entry(
-                            MenuEntry::new(item.label.clone())
-                                .toggled(item.selected)
-                                .on_click(move |_, cx| {
-                                    let _ = weak.update(cx, |page, cx| change(index, page, cx));
-                                }),
-                        );
+    ) -> AnyElement {
+        let trigger = dropdown_button(id, current, self.open_dropdown == Some(id), theme);
+        self.choice_dropdown(id, trigger, items, false, theme, cx, change)
+    }
+
+    /// Grouped choices toggle independently. Ungrouped actions dismiss the menu.
+    pub(super) fn checklist(
+        &self,
+        id: &'static str,
+        current: SharedString,
+        items: Vec<DropdownItem>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+        change: impl Fn(usize, &mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let trigger = dropdown_button(id, current, self.open_dropdown == Some(id), theme);
+        self.choice_dropdown(id, trigger, items, true, theme, cx, change)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn choice_dropdown(
+        &self,
+        id: &'static str,
+        trigger: Stateful<Div>,
+        items: Vec<DropdownItem>,
+        checklist: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+        change: impl Fn(usize, &mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let trigger = trigger
+            .role(gpui::Role::ComboBox)
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.open_choice_menu(id, window, cx);
+            }))
+            .on_key_down(
+                cx.listener(move |page, event: &gpui::KeyDownEvent, window, cx| {
+                    if !event.keystroke.modifiers.modified()
+                        && matches!(event.keystroke.key.as_str(), "up" | "down")
+                    {
+                        page.open_choice_menu(id, window, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
                     }
-                    menu
-                });
-                window.focus(&menu.focus_handle(cx), cx);
-                page.open_dropdown = Some(id);
-                page.preference_menu = Some(menu);
-                cx.notify();
-            },
-        ));
-        div().relative().flex_none().child(trigger).when_some(
-            self.preference_menu.clone().filter(|_| open),
-            |container, menu| {
+                }),
+            );
+        let menu = self
+            .choice_menu
+            .as_ref()
+            .filter(|_| self.open_dropdown == Some(id))
+            .map(|dropdown| {
+                let change = Rc::new(change);
+                let owner = cx.weak_entity();
+                let mut entries = Vec::new();
+                let mut group = None;
+                for (index, item) in items.into_iter().enumerate() {
+                    if item.group != group {
+                        if index > 0 {
+                            entries.push(MenuItem::Separator);
+                        }
+                        if let Some(title) = &item.group {
+                            entries.push(MenuItem::Header(title.clone()));
+                        }
+                        group = item.group;
+                    }
+                    let owner = owner.clone();
+                    let change = change.clone();
+                    let entry = MenuEntry::new(item.label)
+                        .debug_selector(format!("{id}-{index}"))
+                        .on_click(move |_, cx| {
+                            let _ = owner.update(cx, |page, cx| {
+                                change(index, page, cx);
+                                cx.notify();
+                            });
+                        });
+                    let entry = if checklist {
+                        if group.is_some() {
+                            entry.toggled(item.selected).keep_open()
+                        } else {
+                            entry
+                        }
+                    } else {
+                        entry.toggled(item.selected)
+                    };
+                    entries.push(MenuItem::Entry(entry));
+                }
+                dropdown.menu.update(cx, |menu, _| menu.set_items(entries));
+                dropdown.menu.clone().into_any_element()
+            });
+        self.dropdown_popover(trigger, menu, theme, cx)
+    }
+
+    fn open_choice_menu(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_dropdown == Some(id) {
+            return;
+        }
+        let trigger_focus = window
+            .focused(cx)
+            .unwrap_or_else(|| self.focus_handle.clone());
+        let owner = cx.weak_entity();
+        let menu = cx.new(|cx| {
+            ContextMenu::new(cx)
+                .size(DROPDOWN_WIDTH + rems(3.75), DROPDOWN_MENU_MAX_HEIGHT)
+                .on_dismiss(move |window, cx| {
+                    let _ = owner.update(cx, |page, cx| {
+                        if page.open_dropdown == Some(id) {
+                            page.close_dropdown(window, cx);
+                        }
+                    });
+                })
+        });
+        window.focus(&menu.focus_handle(cx), cx);
+        self.open_dropdown = Some(id);
+        self.choice_menu = Some(SettingsDropdown {
+            menu,
+            trigger_focus,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_dropdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_dropdown.take().is_none() {
+            return;
+        }
+        let focus = self.choice_menu.take().map_or_else(
+            || self.focus_handle.clone(),
+            |dropdown| dropdown.trigger_focus,
+        );
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn dropdown_popover(
+        &self,
+        trigger: Stateful<Div>,
+        menu: Option<AnyElement>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .relative()
+            .flex_none()
+            .child(trigger)
+            .when_some(menu, |container, menu| {
                 container.child(self.dropdown_backdrop(cx)).child(
                     div()
                         .absolute()
-                        .top(ButtonSize::Medium.rems() + theme.spacing(DynamicSpacing::Base04))
                         .right_0()
+                        .top(ButtonSize::Medium.rems() + theme.spacing(DynamicSpacing::Base04))
                         .child(
                             deferred(crate::components::window_popover(
                                 Anchor::TopRight,
@@ -168,49 +262,8 @@ impl SettingsPage {
                             .with_priority(crate::components::MODAL_MENU),
                         ),
                 )
-            },
-        )
-    }
-
-    /// A selector whose callback may keep the list open for another choice.
-    pub(super) fn checklist(
-        &self,
-        id: &'static str,
-        current: SharedString,
-        items: Vec<DropdownItem>,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-        change: impl Fn(usize, &mut Self, &mut Context<Self>) + 'static,
-    ) -> impl IntoElement {
-        let open = self.open_dropdown == Some(id);
-        let trigger = dropdown_button(id, current, open, theme).on_click(cx.listener(
-            move |page, _: &ClickEvent, _, cx| {
-                page.open_dropdown = Some(id);
-                cx.notify();
-            },
-        ));
-
-        div()
-            .relative()
-            .flex_none()
-            .child(trigger)
-            .when(open, |container| {
-                container.child(self.dropdown_backdrop(cx)).child(
-                    div()
-                        .absolute()
-                        .top(ButtonSize::Medium.rems() + theme.spacing(DynamicSpacing::Base04))
-                        .right_0()
-                        .child(
-                            deferred(crate::components::window_popover(
-                                Anchor::TopRight,
-                                None,
-                                px(0.),
-                                self.dropdown_menu(id, items, true, theme, cx, change),
-                            ))
-                            .with_priority(crate::components::MODAL_MENU),
-                        ),
-                )
             })
+            .into_any_element()
     }
 
     /// A transparent layer over the window that closes the open dropdown
@@ -231,91 +284,17 @@ impl SettingsPage {
                             cx.listener(|page, _, window, cx| {
                                 if page.model_control.picker.is_some() {
                                     page.close_settings_model_picker(window, cx);
-                                    return;
+                                } else if page.choice_menu.is_some() {
+                                    page.close_dropdown(window, cx);
+                                } else {
+                                    page.open_dropdown = None;
+                                    cx.notify();
                                 }
-                                page.open_dropdown = None;
-                                if page.preference_menu.take().is_some() {
-                                    window.focus(&page.focus_handle, cx);
-                                }
-                                cx.notify();
                             }),
                         ),
                 ),
         )
         .with_priority(crate::components::MODAL_MENU_BACKDROP)
-    }
-
-    pub(super) fn dropdown_menu(
-        &self,
-        id: &'static str,
-        items: Vec<DropdownItem>,
-        checkboxes: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-        change: impl Fn(usize, &mut Self, &mut Context<Self>) + 'static,
-    ) -> impl IntoElement {
-        let change: Change<usize> = Rc::new(change);
-        let mut previous_group: Option<SharedString> = None;
-        let mut children: Vec<AnyElement> = Vec::new();
-        for (index, item) in items.into_iter().enumerate() {
-            if let Some(group) = &item.group
-                && item.group != previous_group
-            {
-                children.push(
-                    ListSubHeader::new(group.clone())
-                        .render(theme)
-                        .into_any_element(),
-                );
-                previous_group = item.group.clone();
-            }
-            let change = change.clone();
-            children.push(
-                ContextMenu::list_row((id, index))
-                    .selected(item.selected)
-                    .content(div().truncate_text().child(item.label.clone()))
-                    .end_slot(if checkboxes && item.group.is_some() {
-                        Checkbox::new("choice", item.selected)
-                            .render(theme)
-                            .tab_stop(false)
-                            .into_any_element()
-                    } else {
-                        div()
-                            .flex_none()
-                            .size(IconSize::Small.rems())
-                            .when(item.selected, |slot| {
-                                slot.child(icon("check", IconSize::Small.rems(), theme.text))
-                            })
-                            .into_any_element()
-                    })
-                    .render(theme)
-                    .debug_selector(move || format!("{id}-{index}"))
-                    .role(if checkboxes && item.group.is_some() {
-                        gpui::Role::MenuItemCheckBox
-                    } else {
-                        gpui::Role::MenuItem
-                    })
-                    .when(checkboxes && item.group.is_some(), |row| {
-                        row.aria_toggled(gpui::Toggled::from(item.selected))
-                    })
-                    .aria_label(item.label.clone())
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| {
-                        page.open_dropdown = None;
-                        change(index, page, cx);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-
-        ContextMenu::surface(theme)
-            .id(SharedString::from(format!("{id}-menu")))
-            .w(DROPDOWN_WIDTH + rems(3.75))
-            .max_h(DROPDOWN_MENU_MAX_HEIGHT)
-            .overflow_y_scroll()
-            .occlude()
-            .children(children)
     }
 }
 

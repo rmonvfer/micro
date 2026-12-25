@@ -43,7 +43,7 @@ impl<T: Copy + PartialEq + 'static> SegmentedControl<'_, T> {
                         segment.text_color(theme.text_muted).on_click(cx.listener(
                             move |page, _: &ClickEvent, _, cx| {
                                 page.open_dropdown = None;
-                                page.preference_menu = None;
+                                page.choice_menu = None;
                                 change(value, page, cx);
                                 cx.notify();
                             },

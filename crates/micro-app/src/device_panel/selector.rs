@@ -64,7 +64,7 @@ impl DevicePanel {
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(LabelSize::Default.rems())
                                 .text_color(theme.text_muted)
                                 .child(description),
                         ),
@@ -111,7 +111,7 @@ impl DevicePanel {
                             .flex()
                             .items_center()
                             .gap(theme.spacing(DynamicSpacing::Base08))
-                            .text_sm()
+                            .text_size(LabelSize::Default.rems())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_muted)
                             .child(icon(
@@ -158,7 +158,7 @@ impl DevicePanel {
                     .flex_col()
                     .items_center()
                     .gap(theme.spacing(DynamicSpacing::Base08))
-                    .text_sm()
+                    .text_size(LabelSize::Default.rems())
                     .text_color(theme.text_muted)
                     .child(icon(
                         "smartphone",
@@ -174,7 +174,7 @@ impl DevicePanel {
                 .any(|device| device.platform == Platform::Android)
         {
             list = list.child(
-                div().text_sm().text_color(theme.text_muted)
+                div().text_size(LabelSize::Default.rems()).text_color(theme.text_muted)
                     .child("No Android devices found. Create an emulator in Android Studio or connect an authorized device, then refresh."),
             );
         }
@@ -286,7 +286,7 @@ impl DevicePanel {
                     .min_w_0()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(LabelSize::Default.rems())
                             .font_weight(FontWeight::MEDIUM)
                             .truncate_text()
                             .child(device.name.clone()),
@@ -296,7 +296,7 @@ impl DevicePanel {
                             .flex()
                             .min_w_0()
                             .gap(theme.spacing(DynamicSpacing::Base04))
-                            .text_xs()
+                            .text_size(LabelSize::Small.rems())
                             .text_color(theme.text_muted)
                             .child(div().truncate_text().child(host.to_owned()))
                             .child(div().flex_none().child(device_status)),
@@ -394,7 +394,7 @@ impl DevicePanel {
                     .border_color(theme.hairline())
                     .px(theme.spacing(DynamicSpacing::Base12))
                     .py(theme.spacing(DynamicSpacing::Base04))
-                    .text_xs()
+                    .text_size(LabelSize::Small.rems())
                     .text_color(theme.text_muted)
                     .child(
                         div()
@@ -575,7 +575,7 @@ impl DevicePanel {
 
 fn notice(error: &str, theme: &Theme) -> gpui::Div {
     div()
-        .text_xs()
+        .text_size(LabelSize::Small.rems())
         .text_color(theme.text_muted)
         .p(theme.spacing(DynamicSpacing::Base08))
         .rounded(theme::sizes::RADIUS_LG)
@@ -672,7 +672,7 @@ fn error_notice(id: &'static str, error: String, theme: &Theme) -> gpui::Statefu
         .border_b_1()
         .border_color(theme.hairline())
         .bg(theme.error_surface())
-        .text_xs()
+        .text_size(LabelSize::Small.rems())
         .text_color(theme.error())
         .child(icon(
             "circle-alert",

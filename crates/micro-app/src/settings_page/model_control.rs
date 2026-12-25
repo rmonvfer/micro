@@ -1,7 +1,7 @@
 use super::*;
 use crate::components::TruncateText;
 use crate::{
-    components::{window_popover, ProviderInstanceIcon},
+    components::ProviderInstanceIcon,
     composer_menus::effort_label,
     model_picker::{ModelPickerEvent, ProviderModelPicker},
 };
@@ -328,7 +328,7 @@ impl SettingsPage {
                     },
                 )))
             })
-            .child(self.default_popover(trigger, menu, theme, cx));
+            .child(self.dropdown_popover(trigger, menu, theme, cx));
         if let Some(m) = model.filter(|m| available && m.levels.len() > 1) {
             let levels = m
                 .levels
@@ -385,58 +385,32 @@ impl SettingsPage {
                 "chevron-down",
                 IconSize::XSmall.rems(),
                 theme.controls.ink,
-            ))
-            .on_click(cx.listener(move |page, _, _, cx| {
-                page.open_dropdown = Some(id);
-                cx.notify();
-            }));
-        let menu = open.then(|| {
-            let items = choices
-                .iter()
-                .map(|(choice, label)| DropdownItem {
-                    label: (*label).into(),
-                    selected: *choice == value,
-                    group: None,
-                })
-                .collect();
-            let values = choices
-                .iter()
-                .map(|(choice, _)| *choice)
-                .collect::<Vec<_>>();
-            self.dropdown_menu(id, items, false, theme, cx, move |index, page, cx| {
+            ));
+        let items = choices
+            .iter()
+            .map(|(choice, label)| DropdownItem {
+                label: (*label).into(),
+                selected: *choice == value,
+                group: None,
+            })
+            .collect();
+        let values = choices
+            .iter()
+            .map(|(choice, _)| *choice)
+            .collect::<Vec<_>>();
+        self.choice_dropdown(
+            id,
+            trigger,
+            items,
+            false,
+            theme,
+            cx,
+            move |index, page, cx| {
                 if let Some(value) = values.get(index) {
                     change(*value, page, cx);
                 }
-            })
-            .into_any_element()
-        });
-        self.default_popover(trigger, menu, theme, cx)
-    }
-
-    fn default_popover(
-        &self,
-        trigger: Stateful<Div>,
-        menu: Option<AnyElement>,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .relative()
-            .flex_none()
-            .child(trigger)
-            .when_some(menu, |container, menu| {
-                container.child(self.dropdown_backdrop(cx)).child(
-                    div()
-                        .absolute()
-                        .right_0()
-                        .top(ButtonSize::Medium.rems() + theme.spacing(DynamicSpacing::Base04))
-                        .child(
-                            deferred(window_popover(Anchor::TopRight, None, px(0.), menu))
-                                .with_priority(crate::components::MODAL_MENU),
-                        ),
-                )
-            })
-            .into_any_element()
+            },
+        )
     }
 }
 

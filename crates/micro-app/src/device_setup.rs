@@ -427,10 +427,10 @@ impl Render for DeviceSetup {
             .gap(theme.spacing(DynamicSpacing::Base08))
             .child(back)
             .child(next);
-        let height = (window.viewport_size().height
-            - theme::title_bar_height_at_rem(theme.ui_rem_size)
-            - px(24.))
-        .max(px(100.));
+        let dialog_inset = theme.spacing(DynamicSpacing::Base12);
+        let inset = dialog_inset.to_pixels(theme.ui_rem_size);
+        let title_bar_height = theme::title_bar_height_at_rem(theme.ui_rem_size);
+        let height = (window.viewport_size().height - title_bar_height - inset * 2.).max(px(100.));
         let dialog = theme::elevated(theme::Elevation::ModalSurface, &theme)
             .id("device-setup-dialog")
             .debug_selector(|| "device-setup-dialog".into())
@@ -463,8 +463,8 @@ impl Render for DeviceSetup {
             .inset_0()
             .occlude()
             .bg(theme.surface.opacity(0.60))
-            .p(theme.spacing(DynamicSpacing::Base12))
-            .pt(theme::title_bar_height_at_rem(theme.ui_rem_size) + DynamicSpacing::Base12.px(cx))
+            .p(dialog_inset)
+            .pt(title_bar_height + inset)
             .flex()
             .items_center()
             .justify_center()

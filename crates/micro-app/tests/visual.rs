@@ -20,7 +20,7 @@ use micro_session::SessionStore;
 use micro_types::{AssistantMessage, ContentBlock, Message, StopReason};
 use serde_json::json;
 
-async fn fixture(dir: &Path, mode: &str, rounds: usize) {
+async fn fixture(dir: &Path, mode: &str, rounds: usize, font_size: u8, density: &str) {
     let project = dir.join("Orchard");
     let config = dir.join("config/harness");
     let sessions = dir.join("sessions");
@@ -64,7 +64,7 @@ async fn fixture(dir: &Path, mode: &str, rounds: usize) {
     .unwrap();
     fs::write(config.join("settings.json"), json!({
         "theme":if mode == "dark" { "T3 Code Dark" } else { "T3 Code Light" },"theme_preferences":{"mode":mode,"light":"T3 Code Light","dark":"T3 Code Dark"},
-        "shell_integration":false, "live_models":false,"ui_font_size":14,"density":"default","panel_animation_duration_ms":0,
+        "shell_integration":false, "live_models":false,"ui_font_size":font_size,"density":density,"panel_animation_duration_ms":0,
         "restore_session":true,"notifications":false,"sidebar_project_folders":false,
         "thread_details_collapsed_sections":["workspace"],"thread_details_items":{"servers":false}
     }).to_string()).unwrap();
@@ -148,9 +148,11 @@ fn compare(name: &str, actual: RgbImage) {
 #[tokio::test]
 #[ignore = "requires a macOS window server"]
 async fn desktop_snapshots() {
-    for (mode, frames) in [
+    for (mode, font_size, density, frames) in [
         (
             "light",
+            14,
+            "default",
             &[
                 ("chat", 1080, 760),
                 ("details", 1080, 760),
@@ -164,6 +166,8 @@ async fn desktop_snapshots() {
         ),
         (
             "dark",
+            14,
+            "default",
             &[
                 ("dark", 960, 680),
                 ("commands", 960, 680),
@@ -173,6 +177,8 @@ async fn desktop_snapshots() {
         ),
         (
             "light",
+            14,
+            "default",
             &[
                 ("files", 1080, 760),
                 ("terminal", 1080, 760),
@@ -180,13 +186,41 @@ async fn desktop_snapshots() {
                 ("browser-settings", 1080, 760),
             ][..],
         ),
+        (
+            "light",
+            12,
+            "compact",
+            &[("compact", 960, 680), ("compact-header", 580, 560)][..],
+        ),
+        (
+            "dark",
+            18,
+            "comfortable",
+            &[("comfortable", 1080, 760), ("model-picker", 1080, 760)][..],
+        ),
+        (
+            "dark",
+            12,
+            "compact",
+            &[("compact-dark", 960, 680), ("compact-settings", 960, 680)][..],
+        ),
+        (
+            "light",
+            18,
+            "comfortable",
+            &[
+                ("comfortable-light", 1080, 760),
+                ("comfortable-settings", 1080, 760),
+            ][..],
+        ),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
-        fixture(dir, mode, 1).await;
+        fixture(dir, mode, 1, font_size, density).await;
         let mut commands = String::from("wait 1200\nmove 1 1\n");
         for &(name, width, height) in frames {
             match name {
+                "model-picker" => commands.push_str("key cmd-shift-m\n"),
                 "details" => commands.push_str("key cmd-shift-b\ndraw\nmove 890 60\n"),
                 "files" => commands.push_str("resize 1080 760\nsurface files\n"),
                 "terminal" | "browser" => commands.push_str(&format!("surface {name}\n")),
@@ -196,7 +230,9 @@ async fn desktop_snapshots() {
                 "find" => commands.push_str("key cmd-alt-f\nkey cmd-f\ntype checks\n"),
                 "diff" => commands.push_str("key escape\nkey cmd-shift-d\n"),
                 "narrow" => commands.push_str("key cmd-shift-d\nresize 700 560\n"),
-                "settings" => commands.push_str("key cmd-,\n"),
+                "settings" | "compact-settings" | "comfortable-settings" => {
+                    commands.push_str("key cmd-,\n")
+                }
                 "commands" => commands.push_str("type /\n"),
                 "palette" => commands.push_str("key escape\nkey backspace\nkey cmd-shift-p\n"),
                 "empty" => commands.push_str("key escape\nkey cmd-n\n"),
@@ -206,20 +242,17 @@ async fn desktop_snapshots() {
         }
         fs::write(dir.join("cmd"), commands).unwrap();
         capture(dir);
-        for &(name, width, _) in frames {
+        for &(name, width, height) in frames {
             let frame = image::open(dir.join(format!("{name}.png")))
                 .unwrap()
                 .to_rgb8();
             let scale = frame.width() / width;
             assert!(
-                scale > 0 && scale * width == frame.width(),
+                scale > 0 && (scale * width, scale * height) == frame.dimensions(),
                 "{name}: {:?}",
                 frame.dimensions()
             );
-            compare(
-                name,
-                resize(&frame, width, frame.height() / scale, FilterType::Triangle),
-            );
+            compare(name, resize(&frame, width, height, FilterType::Triangle));
         }
     }
 }
@@ -229,7 +262,7 @@ async fn desktop_snapshots() {
 async fn long_conversation_profile() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    fixture(dir, "light", 500).await;
+    fixture(dir, "light", 500, 14, "default").await;
     let path = dir.join("sessions/harness-state.json");
     let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let mut second = state["entries"][0].clone();
@@ -283,7 +316,7 @@ async fn long_conversation_profile() {
 async fn titlebar_glass_tracks_transcript_and_clears_on_new_chat() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    fixture(dir, "light", 4).await;
+    fixture(dir, "light", 4, 14, "default").await;
     fs::write(
         dir.join("cmd"),
         "wait 1200\nresize 1080 760\ndraw\nscroll 630 300 10000\nwait 250\nshot top\n\

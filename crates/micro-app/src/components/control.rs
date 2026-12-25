@@ -162,6 +162,7 @@ impl Switch {
 pub struct Checkbox {
     id: ElementId,
     checked: bool,
+    decorative: bool,
     pub disabled: bool,
 }
 
@@ -170,8 +171,14 @@ impl Checkbox {
         Self {
             id: id.into(),
             checked,
+            decorative: false,
             disabled: false,
         }
+    }
+
+    pub(crate) fn decorative(mut self) -> Self {
+        self.decorative = true;
+        self
     }
 
     pub fn render(self, theme: &Theme) -> Stateful<Div> {
@@ -181,8 +188,11 @@ impl Checkbox {
         let foreground = theme.controls.on_primary;
         div()
             .id(self.id)
-            .role(Role::CheckBox)
-            .aria_toggled(Toggled::from(self.checked))
+            .when(!self.decorative, |checkbox| {
+                checkbox
+                    .role(Role::CheckBox)
+                    .aria_toggled(Toggled::from(self.checked))
+            })
             .flex()
             .flex_none()
             .items_center()
@@ -196,7 +206,7 @@ impl Checkbox {
             } else {
                 theme.element_background
             })
-            .when(!self.disabled, |checkbox| {
+            .when(!self.disabled && !self.decorative, |checkbox| {
                 checkbox
                     .tab_index(0)
                     .cursor_pointer()

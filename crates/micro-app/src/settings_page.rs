@@ -57,8 +57,8 @@ use crate::{
     automations::{self, Automation, Automations, Day, Schedule, TimeOfDay, HOURS_RANGE},
     components::{
         button, icon, icon_button, input_frame as field_frame, menu_surface, outline_button,
-        spinner, tooltip, Button, Checkbox, ContextMenu, IconButton, KeyBinding, ListHeader,
-        ListItem, ListItemSpacing, ListSubHeader, MenuEntry, Switch,
+        spinner, tooltip, Button, ContextMenu, IconButton, KeyBinding, ListHeader, ListItem,
+        ListItemSpacing, MenuEntry, MenuItem, Switch,
     },
     composer::{Composer, ComposerEvent},
     engine::{self, ModelChoice},
@@ -151,6 +151,11 @@ struct DropdownItem {
     selected: bool,
 }
 
+struct SettingsDropdown {
+    menu: Entity<ContextMenu>,
+    trigger_focus: FocusHandle,
+}
+
 type Change<T> = Rc<dyn Fn(T, &mut SettingsPage, &mut Context<SettingsPage>)>;
 
 pub struct SettingsPage {
@@ -189,7 +194,7 @@ pub struct SettingsPage {
     worktree_prefix: Entity<TextInput>,
     /// The dropdown whose menu is open.
     open_dropdown: Option<&'static str>,
-    preference_menu: Option<Entity<ContextMenu>>,
+    choice_menu: Option<SettingsDropdown>,
     model_control: SettingsModelControl,
     /// The switch flipped last, which animates its knob.
     toggled: Option<SharedString>,
@@ -459,7 +464,7 @@ impl SettingsPage {
             code_font,
             worktree_prefix,
             open_dropdown: None,
-            preference_menu: None,
+            choice_menu: None,
             model_control: SettingsModelControl::new(cx),
             toggled: None,
             diagnostics: maintenance::Diagnostics::default(),
@@ -535,10 +540,8 @@ impl SettingsPage {
             self.close_settings_model_picker(window, cx);
             return;
         }
-        if self.open_dropdown.take().is_some() {
-            self.preference_menu = None;
-            window.focus(&self.focus_handle, cx);
-            cx.notify();
+        if self.open_dropdown.is_some() {
+            self.close_dropdown(window, cx);
             return;
         }
         if self.keybinding_editor.take().is_some() {
@@ -612,7 +615,7 @@ impl SettingsPage {
         self.sync_device_settings(cx);
         self.search_target = None;
         self.open_dropdown = None;
-        self.preference_menu = None;
+        self.choice_menu = None;
         self.model_control.picker = None;
         self.reset_armed = false;
         self.automation_delete_armed = None;
@@ -1492,6 +1495,7 @@ mod tests {
 #[cfg(all(test, feature = "dev-control"))]
 mod layout_tests {
     use super::*;
+    use crate::thread_details::{customized_items, DETAIL_ITEMS};
     use gpui::TestAppContext;
 
     #[test]
@@ -1573,13 +1577,105 @@ mod layout_tests {
         let notifications = cx.debug_bounds("notifications").unwrap();
         cx.simulate_click(notifications.center(), gpui::Modifiers::default());
         cx.run_until_parked();
-        cx.update(|_, cx| assert!(page.read(cx).preference_menu.is_some()));
+        cx.update(|_, cx| assert!(page.read(cx).choice_menu.is_some()));
 
         cx.simulate_keystrokes("home enter");
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert!(!SettingsStore::get(cx).notifications);
-            assert!(page.read(cx).preference_menu.is_none());
+            assert!(page.read(cx).choice_menu.is_none());
+        });
+    }
+
+    #[test]
+    fn default_dropdown_restores_trigger_focus_after_selection() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::init(cx);
+            crate::automations::init(cx);
+            engine::init(micro_session::SessionStore::in_memory(), cx);
+        });
+        let (page, cx) = app.add_window_view(SettingsPage::new);
+        cx.simulate_resize(gpui::size(px(1320.), px(840.)));
+        page.update_in(cx, |page, _, cx| page.select_section(Section::Threads, cx));
+        cx.run_until_parked();
+
+        let bounds = cx.debug_bounds("default-thread-workspace").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let trigger = cx.update(|window, cx| {
+            let dropdown = page.read(cx).choice_menu.as_ref().unwrap();
+            assert!(dropdown.menu.focus_handle(cx).is_focused(window));
+            dropdown.trigger_focus.clone()
+        });
+
+        cx.simulate_keystrokes("end enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                SettingsStore::get(cx).new_thread_mode,
+                NewThreadMode::Worktree
+            );
+            assert!(page.read(cx).choice_menu.is_none());
+            assert!(trigger.is_focused(window));
+        });
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(page.read(cx).choice_menu.is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(page.read(cx).choice_menu.is_none());
+            assert!(trigger.is_focused(window));
+        });
+    }
+
+    #[test]
+    fn checklist_keeps_focus_while_toggling_and_closes_on_reset() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            SettingsStore::init_at(directory.path().join("settings.json"), cx);
+            theme::init(cx);
+            crate::automations::init(cx);
+            engine::init(micro_session::SessionStore::in_memory(), cx);
+        });
+        let (page, cx) = app.add_window_view(SettingsPage::new);
+        cx.simulate_resize(gpui::size(px(1320.), px(2800.)));
+        page.update_in(cx, |page, _, cx| {
+            page.select_section(Section::Appearance, cx)
+        });
+        cx.run_until_parked();
+
+        let bounds = cx.debug_bounds("thread-details-items").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let menu = cx.update(|_, cx| page.read(cx).choice_menu.as_ref().unwrap().menu.clone());
+        cx.simulate_keystrokes("home space down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let settings = SettingsStore::get(cx);
+            assert_eq!(
+                DETAIL_ITEMS[0].enabled(settings),
+                !DETAIL_ITEMS[0].default_visible
+            );
+            assert_eq!(
+                DETAIL_ITEMS[1].enabled(settings),
+                !DETAIL_ITEMS[1].default_visible
+            );
+            let dropdown = page.read(cx).choice_menu.as_ref().unwrap();
+            assert_eq!(dropdown.menu, menu);
+            assert!(menu.focus_handle(cx).is_focused(window));
+        });
+
+        cx.simulate_keystrokes("end enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(!customized_items(SettingsStore::get(cx)));
+            assert!(page.read(cx).choice_menu.is_none());
         });
     }
 

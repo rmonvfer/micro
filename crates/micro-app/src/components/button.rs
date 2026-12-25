@@ -276,6 +276,7 @@ pub struct IconButton {
     name: &'static str,
     glyph: Length,
     geometry: Option<Length>,
+    wide: bool,
 }
 
 impl IconButton {
@@ -285,11 +286,18 @@ impl IconButton {
             name,
             glyph: IconSize::Medium.rems().into(),
             geometry: None,
+            wide: false,
         }
     }
 
     pub fn size(mut self, size: ButtonSize) -> Self {
         self.frame.size = size;
+        self
+    }
+
+    /// Keep the button frame's horizontal padding around the glyph.
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
         self
     }
 
@@ -352,8 +360,7 @@ impl IconButton {
         self.frame
             .render(theme)
             .aria_label(SharedString::from(self.name.replace('-', " ")))
-            .size(geometry)
-            .px_0()
+            .when(!self.wide, |button| button.size(geometry).px_0())
             // Toolbar buttons also live inside the draggable native title bar.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(icon(self.name, self.glyph, tint))

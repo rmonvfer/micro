@@ -453,7 +453,11 @@ impl SettingsPage {
                 div()
                     .flex()
                     .items_end()
-                    .gap(px(if report.days.len() > 30 { 1. } else { 2. }))
+                    .gap(theme.spacing(if report.days.len() > 30 {
+                        DynamicSpacing::Base01
+                    } else {
+                        DynamicSpacing::Base02
+                    }))
                     .h(px(USAGE_CHART_HEIGHT))
                     .border_b_1()
                     .border_color(theme.hairline())

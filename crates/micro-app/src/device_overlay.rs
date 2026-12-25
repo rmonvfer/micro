@@ -206,12 +206,13 @@ impl Render for DeviceOverlay {
             )
             .when_some(self.error.clone(), |overlay, error| {
                 let theme = cx.theme();
+                let inset = theme.spacing(DynamicSpacing::Base06);
                 overlay.child(
                     div()
                         .absolute()
-                        .bottom(px(6.))
-                        .left(px(6.))
-                        .right(px(6.))
+                        .bottom(inset)
+                        .left(inset)
+                        .right(inset)
                         .px(theme.spacing(DynamicSpacing::Base08))
                         .py(theme.spacing(DynamicSpacing::Base04))
                         .rounded(theme::sizes::RADIUS_MD)
