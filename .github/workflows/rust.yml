@@ -39,9 +39,12 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
-        with:
-          version: 0.15.2
+      # Homebrew's Zig 0.15 carries the fix for linking against the Xcode 26.4 SDK;
+      # the upstream 0.15.2 build does not.
+      - name: Install Zig
+        run: |
+          brew install zig@0.15
+          echo "$(brew --prefix zig@0.15)/bin" >> "$GITHUB_PATH"
       - name: Check micro-app
         run: cargo check -p micro-app --all-targets --features dev-control
       - name: Lint micro-app

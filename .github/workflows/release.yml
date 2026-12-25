@@ -44,10 +44,13 @@ jobs:
           tag_version="${GITHUB_REF_NAME#v}"
           package_version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "micro-cli"))')"
           test "$tag_version" = "$package_version"
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+      # Homebrew's Zig 0.15 carries the fix for linking against the Xcode 26.4 SDK;
+      # the upstream 0.15.2 build does not.
+      - name: Install Zig
         if: runner.os == 'macOS'
-        with:
-          version: 0.15.2
+        run: |
+          brew install zig@0.15
+          echo "$(brew --prefix zig@0.15)/bin" >> "$GITHUB_PATH"
       - name: Build distribution
         run: cargo build --release -p micro-cli
       - name: Stage and smoke test distribution

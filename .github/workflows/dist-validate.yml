@@ -34,10 +34,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+      # Homebrew's Zig 0.15 carries the fix for linking against the Xcode 26.4 SDK;
+      # the upstream 0.15.2 build does not.
+      - name: Install Zig
         if: runner.os == 'macOS'
-        with:
-          version: 0.15.2
+        run: |
+          brew install zig@0.15
+          echo "$(brew --prefix zig@0.15)/bin" >> "$GITHUB_PATH"
       - run: cargo build --release -p micro-cli
       - name: Build and smoke test archive
         shell: bash
