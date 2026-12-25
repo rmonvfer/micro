@@ -126,8 +126,7 @@ pub trait Commands: Send {
         None
     }
 
-    /// Run what the user typed with `!` under the session's own policy, or return `None` to leave
-    /// the run to the interface.
+    /// Run what the user typed with `!`, or return `None` to leave the run to the interface.
     async fn before_bash(&mut self, command: &str, cwd: &str) -> Option<BashRun> {
         let _ = (command, cwd);
         None

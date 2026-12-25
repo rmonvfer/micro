@@ -240,12 +240,13 @@ fn blocks(report: &str) -> Vec<Block> {
     read
 }
 
-/// A log that holds a kind of line and a span source nothing writes resumes, bills and explains a
-/// cache miss like any other.
+/// A log that holds a kind of line and a span source nothing writes bills, compares one turn's
+/// prefix with the next, and resumes like any other.
 #[test]
 fn a_session_that_recorded_sandbox_decisions_resumes_and_bills() {
     let api = FakeApi::start([
-        answer("the first answer", 1_000, 0, 200),
+        asks_for_a_tool(1_000, 0, 50),
+        answer("the first answer", 1_200, 0, 200),
         answer("the second answer", 1_500, 0, 100),
     ]);
     let fixture = Fixture::new(&api);
@@ -284,18 +285,22 @@ fn a_session_that_recorded_sandbox_decisions_resumes_and_bills() {
         recorded_bill.stdout
     );
 
+    let explained = fixture.micro_run(&["why-miss", &id, "2"]);
+    explained.expect_success("micro why-miss");
+    assert!(
+        explained.stdout.contains("The prefix held"),
+        "{}",
+        explained.stdout
+    );
+
     fixture
         .print(&["-m", "test", "--resume", &id, "a follow-up"])
         .expect_success("the resumed run");
-    assert!(support::transcript(&api.request(1)).contains("the original question"));
+    assert!(support::transcript(&api.request(2)).contains("the original question"));
 
     let billed = fixture.micro_run(&["bill", &id]);
     billed.expect_success("micro bill");
-    assert_eq!(blocks(&billed.stdout).len(), 2, "{}", billed.stdout);
-
-    fixture
-        .micro_run(&["why-miss", &id, "1"])
-        .expect_success("micro why-miss");
+    assert_eq!(blocks(&billed.stdout).len(), 3, "{}", billed.stdout);
 }
 
 /// `micro bill <session>` against a ledger written by hand: every figure in it is known in advance.

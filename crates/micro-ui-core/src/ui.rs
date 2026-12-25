@@ -67,16 +67,14 @@ impl UiRequest {
     pub fn for_test(
         method: impl Into<String>,
         title: impl Into<String>,
-        detail: Option<String>,
-        options: Vec<String>,
     ) -> (UiRequest, oneshot::Receiver<Value>) {
         let (sender, receiver) = oneshot::channel();
         (
             UiRequest {
                 method: method.into(),
                 title: title.into(),
-                detail,
-                options,
+                detail: None,
+                options: Vec::new(),
                 questions: Vec::new(),
                 answer: Some(sender),
             },

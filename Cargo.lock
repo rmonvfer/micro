@@ -4362,7 +4362,6 @@ dependencies = [
  "micro-testkit",
  "micro-text",
  "micro-theme",
- "micro-tools",
  "micro-tui",
  "micro-types",
  "micro-ui-core",

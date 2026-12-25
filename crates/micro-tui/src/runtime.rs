@@ -996,7 +996,7 @@ pub(crate) fn handle_remote(app: &mut App, action: crate::remote::FromPhone) -> 
     }
 }
 
-/// The next question for the interface to put to the user.
+/// The next request for the interface to show or answer.
 async fn next_question(
     requests: &mut Option<crate::ui::UiRequests>,
 ) -> Option<crate::ui::UiRequest> {

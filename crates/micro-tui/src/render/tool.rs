@@ -18,8 +18,7 @@ use ratatui::text::Line;
 use ratatui::text::Span;
 use std::path::Path;
 
-/// Columns a row is inset by when it is drawn under a heading of its own, as it is inside an
-/// approval prompt.
+/// Columns a row is inset by when it is drawn under a heading of its own.
 const INDENT: usize = 2;
 /// Width of the line-number column beside a search hit.
 const NUMBER_WIDTH: usize = 5;

@@ -492,7 +492,7 @@ impl Agent {
         &self.messages
     }
 
-    /// Run the agent's shell tool under the same policy as model-requested shell calls.
+    /// Run a command with the shell tool that model-requested shell calls use.
     pub async fn execute_bash(&self, command: &str) -> Result<Vec<ContentBlock>, String> {
         let tool = self
             .tools

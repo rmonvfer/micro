@@ -1279,19 +1279,8 @@ fn a_byte_count_reads_as_a_size() {
 
 /// Build a request the way the runtime's arrives, hand it to `ask_question`, and read back whatever
 /// it answered.
-fn ask(
-    app: &mut App,
-    method: &str,
-    title: &str,
-    detail: Option<&str>,
-    options: Vec<&str>,
-) -> serde_json::Value {
-    let (request, mut answered) = crate::ui::UiRequest::for_test(
-        method,
-        title,
-        detail.map(str::to_string),
-        options.into_iter().map(str::to_string).collect(),
-    );
+fn ask(app: &mut App, method: &str, title: &str) -> serde_json::Value {
+    let (request, mut answered) = crate::ui::UiRequest::for_test(method, title);
     app.ask_question(request);
     answered.try_recv().expect("ask_question answers at once")
 }
@@ -1300,7 +1289,7 @@ fn ask(
 #[test]
 fn a_request_that_cannot_be_shown_is_cancelled() {
     let mut app = app();
-    let answer = ask(&mut app, "unheard_of", "", None, Vec::new());
+    let answer = ask(&mut app, "unheard_of", "");
     assert_eq!(answer["cancelled"], true);
     assert!(!app.overlay_is_open());
 }
@@ -1310,23 +1299,11 @@ fn a_request_that_cannot_be_shown_is_cancelled() {
 #[test]
 fn a_cache_refresh_is_announced_with_cache_notices_on() {
     let mut app = app();
-    ask(
-        &mut app,
-        "cache_warmed",
-        "Cache warmed: $0.030",
-        None,
-        vec![],
-    );
+    ask(&mut app, "cache_warmed", "Cache warmed: $0.030");
     assert!(rendered_notices(&app).is_empty());
 
     app.settings.cache_miss_notices = true;
-    ask(
-        &mut app,
-        "cache_warmed",
-        "Cache warmed: $0.030",
-        None,
-        vec![],
-    );
+    ask(&mut app, "cache_warmed", "Cache warmed: $0.030");
     assert_eq!(rendered_notices(&app), vec!["Cache warmed: $0.030"]);
 }
 

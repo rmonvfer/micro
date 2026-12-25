@@ -1048,11 +1048,10 @@ mod tests {
         );
     }
 
-    /// A question the runtime puts is not one the reader opened, so it says what it is and which
-    /// keys answer it.
+    /// A titled list says what is being chosen and which keys work on it.
     #[test]
-    fn a_question_names_itself_and_says_which_keys_answer_it() {
-        let asked = Picker::new(
+    fn a_titled_list_shows_its_title_and_its_keys() {
+        let titled = Picker::new(
             Choices::new(
                 "Overwrite the file?",
                 vec![
@@ -1062,7 +1061,7 @@ mod tests {
             )
             .titled(),
         );
-        let out = rendered(&picker_lines(&asked, &Theme::dark(), 70, 20));
+        let out = rendered(&picker_lines(&titled, &Theme::dark(), 70, 20));
         assert!(out.iter().any(|line| line.contains("Overwrite the file?")));
         assert!(out.iter().any(|line| line.contains("esc cancel")));
     }
