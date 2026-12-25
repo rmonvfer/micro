@@ -722,39 +722,6 @@ pub(super) async fn forward_events(
     }
 }
 
-/// How long starting up waits on a llama.cpp router that is slow to answer.
-pub(super) const LLAMA_CPP_LISTING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// List the models of the llama.cpp router micro is pointed at, when it is pointed at one, and
-/// remember the context windows its loaded models run with.
-pub async fn merge_llama_cpp(catalog: &mut Catalog, store: &AuthStore) {
-    use micro_provider::llama_cpp;
-
-    let config_home = micro_dirs::config_dir().unwrap_or_default();
-    let data_home = micro_dirs::data_dir().unwrap_or_default();
-    let Some(url) = llama_cpp::configured_url(&config_home) else {
-        return;
-    };
-    let Ok(client) = llama_cpp::LlamaClient::new(&url, llama_cpp::api_key(store)) else {
-        return;
-    };
-    let listed = async {
-        let running = client.list(false).await?;
-        let _ = llama_cpp::remember_context_windows(&data_home, &running);
-        client
-            .catalog_models(&llama_cpp::remembered_context_windows(&data_home))
-            .await
-    };
-    match tokio::time::timeout(LLAMA_CPP_LISTING_TIMEOUT, listed).await {
-        Ok(Ok(models)) => {
-            catalog.remove_provider(llama_cpp::PROVIDER);
-            catalog.merge_listing(models);
-        }
-        Ok(Err(error)) => eprintln!("note: the llama.cpp router at {url} was not listed: {error}"),
-        Err(_) => eprintln!("note: the llama.cpp router at {url} did not answer in time"),
-    }
-}
-
 /// Hand every parsed provider event to the extensions that listen for it, in the order they
 /// arrive.
 pub(super) fn forward_provider_events(host: Arc<micro_extensions::Host>) {

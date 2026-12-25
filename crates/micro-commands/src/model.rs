@@ -27,12 +27,10 @@ fn offered(context: &CommandContext<'_>) -> Vec<ModelDef> {
         .collect()
 }
 
-/// Whether a model can be used as things stand: its provider is signed in, needs no credential,
-/// or, for a virtual model listed under a provider of its own, there is nothing to sign in to.
+/// Whether a model can be used as things stand: its provider is signed in or, for a virtual model
+/// listed under a provider of its own, there is nothing to sign in to.
 fn reachable(context: &CommandContext<'_>, model: &ModelDef) -> bool {
-    if context.auth.status_of(&model.provider).is_authenticated()
-        || micro_provider::llama_cpp::is_keyless(&model.provider)
-    {
+    if context.auth.status_of(&model.provider).is_authenticated() {
         return true;
     }
     model.api == micro_models::WireApi::Virtual

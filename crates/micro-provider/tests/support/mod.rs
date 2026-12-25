@@ -11,7 +11,6 @@ use tokio::net::TcpListener;
 /// What one request asked for.
 #[derive(Debug, Clone)]
 pub struct Seen {
-    pub method: String,
     pub path: String,
     pub headers: HashMap<String, String>,
     pub body: Value,
@@ -80,7 +79,7 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<Seen> {
     let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
     let mut lines = head.split("\r\n");
     let mut first = lines.next()?.split(' ');
-    let method = first.next()?.to_string();
+    first.next()?;
     let path = first.next()?.to_string();
     let headers: HashMap<String, String> = lines
         .filter_map(|line| line.split_once(':'))
@@ -99,7 +98,6 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<Seen> {
         body.extend_from_slice(&chunk[..read]);
     }
     Some(Seen {
-        method,
         path,
         headers,
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),

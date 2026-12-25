@@ -44,7 +44,7 @@ micro carries TypeSafe's Jev from every service that serves it:
 | `vercel-ai-gateway` | `typesafe-ai/jev` | `AI_GATEWAY_API_KEY` |
 | `opencode` | `jev-1.13`, `jev-1.13-free` | `OPENCODE_API_KEY` |
 
-OpenRouter's other decision models are listed beside it, and every model on a [llama.cpp router](llama-cpp.md#classification) is also a classifier.
+OpenRouter's other decision models are listed beside it.
 
 A request carries a JSON object `state` and named questions. A `choice` question picks one of its `criteria` keys, a `score` question rates on levels listed lowest first, and a `bool` question answers yes or no:
 
@@ -63,7 +63,7 @@ const result = await ctx.modelRegistry.classify(jev, {
 result.answers.approved.probability; // 0.97
 ```
 
-A choice answer carries `choice`, every option's `probabilities` and a `confidence`; a score answer carries the expected `score` and a `confidence`; a bool answer carries the `probability` of yes. The optional third argument, `{ temperature }`, softens or sharpens label probabilities on classifiers that can apply it.
+A choice answer carries `choice`, every option's `probabilities` and a `confidence`; a score answer carries the expected `score` and a `confidence`; a bool answer carries the `probability` of yes.
 
 ## The model registry
 

@@ -17,7 +17,6 @@ Without `MICRO_DIR`, an existing `~/.micro` remains in use. New installations us
 ├── auth.json                    stored provider credentials
 ├── mcp.json                     MCP servers
 ├── mcp-auth.json                MCP server sign-ins
-├── llama-cpp.json               llama.cpp router connection
 ├── models.json                  model and provider overrides
 ├── trust.json                   saved project trust decisions
 ├── capabilities.json            saved extension capability decisions
@@ -34,7 +33,6 @@ Without `MICRO_DIR`, an existing `~/.micro` remains in use. New installations us
 ├── git/
 ├── extensions/
 ├── mcp.log                      MCP server logs
-├── llama-cpp-context.json       llama.cpp context windows
 └── remote-control.json
 ```
 

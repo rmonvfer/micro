@@ -36,8 +36,6 @@ pub enum WireApi {
     TypesafeSystemOne,
     /// System One wrapped in Cloudflare Workers AI's run envelope.
     CloudflareWorkersAiSystemOne,
-    /// Classification by a llama.cpp chat model, read from next-token label probabilities.
-    LlamaCppClassify,
     /// A model an extension registered that sends each request to a physical model of its choice.
     Virtual,
 }
@@ -47,9 +45,9 @@ impl WireApi {
     pub fn model_type(self) -> ModelType {
         match self {
             WireApi::OpenrouterImages | WireApi::OpenrouterImageGenerations => ModelType::Image,
-            WireApi::TypesafeSystemOne
-            | WireApi::CloudflareWorkersAiSystemOne
-            | WireApi::LlamaCppClassify => ModelType::Classifier,
+            WireApi::TypesafeSystemOne | WireApi::CloudflareWorkersAiSystemOne => {
+                ModelType::Classifier
+            }
             _ => ModelType::Chat,
         }
     }
@@ -414,15 +412,6 @@ impl Catalog {
             self.models[first..first + count]
                 .sort_by_key(|model| rank.get(model.id.as_str()).copied().unwrap_or(usize::MAX));
         }
-    }
-
-    /// Drop every model of `provider`, of every type.
-    pub fn remove_provider(&mut self, provider: &str) {
-        if provider == "openai-codex" {
-            self.configured_codex.clear();
-        }
-        self.models.retain(|m| m.provider != provider);
-        self.typed.retain(|m| m.provider != provider);
     }
 
     /// Insert a model, replacing any existing entry with the same type, `provider` and `id`.

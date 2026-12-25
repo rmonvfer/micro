@@ -20,7 +20,6 @@ If this is your first time using micro, follow [Getting started](getting-started
 - [Project context](project-context.md): instruction files, skills, system prompts, and prompt templates.
 - [Providers and models](providers.md): subscription and API-key sign-in, model selection, live listings, and custom endpoints.
 - [Image and classifier models](models.md): image generation and classification for extensions and scripts.
-- [Local models with llama.cpp](llama-cpp.md): connect a llama.cpp router and manage its models.
 - [Remote control](remote-control.md): pair a phone and publish an active terminal session.
 
 ## Configure and extend it

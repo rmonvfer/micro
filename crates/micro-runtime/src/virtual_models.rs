@@ -242,7 +242,7 @@ impl Inner {
         }
 
         let key = match self.models.credential(&physical.provider).await {
-            Ok(key) => key.unwrap_or_else(|| "local".to_string()),
+            Ok(key) => key,
             Err(error) => {
                 return Err(format!(
                     "the router of {virtual_id} chose {}, which has no credential: {error}",

@@ -324,15 +324,6 @@ impl ClassifierResult {
     }
 }
 
-/// How a classification is carried out, beyond what is asked.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub struct ClassifyOptions {
-    /// Divides the answer logits before they are normalized. Above 1 softens the distribution.
-    /// Classifiers that cannot apply it ignore it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f64>,
-}
-
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

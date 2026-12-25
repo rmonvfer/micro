@@ -1,4 +1,4 @@
-//! Image generation, classification and the llama.cpp router, against services on loopback.
+//! Image generation and classification, against services on loopback.
 
 mod support;
 
@@ -6,17 +6,13 @@ use micro_auth::AuthStore;
 use micro_auth::Credential;
 use micro_models::Catalog;
 use micro_models::ModelType;
-use micro_provider::llama_cpp::LlamaClient;
 use micro_provider::ClassifierAnswer;
 use micro_provider::ClassifierContext;
-use micro_provider::ClassifyOptions;
 use micro_provider::ImagesContent;
 use micro_provider::ImagesContext;
 use micro_provider::ModelRuntime;
 use micro_provider::Outcome;
 use serde_json::json;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use support::JsonServer;
 
@@ -178,9 +174,7 @@ async fn a_system_one_classifier_answers_every_question() {
     )
     .unwrap();
 
-    let result = runtime
-        .classify(&jev, &context, ClassifyOptions::default())
-        .await;
+    let result = runtime.classify(&jev, &context).await;
 
     assert_eq!(
         result.stop_reason,
@@ -205,169 +199,6 @@ async fn a_system_one_classifier_answers_every_question() {
     assert_eq!(sent.body["model"], "jev-1.13");
     assert_eq!(sent.body["questions"]["approved"]["type"], "noul");
     assert_eq!(sent.body["state"]["message"], "The change works, thanks.");
-}
-
-/// A llama.cpp model answers from the probabilities of the label tokens it would emit next, one
-/// question at a time, without generating anything.
-#[tokio::test]
-async fn a_llama_cpp_model_classifies_from_label_probabilities() {
-    let completions = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&completions);
-    let server = JsonServer::start(move |seen| match seen.path.as_str() {
-        "/tokenize" => {
-            let tokens = match seen.body["content"].as_str().unwrap() {
-                "\n" => json!([10]),
-                "\nYes" => json!([10, 100]),
-                "\nNo" => json!([10, 101]),
-                "\nA" => json!([10, 200]),
-                "\nB" => json!([10, 201]),
-                other => panic!("unexpected tokenization of {other:?}"),
-            };
-            (200, json!({ "tokens": tokens }))
-        }
-        "/apply-template" => {
-            assert_eq!(seen.body["chat_template_kwargs"]["enable_thinking"], false);
-            (200, json!({ "prompt": "<prompt><think>" }))
-        }
-        "/completion" => {
-            counted.fetch_add(1, Ordering::SeqCst);
-            assert_eq!(seen.body["prompt"], "<prompt><think></think>");
-            assert_eq!(seen.body["n_predict"], 1);
-            (
-                200,
-                json!({ "completion_probabilities": [{ "top_logprobs": [
-                    { "id": 100, "logprob": -0.1 },
-                    { "id": 101, "logprob": -2.5 },
-                    { "id": 200, "logprob": -1.0 },
-                    { "id": 201, "logprob": -1.0 },
-                ]}]}),
-            )
-        }
-        other => (
-            404,
-            json!({ "error": { "message": format!("no route {other}") } }),
-        ),
-    })
-    .await;
-
-    let runtime = ModelRuntime::new(
-        catalog(format!(
-            r#"{{"providers": {{"llama.cpp": {{"base_url": "{}/v1",
-                "models": [{{"id": "qwen3", "api": "llama-cpp-classify"}}]}}}}}}"#,
-            server.url
-        )),
-        store("llama-classify", &[]),
-    );
-    assert!(
-        runtime.has_credential("llama.cpp"),
-        "a local router needs no credential"
-    );
-    let qwen = runtime
-        .find_of_type(ModelType::Classifier, "llama.cpp", "qwen3")
-        .unwrap();
-    let context: ClassifierContext = serde_json::from_value(json!({
-        "state": { "message": "Looks good" },
-        "questions": {
-            "approved": { "type": "bool", "instructions": "Approved?",
-                          "criteria": { "true": "", "false": "" } },
-            "tone": { "type": "choice", "instructions": "Tone?",
-                      "criteria": [["warm", ""], ["cold", ""]] },
-        },
-    }))
-    .unwrap();
-
-    let result = runtime
-        .classify(&qwen, &context, ClassifyOptions::default())
-        .await;
-    assert_eq!(
-        result.stop_reason,
-        Outcome::Stop,
-        "{:?}",
-        result.error_message
-    );
-    assert_eq!(
-        completions.load(Ordering::SeqCst),
-        2,
-        "one readout per question"
-    );
-
-    let Some(ClassifierAnswer::Bool { probability }) = result.answers.get("approved") else {
-        panic!("a bool answer: {:?}", result.answers);
-    };
-    let expected = 1.0 / (1.0 + (-2.4f64).exp());
-    assert!((probability - expected).abs() < 1e-12);
-
-    let Some(ClassifierAnswer::Choice {
-        choice, confidence, ..
-    }) = result.answers.get("tone")
-    else {
-        panic!("a choice answer");
-    };
-    assert_eq!(choice, "warm", "a tie goes to the first option");
-    assert_eq!(*confidence, 0.0);
-}
-
-/// The router's loaded models are chat models and classifiers, and loading one waits for the
-/// router to say it is serving.
-#[tokio::test]
-async fn the_llama_cpp_router_lists_and_loads_models() {
-    let lists = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&lists);
-    let server = JsonServer::start(
-        move |seen| match (seen.method.as_str(), seen.path.as_str()) {
-            ("GET", "/models") => {
-                let polls = counted.fetch_add(1, Ordering::SeqCst);
-                let gemma = match polls {
-                    0 => json!({ "value": "loading" }),
-                    _ => json!({ "value": "loaded", "args": ["-c", "32768"] }),
-                };
-                (
-                    200,
-                    json!({ "data": [
-                        { "id": "gemma", "status": gemma, "meta": { "n_ctx_train": 131072 } },
-                        { "id": "llama", "status": { "value": "unloaded" }, "source": "dir" },
-                    ]}),
-                )
-            }
-            ("POST", "/models/load") => (200, json!({ "success": true })),
-            ("GET", path) if path.starts_with("/props") => {
-                (200, json!({ "chat_template": "plain" }))
-            }
-            (method, path) => (
-                404,
-                json!({ "error": { "message": format!("{method} {path}") } }),
-            ),
-        },
-    )
-    .await;
-
-    let client = LlamaClient::new(&format!("{}/v1/", server.url), None).unwrap();
-    assert_eq!(client.server_url(), server.url);
-
-    let mut reported = Vec::new();
-    let loaded = client
-        .load_and_wait("gemma", |progress| reported.push(progress.message))
-        .await
-        .unwrap();
-    assert!(loaded.is_loaded());
-    assert_eq!(reported, vec!["Loading model"]);
-    assert_eq!(server.seen()[0].body, json!({ "model": "gemma" }));
-
-    let models = client.catalog_models(&Default::default()).await.unwrap();
-    let ids: Vec<(String, ModelType)> = models
-        .iter()
-        .map(|model| (model.id.clone(), model.kind()))
-        .collect();
-    assert_eq!(
-        ids,
-        vec![
-            ("gemma".to_string(), ModelType::Chat),
-            ("gemma".to_string(), ModelType::Classifier),
-        ],
-        "an unloaded model outside a preset is not offered"
-    );
-    assert_eq!(models[0].context_window, 32768);
-    assert_eq!(models[0].base_url, format!("{}/v1", server.url));
 }
 
 /// Only models whose provider has a credential are available.

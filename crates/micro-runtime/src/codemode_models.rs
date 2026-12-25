@@ -7,7 +7,6 @@ use micro_codemode::ScriptGlobals;
 use micro_models::ModelDef;
 use micro_models::ModelType;
 use micro_provider::ClassifierContext;
-use micro_provider::ClassifyOptions;
 use micro_provider::ImagesContext;
 use micro_provider::ModelRuntime;
 use serde_json::json;
@@ -130,17 +129,12 @@ impl ModelGlobals {
                 "ask at least one question; expected {CLASSIFY_SHAPE}"
             ));
         }
-        let options: ClassifyOptions = match arguments.get(2) {
-            None | Some(Value::Null) => ClassifyOptions::default(),
-            Some(options) => serde_json::from_value(options.clone())
-                .map_err(|error| format!("the options are {{ temperature }}: {error}"))?,
-        };
         let _slot = self
             .slots
             .acquire()
             .await
             .map_err(|error| error.to_string())?;
-        let result = self.models.classify(&model, &context, options).await;
+        let result = self.models.classify(&model, &context).await;
         Ok(Some(json!(result)))
     }
 

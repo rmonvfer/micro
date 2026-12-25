@@ -561,7 +561,6 @@ pub async fn models(query: Option<&str>, live: bool, kind: &str) -> Result<()> {
         catalog.apply_codex_listing(&[]);
         eprintln!("note: could not refresh Codex models: {error}");
     }
-    micro_runtime::runtime::merge_llama_cpp(&mut catalog, &store).await;
 
     let models = match (query, kind) {
         (Some(query), micro_models::ModelType::Chat) => catalog.resolve(query).candidates(),

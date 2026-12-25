@@ -70,7 +70,6 @@ pub fn client_for(api: WireApi, provider: &str) -> Arc<dyn Provider> {
         | WireApi::OpenrouterImageGenerations
         | WireApi::TypesafeSystemOne
         | WireApi::CloudflareWorkersAiSystemOne
-        | WireApi::LlamaCppClassify
         | WireApi::Virtual => Arc::new(NotForChat {
             provider: provider.to_string(),
             api,

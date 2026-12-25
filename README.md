@@ -46,7 +46,6 @@ micro "explain this repository"
 
 - Opens an interactive terminal interface, runs a single prompt with `--print`, or takes JSON-line commands with `--rpc`.
 - Works with Anthropic, OpenAI, Google, OpenRouter, xAI, GitHub Copilot, and other compatible providers, signing in with a Claude Pro/Max, ChatGPT, SuperGrok, or Kimi Code subscription as well as API keys.
-- Runs local models through a llama.cpp router managed with `micro llama`.
 - Connects to MCP servers over stdio or streamable HTTP, with OAuth sign-in, configured in the `mcp.json` format other clients share.
 - Lets the model write `codemode` scripts that call tools and image or classifier models side by side, so only the script's output reaches the context.
 - Saves conversations as append-only JSONL logs on your machine.
@@ -147,7 +146,6 @@ Read the [documentation site](https://rmonvfer.github.io/micro/) or browse the M
 - [Project context](docs/project-context.md)
 - [Providers and models](docs/providers.md)
 - [Image and classifier models](docs/models.md)
-- [Local models with llama.cpp](docs/llama-cpp.md)
 - [Configuration](docs/configuration.md)
 - [Security model](docs/security.md)
 - [Command sandbox](docs/sandbox.md)

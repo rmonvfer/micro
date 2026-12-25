@@ -16,7 +16,6 @@
 - [Project context](project-context.md)
 - [Providers and models](providers.md)
 - [Image and classifier models](models.md)
-- [Local models with llama.cpp](llama-cpp.md)
 - [Remote control](remote-control.md)
 
 # Configure and extend

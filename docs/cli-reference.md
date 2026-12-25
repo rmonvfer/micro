@@ -128,19 +128,6 @@ micro mcp logout <NAME>
 
 See [MCP servers](mcp.md).
 
-### llama.cpp
-
-```bash
-micro llama connect [URL] [--api-key <KEY>]
-micro llama status
-micro llama search <QUERY>
-micro llama download <OWNER/REPOSITORY[:QUANT]>
-micro llama load <MODEL> [--unload-others]
-micro llama unload <MODEL>
-```
-
-See [Local models with llama.cpp](llama-cpp.md).
-
 ### Sessions and costs
 
 ```bash

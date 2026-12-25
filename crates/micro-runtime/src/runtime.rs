@@ -463,7 +463,6 @@ pub async fn build(
         }
         eprintln!("note: could not refresh Codex models: {error}");
     }
-    merge_llama_cpp(&mut catalog, &store).await;
     crate::virtual_models::add_to_catalog(&mut catalog, extensions.as_deref());
 
     // A model is looked up so that what it costs and how much it holds are known, not for permission
@@ -1096,7 +1095,7 @@ use context::{
 };
 pub use context::{
     configured_extension_paths, discover_file_commands, extension_name, extension_paths,
-    load_context, merge_llama_cpp, LoadedContext,
+    load_context, LoadedContext,
 };
 pub(crate) use context::{load_prompts, start_extension_host};
 use persistence::append_record;

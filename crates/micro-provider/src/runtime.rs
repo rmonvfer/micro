@@ -7,7 +7,6 @@
 use crate::typed::AssistantImages;
 use crate::typed::ClassifierContext;
 use crate::typed::ClassifierResult;
-use crate::typed::ClassifyOptions;
 use crate::typed::ImagesContext;
 use micro_auth::AuthStore;
 use micro_models::Catalog;
@@ -127,9 +126,6 @@ impl ModelRuntime {
     /// Whether a request to `provider` has something to authenticate it with, without asking the
     /// network.
     pub fn has_credential(&self, provider: &str) -> bool {
-        if crate::llama_cpp::is_keyless(provider) {
-            return true;
-        }
         let declared = self
             .keys
             .read()
@@ -144,24 +140,20 @@ impl ModelRuntime {
             })
     }
 
-    /// The credential to send to `provider` now, refreshed if it has expired. A provider that
-    /// needs none answers `None`.
-    pub async fn credential(&self, provider: &str) -> Result<Option<String>, String> {
+    /// The credential to send to `provider` now, refreshed if it has expired.
+    pub async fn credential(&self, provider: &str) -> Result<String, String> {
         let declared = self
             .keys
             .read()
             .ok()
             .and_then(|keys| keys.get(provider).cloned());
         if let Some(key) = declared.filter(|key| !key.trim().is_empty()) {
-            return Ok(Some(key));
-        }
-        if crate::llama_cpp::is_keyless(provider) {
-            return Ok(crate::llama_cpp::api_key(&self.store));
+            return Ok(key);
         }
         self.store
             .resolve(provider)
             .await
-            .map(|credential| Some(credential.token().to_string()))
+            .map(|credential| credential.token().to_string())
             .map_err(|error| error.to_string())
     }
 
@@ -172,15 +164,7 @@ impl ModelRuntime {
         context: &ImagesContext,
     ) -> AssistantImages {
         match self.credential(&model.provider).await {
-            Ok(key) => {
-                crate::images::generate_images(
-                    &self.http,
-                    model,
-                    context,
-                    key.as_deref().unwrap_or_default(),
-                )
-                .await
-            }
+            Ok(key) => crate::images::generate_images(&self.http, model, context, &key).await,
             Err(error) => AssistantImages::empty(model).failed(error),
         }
     }
@@ -190,12 +174,9 @@ impl ModelRuntime {
         &self,
         model: &ModelDef,
         context: &ClassifierContext,
-        options: ClassifyOptions,
     ) -> ClassifierResult {
         match self.credential(&model.provider).await {
-            Ok(key) => {
-                crate::classify::classify(&self.http, model, context, options, key.as_deref()).await
-            }
+            Ok(key) => crate::classify::classify(&self.http, model, context, Some(&key)).await,
             Err(error) => ClassifierResult::empty(model).failed(error),
         }
     }

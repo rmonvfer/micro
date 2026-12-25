@@ -4,7 +4,6 @@
 use micro_models::ModelDef;
 use micro_models::ModelType;
 use micro_provider::ClassifierContext;
-use micro_provider::ClassifyOptions;
 use micro_provider::ImagesContext;
 use micro_provider::ModelRuntime;
 use micro_provider::PricedUsage;
@@ -111,10 +110,7 @@ pub(crate) async fn classify(
             });
         }
     };
-    let options: ClassifyOptions =
-        serde_json::from_value(payload.get("options").cloned().unwrap_or(json!({})))
-            .unwrap_or_default();
-    let result = models.classify(&model, &context, options).await;
+    let result = models.classify(&model, &context).await;
     bill(
         session,
         "classify",
