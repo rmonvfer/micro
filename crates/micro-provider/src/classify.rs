@@ -19,7 +19,7 @@ pub async fn classify(
     http: &reqwest::Client,
     model: &ModelDef,
     context: &ClassifierContext,
-    api_key: Option<&str>,
+    api_key: &str,
 ) -> ClassifierResult {
     let result = ClassifierResult::empty(model);
     if !context.state.is_object() {
@@ -40,12 +40,12 @@ async fn system_one(
     http: &reqwest::Client,
     model: &ModelDef,
     context: &ClassifierContext,
-    api_key: Option<&str>,
+    api_key: &str,
     mut result: ClassifierResult,
 ) -> ClassifierResult {
-    let Some(api_key) = api_key.filter(|key| !key.trim().is_empty()) else {
+    if api_key.trim().is_empty() {
         return result.failed(format!("No API key for provider: {}", model.provider));
-    };
+    }
     let cloudflare = model.api == WireApi::CloudflareWorkersAiSystemOne;
     let base = match crate::request::expand_placeholders(&model.base_url) {
         Ok(base) => base,

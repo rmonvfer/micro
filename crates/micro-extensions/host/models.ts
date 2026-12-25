@@ -104,13 +104,12 @@ export function modelRegistryFor(extension: string): Json {
 		},
 
 		/** Answer typed questions with a classifier model; usage counts toward the session cost. */
-		classify: async (model: Json, context: Json, options?: Json): Promise<Json> => {
+		classify: async (model: Json, context: Json): Promise<Json> => {
 			const answer = await wire.ask({
 				type: "request",
 				request: "classify",
 				model: reference(model),
 				context: orderedContext(context),
-				options: options ?? {},
 			});
 			if (typeof answer.error === "string") {
 				throw new Error(answer.error);

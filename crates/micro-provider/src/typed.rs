@@ -248,16 +248,6 @@ pub enum ClassifierQuestion {
     },
 }
 
-impl ClassifierQuestion {
-    pub fn instructions(&self) -> &str {
-        match self {
-            ClassifierQuestion::Choice { instructions, .. }
-            | ClassifierQuestion::Score { instructions, .. }
-            | ClassifierQuestion::Bool { instructions, .. } => instructions,
-        }
-    }
-}
-
 /// The state to judge and the questions to answer about it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClassifierContext {

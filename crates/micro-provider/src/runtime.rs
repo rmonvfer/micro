@@ -176,7 +176,7 @@ impl ModelRuntime {
         context: &ClassifierContext,
     ) -> ClassifierResult {
         match self.credential(&model.provider).await {
-            Ok(key) => crate::classify::classify(&self.http, model, context, Some(&key)).await,
+            Ok(key) => crate::classify::classify(&self.http, model, context, &key).await,
             Err(error) => ClassifierResult::empty(model).failed(error),
         }
     }
