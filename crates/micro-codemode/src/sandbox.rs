@@ -498,7 +498,7 @@ fn run_vm(
     let Some(api) = api else {
         return Ok(());
     };
-    drain(&runtime, &context, &api, &interrupted);
+    drain(&context, &api, &interrupted);
 
     while let Ok(settle) = from_host.recv() {
         if interrupted.load(Ordering::SeqCst) {
@@ -510,7 +510,7 @@ fn run_vm(
                     function.call((settle.id as f64, settle.ok, settle.payload));
             }
         });
-        drain(&runtime, &context, &api, &interrupted);
+        drain(&context, &api, &interrupted);
     }
     Ok(())
 }
@@ -529,18 +529,17 @@ fn eval_options(filename: &str) -> rquickjs::context::EvalOptions {
 }
 
 /// Run every queued job, then fail a script that waits on nothing that can ever resume it.
-fn drain(runtime: &Runtime, context: &Context, api: &Api, interrupted: &AtomicBool) {
-    loop {
-        if interrupted.load(Ordering::Relaxed) {
-            return;
-        }
-        match runtime.execute_pending_job() {
-            Ok(true) => continue,
-            Ok(false) => break,
-            Err(_) => continue,
-        }
-    }
+fn drain(context: &Context, api: &Api, interrupted: &AtomicBool) {
     context.with(|ctx| {
+        // A job that throws stops the queue; asking again runs the jobs behind it.
+        loop {
+            if interrupted.load(Ordering::Relaxed) {
+                return;
+            }
+            if ctx.drain_jobs().is_ok() {
+                break;
+            }
+        }
         if let Ok(stalled) = api.stalled.clone().restore(&ctx) {
             let _: rquickjs::Result<JsValue> = stalled.call(());
         }
