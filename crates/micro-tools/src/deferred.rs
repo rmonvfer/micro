@@ -1,18 +1,10 @@
 //! Tools the model is told about only once it goes looking for them.
 
 use crate::truncate;
-use crate::Loadout;
-use crate::LoadoutChanges;
 use crate::Tool;
-use crate::ToolContext;
-use crate::ToolOutput;
 use async_trait::async_trait;
-use micro_types::ContentBlock;
-use micro_types::ToolAnnotations;
 use micro_types::ToolDefinition;
-use micro_types::ToolExecutionMode;
 use micro_types::ToolExposure;
-use micro_types::ToolNamespace;
 use serde_json::json;
 use serde_json::Value;
 use std::sync::Arc;
@@ -24,74 +16,6 @@ const DEFAULT_LIMIT: usize = 8;
 
 /// How long a search waits for tools still on their way before answering with what it has.
 const ARRIVAL_WAIT: Duration = Duration::from_secs(30);
-
-/// A tool reached in another way than it would be on its own, such as one left for the search to
-/// find.
-pub struct Exposed {
-    tool: Arc<dyn Tool>,
-    exposure: ToolExposure,
-}
-
-impl Exposed {
-    pub fn new(tool: Arc<dyn Tool>, exposure: ToolExposure) -> Self {
-        Exposed { tool, exposure }
-    }
-}
-
-#[async_trait]
-impl Tool for Exposed {
-    fn definition(&self) -> ToolDefinition {
-        self.tool.definition()
-    }
-
-    fn exposure(&self) -> ToolExposure {
-        self.exposure
-    }
-
-    fn namespace(&self) -> Option<ToolNamespace> {
-        self.tool.namespace()
-    }
-
-    fn annotations(&self) -> Option<ToolAnnotations> {
-        self.tool.annotations()
-    }
-
-    fn output_schema(&self) -> Option<Value> {
-        self.tool.output_schema()
-    }
-
-    fn execution_mode(&self) -> Option<ToolExecutionMode> {
-        self.tool.execution_mode()
-    }
-
-    fn prepare_loadout(&self, loadout: &Loadout) -> LoadoutChanges {
-        self.tool.prepare_loadout(loadout)
-    }
-
-    async fn execute(&self, arguments: &Value) -> Result<String, String> {
-        self.tool.execute(arguments).await
-    }
-
-    async fn execute_reporting(
-        &self,
-        arguments: &Value,
-        progress: &crate::Progress,
-    ) -> Result<String, String> {
-        self.tool.execute_reporting(arguments, progress).await
-    }
-
-    async fn execute_content(
-        &self,
-        arguments: &Value,
-        progress: &crate::Progress,
-    ) -> Result<Vec<ContentBlock>, String> {
-        self.tool.execute_content(arguments, progress).await
-    }
-
-    async fn call(&self, arguments: &Value, context: &ToolContext<'_>) -> ToolOutput {
-        self.tool.call(arguments, context).await
-    }
-}
 
 /// Tools that become callable while a session runs. Background arrivals are found through
 /// search. An authoritative namespace snapshot can also update directly declared tools.
@@ -445,7 +369,7 @@ impl Tool for ToolSearch {
 mod tests {
     use super::*;
 
-    /// A tool that does nothing, for asking what a search says about it.
+    /// A deferred tool that does nothing, for asking what a search says about it.
     struct Named(&'static str, &'static str);
 
     #[async_trait]
@@ -458,6 +382,9 @@ mod tests {
                 constrained_sampling: None,
             }
         }
+        fn exposure(&self) -> ToolExposure {
+            ToolExposure::Deferred
+        }
         async fn execute(&self, _arguments: &Value) -> Result<String, String> {
             Ok("ran".to_string())
         }
@@ -466,12 +393,7 @@ mod tests {
     fn deferred(tools: &[(&'static str, &'static str)]) -> Vec<Arc<dyn Tool>> {
         tools
             .iter()
-            .map(|(name, description)| {
-                Arc::new(Exposed::new(
-                    Arc::new(Named(name, description)),
-                    ToolExposure::Deferred,
-                )) as Arc<dyn Tool>
-            })
+            .map(|(name, description)| Arc::new(Named(name, description)) as Arc<dyn Tool>)
             .collect()
     }
 
@@ -481,16 +403,6 @@ mod tests {
             ("mcp__github__list_pulls", "List pull requests"),
             ("mcp__notes__append", "Add a line to today's note"),
         ]))
-    }
-
-    #[test]
-    fn a_deferred_tool_is_still_the_tool_it_wraps() {
-        let tool = Exposed::new(
-            Arc::new(Named("read", "Read a file")),
-            ToolExposure::Deferred,
-        );
-        assert_eq!(tool.definition().name, "read");
-        assert_eq!(tool.exposure(), ToolExposure::Deferred);
     }
 
     /// What the model is shown up front is a count and the groups, not every description.

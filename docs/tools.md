@@ -37,7 +37,7 @@ Depending on the active frontend and session configuration, the runtime may also
 | `ask_user`        | Ask the user structured questions and return their selections.        | Enabled in interactive frontends that provide a questionnaire UI. |
 | `update_plan`     | Maintain a structured step-by-step task checklist for the session.    | Enabled when the active frontend supports task checklists. |
 | `propose_plan`    | Present an implementation plan for user review before execution.      | Enabled when the active frontend supports task checklists. |
-| `read_attachment` | Read files or images attached to a desktop session.                   | Enabled on macOS in `gui` and `harness` modes. |
+| `read_attachment` | Read files or images attached to a desktop session.                   | Enabled when the active frontend saves file attachments with a session (such as `micro app`). |
 
 Tool output longer than 30,000 characters is truncated in the middle before it is returned to the model. When `bash` output is truncated, its full output is saved to a private `micro-bash-*.log` file in the temporary directory and the result ends with `[Output truncated. Full output: <path>]`, so the model can read or search the omitted part.
 

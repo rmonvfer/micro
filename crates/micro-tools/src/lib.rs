@@ -29,7 +29,6 @@ pub use call::ToolContext;
 pub use call::ToolOutput;
 pub use deferred::Arrivals;
 pub use deferred::Expected;
-pub use deferred::Exposed;
 pub use deferred::ToolSearch;
 pub use docs::MicroDocs;
 pub use files::Edit;

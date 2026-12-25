@@ -1,6 +1,5 @@
 //! Assembling a ready-to-run agent from the user's configuration, credentials, and workspace.
 
-#[cfg(target_os = "macos")]
 pub mod attachment_read;
 mod child_live;
 mod delegated;
@@ -72,6 +71,8 @@ pub struct Opening {
     pub child_agents: bool,
     /// Register the update tool for hosts that present thread task checklists.
     pub task_checklists: bool,
+    /// Offer the tool that reads attached files, for hosts that save files with a conversation.
+    pub file_attachments: bool,
     pub questionnaire: Option<micro_commands::ui::UiAsker>,
     pub browser: Option<crate::browser_tool::BrowserChannel>,
     pub device_access: Option<micro_device::DeviceAccess>,
@@ -144,7 +145,7 @@ struct Resolved {
 
 /// Everything a run needs, resolved and ready.
 pub struct Runtime {
-    #[cfg(target_os = "macos")]
+    /// Reads the files attached to the conversation, when the host asked for it.
     pub attachment_reader: Option<Arc<attachment_read::ReadAttachment>>,
     pub agent: Agent,
 
@@ -399,7 +400,6 @@ pub async fn build(
     opening: &Opening,
     settings: &micro_config::Settings,
     trusted: bool,
-    mode: &str,
     sandbox: micro_sandbox::Sandbox,
     access_approver: Option<Arc<dyn micro_tools::AccessApprover>>,
     sandbox_overridden: bool,
@@ -567,8 +567,7 @@ pub async fn build(
     let (decisions, refusals) = tokio::sync::mpsc::unbounded_channel();
     let guard = crate::sandbox::guard(&sandbox, Some(decisions));
     let mut tools = micro_tools::builtin_tools(root.to_path_buf(), guard.clone());
-    #[cfg(target_os = "macos")]
-    let attachment_reader = (mode == "gui").then(|| {
+    let attachment_reader = opening.file_attachments.then(|| {
         let reader = Arc::new(attachment_read::ReadAttachment::new(
             sessions.root(),
             &history,
@@ -796,7 +795,6 @@ pub async fn build(
     });
 
     Ok(Runtime {
-        #[cfg(target_os = "macos")]
         attachment_reader,
         agent,
         notice,

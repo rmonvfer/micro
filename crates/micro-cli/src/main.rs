@@ -849,6 +849,7 @@ async fn run(mut cli: Cli) -> Result<()> {
     let opening = runtime::Opening {
         child_agents: false,
         task_checklists: false,
+        file_attachments: false,
         device_access: None,
         questionnaire: None,
         browser: None,
@@ -868,12 +869,6 @@ async fn run(mut cli: Cli) -> Result<()> {
         name: cli.name.clone(),
     };
 
-    let mode = match (cli.rpc, cli.print, cli.json) {
-        (true, _, _) => "rpc",
-        (_, true, _) => "print",
-        (_, _, true) => "json",
-        _ => "tui",
-    };
     let told = match (cli.approve, cli.no_approve) {
         (true, _) => Some(true),
         (_, true) => Some(false),
@@ -891,7 +886,6 @@ async fn run(mut cli: Cli) -> Result<()> {
         &opening,
         &settings,
         trusted,
-        mode,
         confined.clone(),
         asker.as_ref().map(|asker| {
             std::sync::Arc::new(access::TerminalAccessApprover::new(asker.clone()))

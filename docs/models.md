@@ -13,21 +13,15 @@ micro models --type classifier jev
 
 OpenRouter's image models, such as `google/gemini-2.5-flash-image` and `black-forest-labs/flux.2-pro`, are listed under the `openrouter` provider and use the same `OPENROUTER_API_KEY` or stored credential as its chat models. An upstream id that is both a chat and an image model has one entry of each type. `micro models --live` refreshes them with the rest of OpenRouter's listing.
 
-```ts
-export const capabilities = ["commands", "provider_stream"];
-
-export default (micro) => {
-  micro.registerCommand("paint", {
-    async handler(prompt, ctx) {
-      const painter = ctx.modelRegistry.findOfType("image", "openrouter", "google/gemini-2.5-flash-image");
-      const result = await ctx.modelRegistry.generateImages(painter, {
-        input: [{ type: "text", text: prompt }],
-      });
-      if (result.stopReason !== "stop") return result.errorMessage;
-      return `${result.output.filter((block) => block.type === "image").length} images`;
-    },
-  });
-};
+```js
+const painter = await models.getModelOfType("image", "openrouter", "google/gemini-2.5-flash-image");
+const result = await models.generateImages(painter, {
+  input: [{ type: "text", text: "A lighthouse at dusk, in watercolor" }],
+});
+if (result.stopReason !== "stop") return result.errorMessage;
+for (const block of result.output) {
+  if (block.type === "image") image(block);
+}
 ```
 
 `input` may also hold `{ type: "image", data, mimeType }` blocks to edit or follow. The result's `output` holds base64 image blocks and any text the model wrote; generated images are not saved to disk.
@@ -48,9 +42,9 @@ OpenRouter's other decision models are listed beside it.
 
 A request carries a JSON object `state` and named questions. A `choice` question picks one of its `criteria` keys, a `score` question rates on levels listed lowest first, and a `bool` question answers yes or no:
 
-```ts
-const jev = ctx.modelRegistry.findOfType("classifier", "typesafe", "jev-latest");
-const result = await ctx.modelRegistry.classify(jev, {
+```js
+const jev = await models.getModelOfType("classifier", "typesafe", "jev-latest");
+const result = await models.classify(jev, {
   state: { message: "The change works, thanks." },
   questions: {
     approved: {
@@ -60,15 +54,16 @@ const result = await ctx.modelRegistry.classify(jev, {
     },
   },
 });
-result.answers.approved.probability; // 0.97
+if (result.stopReason !== "stop") return result.errorMessage;
+return result.answers.approved.probability; // 0.97
 ```
 
 A choice answer carries `choice`, every option's `probabilities` and a `confidence`; a score answer carries the expected `score` and a `confidence`; a bool answer carries the `probability` of yes.
 
 ## Usage and cost
 
-When the service reports token counts, `result.usage` carries them with their cost at the model's catalog price. micro records each call in the session ledger as a `model_call` event naming the tool that made it, so it counts toward the footer's session cost, `/session` and `micro bill`. Models without a catalog price, such as TypeSafe's direct `jev-latest`, report tokens at no cost.
+When the service reports token counts, `result.usage` carries them with their cost at the model's catalog price. The `codemode` result adds up what its script's calls spent, and micro records a cost above zero in the session ledger as one `tool_cost` event for that tool call, so it counts toward the footer's session cost, `/session` and `micro bill`. Models without a catalog price, such as TypeSafe's direct `jev-latest`, report tokens at no cost.
 
 ## From Rust
 
-`micro_provider::ModelRuntime` is the registry for code inside micro: `models_of_type`, `available_of_type`, `find_of_type`, `generate_images` and `classify`, each resolving credentials at call time. `micro_provider::model_call_event` turns a result's usage into the ledger event that bills it.
+`micro_provider::ModelRuntime` is the registry for code inside micro: `models_of_type`, `available_of_type`, `find_of_type`, `generate_images` and `classify`, each resolving credentials at call time.

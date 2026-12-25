@@ -27,29 +27,6 @@ impl std::fmt::Debug for ModelRuntime {
     }
 }
 
-/// The ledger entry that bills one image or classifier request to the session, at the rates of
-/// the model that served it.
-pub fn model_call_event(
-    operation: &str,
-    requested_by: &str,
-    model: &ModelDef,
-    usage: &crate::typed::PricedUsage,
-) -> micro_types::LedgerEvent {
-    micro_types::LedgerEvent::ModelCall {
-        operation: operation.to_string(),
-        requested_by: requested_by.to_string(),
-        provider: model.provider.clone(),
-        model: model.id.clone(),
-        usage: micro_types::Usage {
-            input: usage.input,
-            output: usage.output,
-            cache_read: usage.cache_read,
-            cache_write: usage.cache_write,
-        },
-        pricing: Some(model.cost.clone()),
-    }
-}
-
 impl ModelRuntime {
     pub fn new(catalog: Catalog, store: Arc<AuthStore>) -> ModelRuntime {
         ModelRuntime {

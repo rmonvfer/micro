@@ -1800,6 +1800,7 @@ async fn boot(
     let opening = runtime::Opening {
         child_agents: true,
         task_checklists: true,
+        file_attachments: true,
         device_access: Some(config.device_access.clone()),
         questionnaire: Some(asker.clone()),
         browser: Some(browser),
@@ -1821,7 +1822,6 @@ async fn boot(
         &opening,
         &settings,
         trusted,
-        "gui",
         confined.clone(),
         Some(approver.clone()),
         false,

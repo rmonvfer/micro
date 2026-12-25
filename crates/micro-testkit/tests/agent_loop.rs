@@ -1111,18 +1111,14 @@ async fn a_deferred_tool_is_hidden_from_the_model_but_still_runs() {
         .turn(Turn::new().with_tool_call("c1", "hidden", json!({})))
         .turn(Turn::text("done"))
         .build();
-    let hidden = FakeTool::new("hidden").returning("it ran anyway");
+    let hidden = FakeTool::new("hidden")
+        .with_exposure(micro_types::ToolExposure::Deferred)
+        .returning("it ran anyway");
     let plain = FakeTool::new("plain").returning("ordinary");
 
     let mut agent = agent(
         &provider,
-        vec![
-            Arc::new(micro_tools::Exposed::new(
-                Arc::new(hidden.clone()),
-                micro_types::ToolExposure::Deferred,
-            )),
-            Arc::new(plain.clone()),
-        ],
+        vec![Arc::new(hidden.clone()), Arc::new(plain.clone())],
     );
 
     let (messages, _) = run_agent(&mut agent, Message::user("use it")).await;
@@ -1285,20 +1281,20 @@ fn orchestrated_agent(
     calls: Vec<(&'static str, serde_json::Value)>,
 ) -> (Agent, FakeTool, FakeTool) {
     let plain = FakeTool::new("plain").returning("plain ran");
-    let searched = FakeTool::new("searched").returning("searched ran");
+    let searched = FakeTool::new("searched")
+        .with_exposure(micro_types::ToolExposure::Deferred)
+        .returning("searched ran");
     let agent = agent(
         provider,
         vec![
             Arc::new(Orchestrator { calls }),
             Arc::new(plain.clone()),
-            Arc::new(micro_tools::Exposed::new(
-                Arc::new(searched.clone()),
-                micro_types::ToolExposure::Deferred,
-            )),
-            Arc::new(micro_tools::Exposed::new(
-                Arc::new(FakeTool::new("secret").returning("never")),
-                micro_types::ToolExposure::Hidden,
-            )),
+            Arc::new(searched.clone()),
+            Arc::new(
+                FakeTool::new("secret")
+                    .with_exposure(micro_types::ToolExposure::Hidden)
+                    .returning("never"),
+            ),
         ],
     );
     (agent, plain, searched)

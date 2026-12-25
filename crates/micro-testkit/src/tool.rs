@@ -24,6 +24,8 @@ struct Inner {
     calls: Mutex<Vec<Value>>,
     /// What [`Tool::execution_mode`] reports.
     execution_mode: Option<micro_types::ToolExecutionMode>,
+    /// What [`Tool::exposure`] reports.
+    exposure: micro_types::ToolExposure,
 }
 
 impl FakeTool {
@@ -42,6 +44,7 @@ impl FakeTool {
                 standing: Mutex::new(Ok("ok".to_string())),
                 calls: Mutex::new(Vec::new()),
                 execution_mode: None,
+                exposure: micro_types::ToolExposure::default(),
             }),
         }
     }
@@ -59,6 +62,16 @@ impl FakeTool {
         let mut inner = Arc::try_unwrap(self.inner)
             .unwrap_or_else(|_| panic!("configure a FakeTool before sharing it with an agent"));
         inner.execution_mode = Some(mode);
+        FakeTool {
+            inner: Arc::new(inner),
+        }
+    }
+
+    /// Declare how the model reaches this tool.
+    pub fn with_exposure(self, exposure: micro_types::ToolExposure) -> Self {
+        let mut inner = Arc::try_unwrap(self.inner)
+            .unwrap_or_else(|_| panic!("configure a FakeTool before sharing it with an agent"));
+        inner.exposure = exposure;
         FakeTool {
             inner: Arc::new(inner),
         }
@@ -134,6 +147,10 @@ impl Tool for FakeTool {
 
     fn execution_mode(&self) -> Option<micro_types::ToolExecutionMode> {
         self.inner.execution_mode
+    }
+
+    fn exposure(&self) -> micro_types::ToolExposure {
+        self.inner.exposure
     }
 
     async fn execute(&self, arguments: &Value) -> Result<String, String> {

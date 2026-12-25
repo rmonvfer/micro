@@ -620,6 +620,28 @@ async fn a_refresh_is_announced_and_the_status_follows_it() {
     );
 }
 
+/// A prompt too short to be worth refreshing is left to expire.
+#[tokio::test]
+async fn a_refresh_that_would_not_pay_is_not_sent() {
+    let provider = RecordingProvider::new("anthropic");
+    let (recorder, _recorded) = tokio::sync::mpsc::unbounded_channel();
+    let mut warmer = warming::Warmer::default();
+    let _running = warmer.run_started();
+    let mut request = warm_request(&provider, recorder);
+    request.usage.input = 1_000;
+    warmer.start(&short_lived(CacheWarmingMode::Streaming), request);
+
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(provider.calls().is_empty(), "no refresh was sent");
+    let status = warmer.watch().status();
+    assert_eq!(status.state, WarmingState::Inactive);
+    assert_eq!(
+        format_warming_status(&status, std::time::SystemTime::now()),
+        "Stopped (100% continuation probability while agent is running, expected savings $0.003 \
+         < $0.050 -> stop)"
+    );
+}
+
 #[test]
 fn warming_that_is_off_says_so() {
     let mut warmer = warming::Warmer::default();

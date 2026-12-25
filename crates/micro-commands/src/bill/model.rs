@@ -21,7 +21,7 @@ pub struct Bill {
     pub turns: Vec<TurnBill>,
     /// What summarizing the conversation cost, each time it was summarized.
     pub compactions: Vec<CompactionBill>,
-    /// What scripts spent on image and classifier models.
+    /// Requests to image and classifier models that the log bills one by one.
     pub model_calls: Vec<ModelCallBill>,
     /// What tools said they spent on models themselves, as they priced it.
     pub tool_costs: Vec<ToolCostBill>,

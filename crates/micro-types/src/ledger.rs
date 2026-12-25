@@ -96,12 +96,6 @@ pub enum LedgerEvent {
     },
     /// The conversation now continues from a different entry.
     HeadMoved { entry_id: String },
-    /// A tool call that was refused. Nothing writes this kind; it is read from the logs that hold it.
-    ToolDenied {
-        tool: String,
-        reason: String,
-        source: EventSource,
-    },
     /// What the sandbox allowed or refused, and under which policy.
     SandboxDecision {
         policy: String,
@@ -128,8 +122,8 @@ pub enum LedgerEvent {
         /// US dollars.
         cost: f64,
     },
-    /// A request to an image or classifier model, made outside the conversation by a script,
-    /// and what it was billed for.
+    /// A request to an image or classifier model, made outside the conversation, and what it was
+    /// billed for. Nothing writes this kind; it is read from the logs that hold it.
     ModelCall {
         /// `generate_images` or `classify`.
         operation: String,
@@ -429,11 +423,6 @@ mod tests {
             LedgerEvent::HeadMoved {
                 entry_id: "3".into(),
             },
-            LedgerEvent::ToolDenied {
-                tool: "bash".into(),
-                reason: "not while the deploy is running".into(),
-                source: EventSource::Extension("guard".into()),
-            },
             LedgerEvent::SandboxDecision {
                 policy: "workspace-write".into(),
                 operation: "write".into(),
@@ -515,11 +504,21 @@ mod tests {
             serde_json::from_str::<LedgerEvent>(crossing).unwrap(),
             LedgerEvent::Unknown
         ));
-        for source in ["extension", "extension:router"] {
+        let denied = r#"{"type":"tool_denied","tool":"bash","reason":"no","source":"extension"}"#;
+        assert!(matches!(
+            serde_json::from_str::<LedgerEvent>(denied).unwrap(),
+            LedgerEvent::Unknown
+        ));
+        for (source, name) in [("extension", ""), ("extension:router", "router")] {
             let line = format!(
-                r#"{{"type":"tool_denied","tool":"bash","reason":"no","source":"{source}"}}"#
+                r#"{{"type":"turn_request","turn":1,"provider":"openai","model":"test-model","prefix_hash":"aa","request_hash":"bb","tools_blob":"cc","model_blob":"dd","prefix_spans":[{{"source":"{source}","bytes":12,"hash":"ee"}}],"attempt":1}}"#
             );
-            serde_json::from_str::<LedgerEvent>(&line).expect("an old source name still parses");
+            let LedgerEvent::TurnRequest { prefix_spans, .. } =
+                serde_json::from_str(&line).expect("an old source name still parses")
+            else {
+                panic!("a turn request reads as one");
+            };
+            assert_eq!(prefix_spans[0].source, EventSource::Extension(name.into()));
         }
     }
 

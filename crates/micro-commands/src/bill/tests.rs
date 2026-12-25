@@ -341,7 +341,7 @@ async fn a_turn_is_billed_to_the_model_that_answered() {
     );
 }
 
-/// What a script spent on an image or classifier model is part of what the session cost.
+/// An image or classifier request the log bills on its own is part of what the session cost.
 #[tokio::test]
 async fn model_calls_count_toward_the_session() {
     let harness = Harness::new("bill-model-calls");

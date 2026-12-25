@@ -107,12 +107,11 @@ Retries keep the same turn number and increment `attempt`. A failed attempt that
 | ------------------------ | ------------------------------------------------------------------ |
 | `compaction`             | Older context was summarized. Includes summary content and usage.  |
 | `head_moved`             | The active conversation branch changed.                            |
-| `tool_denied`            | A tool call was refused.                                           |
 | `sandbox_decision`       | The command or file sandbox allowed or refused an operation.       |
 | `prefix_changed`         | The cacheable prompt prefix changed.                               |
 | `budget_stop`            | The session reached its configured cost limit.                     |
 | `tool_cost`              | A tool call spent on models itself, nested calls included; carries its usage and the cost it reported. |
-| `model_call`             | A script used an image or classifier model; carries its usage, rates and who asked. |
+| `model_call`             | One request to an image or classifier model, with its usage, rates and who asked. micro reads this type but does not write it: what a script spends is part of its `tool_cost`. |
 | `request_attempt_failed` | A provider attempt failed, including whether its usage is unknown. |
 | `cache_warm`             | A one-token replay kept a turn's prompt cache alive; billed beside that turn. |
 | `marker`                 | A named runtime marker without a dedicated event type.             |

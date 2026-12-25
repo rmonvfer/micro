@@ -42,7 +42,6 @@ pub use retry::requested_retry_delay;
 pub use retry::retry_after;
 pub use retry::ProviderErrorInfo;
 pub use retry::ProviderRefusal;
-pub use runtime::model_call_event;
 pub use runtime::ModelRuntime;
 pub use sse::SseEvent;
 pub use typed::AssistantImages;
