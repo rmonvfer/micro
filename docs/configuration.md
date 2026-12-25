@@ -135,7 +135,7 @@ Unknown keys are preserved when micro rewrites the file but have no effect in a 
 
 ### model and provider
 
-`model` is resolved the same way as `--model`: exact ID, qualified ID, alias, or unique partial match. `provider` is used when the model query does not select one.
+`model` is resolved the same way as `--model`: exact ID, qualified ID, alias, or unique partial match. `provider` is used when the model query does not select one. A saved model or provider that is gone gives way to the default model with a notice, where `--model` and `--provider` report an error; see [Sessions](sessions.md).
 
 `/model` and `/thinking` change only the current session. `ctrl+s` in their pickers, or `--default` before the argument, also writes the choice to `config.json`: `model` and `provider` for a model, `thinking` for a level.
 
@@ -312,6 +312,8 @@ micro -m local "explain this crate"
 ```
 
 Provider-level fields apply to models below them. A model entry may set `id`, `name`, `api`, `base_url`, `context_window`, `max_output_tokens`, `reasoning`, `input`, `headers`, `aliases`, and `cost`. `cost` may contain `input`, `output`, `cache_read`, and `cache_write` prices per million tokens.
+
+A file that does not parse, or that names an `api` micro does not have, stops a session from starting with an error that names the file and the problem.
 
 See [Providers and models](providers.md).
 

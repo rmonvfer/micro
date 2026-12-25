@@ -522,18 +522,27 @@ fn model_selection(
     }
 }
 
-fn draft_model(catalog: &Catalog, selection: &runtime::Selection) -> Option<DraftModel> {
+/// The model a new session opens on, as [`runtime::opening_model`] picks it.
+fn draft_model(
+    catalog: &Catalog,
+    selection: &runtime::Selection,
+    settings: &micro_config::Settings,
+) -> Option<DraftModel> {
     let auth = micro_auth::AuthStore::open().ok();
     let explicit = selection.model.is_some();
     let is_available = |provider: &str| {
         auth.as_ref()
             .is_none_or(|store| store.status_of(provider).is_authenticated())
     };
-    if let Ok(model) = runtime::pick_model(catalog, selection)
+    if let Ok((model, _)) = runtime::opening_model(catalog, selection, settings)
         && (explicit || is_available(&model.provider))
     {
         return Some(DraftModel {
-            levels: model.thinking_levels(),
+            // Which levels a model offers is known only once something lists it.
+            levels: catalog
+                .get(&model.provider, &model.id)
+                .map(ModelDef::thinking_levels)
+                .unwrap_or_default(),
             provider: model.provider,
             id: model.id,
             name: model.name,
@@ -580,10 +589,11 @@ pub(super) async fn default_model_for_settings(
         model,
         ..Default::default()
     };
-    draft_model(
-        &full_catalog().await,
-        &model_selection(&settings, None, None),
-    )
+    let catalog = full_catalog()
+        .await
+        .inspect_err(|error| log::warn!("micro models: {error:#}"))
+        .ok()?;
+    draft_model(&catalog, &model_selection(&settings, None, None), &settings)
 }
 
 pub(super) struct DraftMetadata {
@@ -599,12 +609,14 @@ pub(super) fn draft_model_metadata(selected: Option<&(String, String)>) -> Draft
         let cached = cache
             .as_ref()
             .filter(|cached| cached.matches(&path, settings.live_models))?;
-        Some(draft_model(&cached.catalog, &selection))
+        Some(draft_model(&cached.catalog, &selection, &settings))
     });
     let model = cached_model
         .unwrap_or_else(|| {
-            let local = Catalog::load().unwrap_or_else(|_| Catalog::bundled());
-            draft_model(&local, &selection)
+            let local = Catalog::load()
+                .inspect_err(|error| log::warn!("micro models: {error}"))
+                .ok()?;
+            draft_model(&local, &selection, &settings)
         })
         .or_else(|| {
             selected?;
@@ -730,7 +742,7 @@ impl CatalogListing {
     }
 }
 
-async fn catalog_listing(auth: &micro_auth::AuthStore, live: bool) -> CatalogListing {
+async fn catalog_listing(auth: &micro_auth::AuthStore, live: bool) -> Result<CatalogListing> {
     let revision = auth_revision(auth.path());
     let cached = CATALOG.lock().ok().and_then(|cache| {
         let cached = cache
@@ -740,14 +752,14 @@ async fn catalog_listing(auth: &micro_auth::AuthStore, live: bool) -> CatalogLis
     });
     let (mut catalog, fetched) = match cached {
         Some((catalog, _, true)) => {
-            return CatalogListing {
+            return Ok(CatalogListing {
                 catalog,
                 codex_error: None,
-            };
+            });
         }
         Some((catalog, fetched, false)) => (catalog, fetched),
         None => {
-            let mut catalog = Catalog::load().unwrap_or_else(|_| Catalog::bundled());
+            let mut catalog = Catalog::load()?;
             if live {
                 runtime::merge_additional_listings(&mut catalog, auth).await;
             }
@@ -766,14 +778,16 @@ async fn catalog_listing(auth: &micro_auth::AuthStore, live: bool) -> CatalogLis
             catalog: listing.catalog.clone(),
         });
     }
-    listing
+    Ok(listing)
 }
 
 /// Models and pricing available to the session, including other providers when one listing fails.
-pub async fn full_catalog() -> Catalog {
+pub async fn full_catalog() -> Result<Catalog> {
     match micro_auth::AuthStore::open() {
-        Ok(auth) => catalog_listing(&auth, settings().live_models).await.catalog,
-        Err(_) => Catalog::load().unwrap_or_else(|_| Catalog::bundled()),
+        Ok(auth) => Ok(catalog_listing(&auth, settings().live_models)
+            .await?
+            .catalog),
+        Err(_) => Ok(Catalog::load()?),
     }
 }
 
@@ -786,7 +800,7 @@ pub(super) struct AvailableModels {
 /// Chat choices and any provider-listing error that the native picker can retry.
 pub(super) async fn model_choices() -> Result<AvailableModels> {
     let auth = micro_auth::AuthStore::open().context("Could not read provider sign-ins")?;
-    let listing = catalog_listing(&auth, settings().live_models).await;
+    let listing = catalog_listing(&auth, settings().live_models).await?;
     Ok(signed_in_choices(listing, &auth))
 }
 
@@ -1672,7 +1686,9 @@ async fn select_model(
 ) -> Result<(), String> {
     let model = if provider == micro_auth::OPENAI_CODEX {
         let auth = micro_auth::AuthStore::open().map_err(|error| error.to_string())?;
-        let listing = catalog_listing(&auth, settings().live_models).await;
+        let listing = catalog_listing(&auth, settings().live_models)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
         listing.catalog.get(provider, id).cloned().ok_or_else(|| {
             listing
                 .codex_error
@@ -1795,7 +1811,7 @@ async fn boot(
             attachment_reader: built.attachment_reader,
             session,
             model: built.model,
-            catalog: full_catalog().await,
+            catalog: full_catalog().await?,
             commands: built.commands,
             slash_commands,
         },
@@ -1890,7 +1906,7 @@ mod tests {
             },
         )
         .unwrap();
-        let choices = signed_in_choices(catalog_listing(&auth, false).await, &auth);
+        let choices = signed_in_choices(catalog_listing(&auth, false).await.unwrap(), &auth);
         assert!(choices
             .error
             .as_deref()
@@ -1904,7 +1920,7 @@ mod tests {
             .iter()
             .all(|model| model.provider != micro_auth::OPENAI_CODEX));
         auth.remove(micro_auth::OPENAI_CODEX).unwrap();
-        let retry = signed_in_choices(catalog_listing(&auth, false).await, &auth);
+        let retry = signed_in_choices(catalog_listing(&auth, false).await.unwrap(), &auth);
         assert!(retry.error.is_none());
         assert!(retry
             .models
@@ -1954,7 +1970,7 @@ mod tests {
             .resolve(&micro_config::Overrides::default(), |_| None)
             .unwrap();
         let selection = model_selection(&settings, None, None);
-        let model = draft_model(&catalog, &selection).unwrap();
+        let model = draft_model(&catalog, &selection, &settings).unwrap();
         assert_eq!(
             (model.id, model.provider),
             (chosen.id.clone(), chosen.provider.clone())
@@ -2014,14 +2030,12 @@ mod tests {
             .find(|m| m.id.contains('/') && m.thinking_levels().len() > 1)
             .unwrap();
         let selected = (model.provider.clone(), model.id.clone());
-        let target = model_selection(
-            &micro_config::Settings::default(),
-            Some(&selected),
-            Some(ThinkingLevel::Max),
-        );
-        let draft = draft_model(&catalog, &target).unwrap();
-        let runtime = runtime::pick_model(&catalog, &target)
+        let settings = micro_config::Settings::default();
+        let target = model_selection(&settings, Some(&selected), Some(ThinkingLevel::Max));
+        let draft = draft_model(&catalog, &target, &settings).unwrap();
+        let runtime = runtime::opening_model(&catalog, &target, &settings)
             .unwrap()
+            .0
             .to_runtime(target.thinking);
         assert_eq!(target.model, Some(model.qualified_id()));
         assert_eq!(target.model_origin, runtime::ModelOrigin::Held);
@@ -2034,6 +2048,26 @@ mod tests {
             runtime.thinking,
             micro_types::clamp_thinking_level(&draft.levels, ThinkingLevel::Max)
         );
+    }
+
+    /// `router/free` is part of `openrouter/openrouter/free`, which is not the model a session opens
+    /// on when the settings name a provider that is gone.
+    #[test]
+    fn a_new_thread_is_labelled_with_the_model_its_session_opens_on() {
+        let catalog = Catalog::bundled();
+        let settings = micro_config::Settings {
+            model: Some("router/free".into()),
+            provider: Some("anthropic".into()),
+            ..Default::default()
+        };
+        let selection = model_selection(&settings, None, None);
+
+        let draft = draft_model(&catalog, &selection, &settings).unwrap();
+
+        let (opened, notice) = runtime::opening_model(&catalog, &selection, &settings).unwrap();
+        assert!(notice.is_some());
+        assert_eq!(opened.provider, "anthropic");
+        assert_eq!((draft.provider, draft.id), (opened.provider, opened.id));
     }
 
     #[test]

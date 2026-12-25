@@ -593,6 +593,127 @@ fn a_saved_model_that_is_gone_is_not_replaced_by_one_its_name_is_part_of() {
     assert_eq!(api.request(1)["model"], "test-model");
 }
 
+/// A `models.json` naming an `api` micro does not have, beside a provider that is fine, loses every
+/// model the user listed, so nothing that needs them goes on without them.
+#[test]
+fn a_user_catalog_that_does_not_load_stops_what_needs_it() {
+    let api = FakeApi::start([Reply::text("sent somewhere")]);
+    let fixture = Fixture::new(&api);
+    let provider = |api_name: &str, model: &str| {
+        json!({
+            "base_url": api.base_url(),
+            "api": api_name,
+            "models": [{ "id": model }],
+        })
+    };
+    std::fs::write(
+        fixture.home().join("config.json"),
+        json!({ "default_project_trust": "always", "model": "ollama/qwen3-coder:30b" }).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.home().join("models.json"),
+        json!({
+            "providers": {
+                "ollama": provider("openai-completions", "qwen3-coder:30b"),
+                "router": provider("virtual", "auto"),
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let configured = fixture.print(&["hello"]);
+    let named = fixture.print(&["-m", "ollama/qwen3-coder:30b", "hello"]);
+    let listed = Output::run(fixture.micro().args(["models", "ollama"]));
+    for output in [configured, named, listed] {
+        output.expect_failure("micro with a models.json that does not load");
+        assert!(output.stderr.contains("models.json"), "{:?}", output.stderr);
+        assert!(
+            output.stderr.contains("unknown variant `virtual`"),
+            "{:?}",
+            output.stderr
+        );
+    }
+    assert_eq!(api.request_count(), 0, "no request should go out");
+
+    let checked = Output::run(fixture.micro().args(["auth", "check", "openai"]));
+    checked.expect_success("micro auth check with a models.json that does not load");
+    assert!(
+        checked.stderr.contains("models.json"),
+        "{:?}",
+        checked.stderr
+    );
+}
+
+/// A model named for the run has to resolve, whichever way it was named.
+#[test]
+fn a_model_named_for_the_run_does_not_give_way() {
+    let api = FakeApi::start([]);
+    let fixture = Fixture::new(&api);
+    save_default_model(&fixture, &api, "local/test-model");
+
+    let assigned = fixture.print(&["-c", "model=router/auto", "hello"]);
+    let mut from_environment = fixture.micro();
+    from_environment
+        .env("MICRO_MODEL", "router/auto")
+        .args(["--print", "hello"]);
+    for output in [assigned, Output::run(&mut from_environment)] {
+        output.expect_failure("micro --print with a model that is gone, named for this run");
+        assert!(
+            output.stderr.contains("`router/auto` matches"),
+            "{:?}",
+            output.stderr
+        );
+    }
+    assert_eq!(api.request_count(), 0, "no request should go out");
+}
+
+/// The settings may name a provider and leave the model to it, or name the model without saying
+/// whose it is. Either way the provider being gone means the model is.
+#[test]
+fn a_saved_provider_that_is_gone_gives_way_to_the_default_with_a_notice() {
+    let api = FakeApi::start([Reply::text("one"), Reply::text("two")]);
+    let fixture = Fixture::new(&api);
+    let settings = [
+        (json!({ "provider": "llama.cpp" }), "llama.cpp"),
+        (
+            json!({ "provider": "llama.cpp", "model": "claude-opus-5" }),
+            "llama.cpp/claude-opus-5",
+        ),
+    ];
+    for (request, (saved, gone)) in settings.iter().enumerate() {
+        std::fs::write(fixture.home().join("config.json"), saved.to_string()).unwrap();
+
+        let output = fixture.print(&["hello"]);
+
+        output.expect_success("micro --print with a saved provider that is gone");
+        assert!(
+            output
+                .stderr
+                .contains(&format!("Could not restore model {gone}. Using openai/")),
+            "{:?}",
+            output.stderr
+        );
+        assert_eq!(api.request_count(), request + 1);
+    }
+
+    for arguments in [
+        ["--provider", "llama.cpp", "hello"],
+        ["-c", "provider=llama.cpp", "hello"],
+    ] {
+        std::fs::write(fixture.home().join("config.json"), "{}").unwrap();
+        let named = fixture.print(&arguments);
+        named.expect_failure("micro --print with a provider that is gone, named for this run");
+        assert!(
+            named.stderr.contains("no models known for provider"),
+            "{:?}",
+            named.stderr
+        );
+    }
+    assert_eq!(api.request_count(), 2, "no request should go out");
+}
+
 #[test]
 fn an_ambiguous_model_in_the_config_reports_the_candidates() {
     let api = FakeApi::start([]);

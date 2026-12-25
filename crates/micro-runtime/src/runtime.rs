@@ -158,8 +158,6 @@ pub struct Runtime {
     /// Shared, because branching and renaming reach the same open session the writer task is
     /// appending to.
     pub session: Arc<Mutex<Session>>,
-    /// Whether the session was carried on from disk rather than started.
-    pub resumed: bool,
     pub history: Vec<Message>,
     pub model: ModelDef,
 
@@ -181,7 +179,7 @@ pub struct Runtime {
     pub skills: Vec<micro_skills::Skill>,
 }
 
-pub fn pick_model(catalog: &Catalog, selection: &Selection) -> Result<ModelDef> {
+fn pick_model(catalog: &Catalog, selection: &Selection) -> Result<ModelDef> {
     let query = match &selection.model {
         Some(query) => query.clone(),
         None => return default_model(catalog, selection.provider.as_deref()),
@@ -294,34 +292,53 @@ fn is_gone(catalog: &Catalog, query: &str) -> bool {
         })
 }
 
-/// The catalog's entry for the model a run asked for, looked up as its origin allows.
-fn listed_model(catalog: &Catalog, selection: &Selection) -> Result<ModelDef> {
-    let Some(query) = selection.model.as_deref() else {
-        return pick_model(catalog, selection);
-    };
-    let found = match selection.model_origin {
-        ModelOrigin::Held => query
-            .split_once('/')
-            .and_then(|(provider, id)| catalog.get(micro_auth::canonical_provider(provider), id))
-            .cloned(),
-        ModelOrigin::Configured if is_gone(catalog, query) => None,
-        _ => return pick_model(catalog, selection),
-    };
-    found.ok_or_else(|| anyhow!("nothing here lists `{query}`"))
+/// What the settings ask for that is gone, by the name they give it: a model qualified by a name
+/// that belongs to nothing here, or a provider that is not known, which takes with it whatever
+/// model the settings leave to it.
+fn gone_from_settings(catalog: &Catalog, selection: &Selection) -> Option<String> {
+    let model = selection.model.as_deref();
+    if let Some(query) = model.filter(|query| query.contains('/')) {
+        return is_gone(catalog, query).then(|| query.to_string());
+    }
+    let provider = selection.provider.as_deref()?;
+    if knows_provider(catalog, micro_auth::canonical_provider(provider)) {
+        return None;
+    }
+    Some(match model {
+        Some(id) => format!("{provider}/{id}"),
+        None => provider.to_string(),
+    })
 }
 
-/// Whether the model a run asked for may give way to the default. One named for the run may not,
-/// nor may a configured name several models answer to, since only the user can say which was meant.
-fn may_give_way(catalog: &Catalog, selection: &Selection) -> bool {
-    let Some(query) = selection.model.as_deref() else {
-        return false;
-    };
+/// The catalog's entry for the model a run asked for, looked up as its origin allows.
+fn listed_model(catalog: &Catalog, selection: &Selection) -> Result<ModelDef> {
+    match (selection.model_origin, selection.model.as_deref()) {
+        (ModelOrigin::Held, Some(query)) => query
+            .split_once('/')
+            .and_then(|(provider, id)| catalog.get(micro_auth::canonical_provider(provider), id))
+            .cloned()
+            .ok_or_else(|| anyhow!("nothing here lists `{query}`")),
+        (ModelOrigin::Configured, _) => match gone_from_settings(catalog, selection) {
+            Some(gone) => Err(anyhow!("nothing here lists `{gone}`")),
+            None => pick_model(catalog, selection),
+        },
+        _ => pick_model(catalog, selection),
+    }
+}
+
+/// What a run asked for, by name, when it may give way to the default. A model named for the run
+/// may not, nor may a configured name several models answer to, since only the user can say which
+/// was meant.
+fn may_give_way(catalog: &Catalog, selection: &Selection) -> Option<String> {
+    let model = selection.model.as_deref();
     match selection.model_origin {
-        ModelOrigin::Named => false,
-        ModelOrigin::Held => true,
-        ModelOrigin::Configured => {
-            is_gone(catalog, query) || catalog.resolve(query).candidates().len() < 2
-        }
+        ModelOrigin::Named => None,
+        ModelOrigin::Held => model.map(str::to_string),
+        ModelOrigin::Configured => gone_from_settings(catalog, selection).or_else(|| {
+            model
+                .filter(|query| catalog.resolve(query).candidates().len() < 2)
+                .map(str::to_string)
+        }),
     }
 }
 
@@ -356,6 +373,43 @@ fn model_without_saved(catalog: &Catalog, settings: &micro_config::Settings) -> 
         None => default_model(catalog, settings.provider.as_deref())
             .or_else(|_| default_model(catalog, None)),
     }
+}
+
+/// The model a run opens on, going by what `catalog` lists, and what is said when that is not the
+/// one it asked for.
+///
+/// A model is looked up so that what it costs and how much it holds are known, not for permission
+/// to use it. When the catalog has not heard of the name, the name is still taken at its word rather
+/// than kept from starting.
+pub fn opening_model(
+    catalog: &Catalog,
+    selection: &Selection,
+    settings: &micro_config::Settings,
+) -> Result<(ModelDef, Option<String>)> {
+    let picked = listed_model(catalog, selection)
+        .or_else(|unknown| assumed_model(catalog, selection).ok_or(unknown));
+    match (picked, may_give_way(catalog, selection)) {
+        (Ok(model), None) => Ok((model, None)),
+        (Ok(model), Some(_)) if model.kind() == micro_models::ModelType::Chat => Ok((model, None)),
+        (Err(unknown), None) => Err(unknown),
+        (_, Some(saved)) => {
+            let model = model_without_saved(catalog, settings)?;
+            let notice = could_not_restore(&saved, &model.qualified_id());
+            Ok((model, Some(notice)))
+        }
+    }
+}
+
+/// What is said of a model the catalog does not list, whose price is therefore not known.
+fn unlisted_notice(catalog: &Catalog, model: &ModelDef) -> Option<String> {
+    catalog.get(&model.provider, &model.id).is_none().then(|| {
+        format!(
+            "nothing here lists `{}`, so it is taken at its word: what it costs and how much it \
+                 holds are unknown until {} can be asked.",
+            model.qualified_id(),
+            model.provider
+        )
+    })
 }
 
 /// What is said when a saved model gives way to the one that is running.
@@ -402,7 +456,7 @@ pub async fn build(
     micro_provider::set_idle_timeout(settings.http_idle_timeout);
 
     let store = Arc::new(AuthStore::open().context("cannot open the credential store")?);
-    let mut catalog = Catalog::load().unwrap_or_else(|_| Catalog::bundled());
+    let mut catalog = Catalog::load()?;
 
     let codex_selected = selection
         .provider
@@ -427,61 +481,25 @@ pub async fn build(
         eprintln!("note: could not refresh Codex models: {error}");
     }
 
-    // A model is looked up so that what it costs and how much it holds are known, not for permission
-    // to use it. When neither the catalog on hand nor the provider's own listing has heard of the
-    // name, the name is still taken at its word rather than kept from starting.
-    let mut taken_at_its_word = None;
-    let picked = match listed_model(&catalog, selection) {
-        Ok(model) => Ok(model),
-
-        Err(unknown) => {
-            if !settings.live_models
-                && !codex_selected
-                && let Err(error) = merge_live_listings(&mut catalog, &store).await
-            {
-                catalog.apply_codex_listing(&[]);
-                eprintln!("note: could not refresh Codex models: {error}");
-            }
-            match listed_model(&catalog, selection) {
-                Ok(model) => Ok(model),
-                Err(_) => match assumed_model(&catalog, selection) {
-                    Some(model) => {
-                        taken_at_its_word = Some(format!(
-                            "nothing here lists `{}`, so it is taken at its word: what it costs and \
-                             how much it holds are unknown until {} can be asked.",
-                            model.qualified_id(),
-                            model.provider
-                        ));
-                        Ok(model)
-                    }
-                    None => Err(unknown),
-                },
-            }
-        }
-    };
-    let saved = selection
-        .model
-        .as_deref()
-        .filter(|_| may_give_way(&catalog, selection));
-    let mut model_notice = None;
-    let model = match (picked, saved) {
-        (Ok(model), None) => model,
-        (Ok(model), Some(_)) if model.kind() == micro_models::ModelType::Chat => model,
-        (Err(unknown), None) => return Err(unknown),
-        (_, Some(saved)) => {
-            taken_at_its_word = None;
-            let model = model_without_saved(&catalog, settings)?;
-            model_notice = Some(could_not_restore(saved, &model.qualified_id()));
-            model
-        }
-    };
+    // The providers' own listings are asked before a name the catalog on hand has not heard of is
+    // taken at its word.
+    if listed_model(&catalog, selection).is_err()
+        && !settings.live_models
+        && !codex_selected
+        && let Err(error) = merge_live_listings(&mut catalog, &store).await
+    {
+        catalog.apply_codex_listing(&[]);
+        eprintln!("note: could not refresh Codex models: {error}");
+    }
+    let (model, mut model_notice) = opening_model(&catalog, selection, settings)?;
+    let unlisted = unlisted_notice(&catalog, &model);
 
     let provider_name = selection
         .provider
         .clone()
         .filter(|_| model_notice.is_none())
         .unwrap_or_else(|| model.provider.clone());
-    let recorded_model_cost = taken_at_its_word.is_none().then(|| model.cost.clone());
+    let recorded_model_cost = unlisted.is_none().then(|| model.cost.clone());
 
     let models = micro_provider::ModelRuntime::new(catalog.clone(), Arc::clone(&store));
 
@@ -649,7 +667,7 @@ pub async fn build(
     let (recorder, receiver) = tokio::sync::mpsc::unbounded_channel();
 
     let mut warnings = mcp_notices;
-    warnings.extend(taken_at_its_word);
+    warnings.extend(unlisted);
 
     let (watching, watched) = tokio::sync::mpsc::unbounded_channel();
     let (selection_watch, selections) = tokio::sync::mpsc::unbounded_channel();
@@ -766,7 +784,6 @@ pub async fn build(
         model_notice,
         warnings,
         session,
-        resumed,
         history,
 
         subscription: resolved.api_key.as_str().starts_with("sk-ant-oat"),

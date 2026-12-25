@@ -479,16 +479,20 @@ impl std::fmt::Display for ExitWithCode {
 impl std::error::Error for ExitWithCode {}
 
 /// Whether the model comes from the command line or the environment, rather than from what was
-/// saved.
-fn names_a_model(cli: &Cli) -> bool {
-    let assigned = cli.config_override.iter().any(|assignment| {
-        assignment
-            .split_once('=')
-            .is_some_and(|(key, _)| key.trim() == "model")
-    });
-    let in_environment =
-        std::env::var(micro_config::MODEL_ENV).is_ok_and(|model| !model.trim().is_empty());
-    cli.model.is_some() || assigned || in_environment
+/// saved. A provider named there stands for the model too, unless `model` says whose it is.
+fn names_a_model(cli: &Cli, model: Option<&str>) -> bool {
+    let named = |key: &str, variable: &str| {
+        let assigned = cli.config_override.iter().any(|assignment| {
+            assignment
+                .split_once('=')
+                .is_some_and(|(assigned, _)| assigned.trim() == key)
+        });
+        assigned || std::env::var(variable).is_ok_and(|value| !value.trim().is_empty())
+    };
+    let names_provider = cli.provider.is_some() || named("provider", micro_config::PROVIDER_ENV);
+    cli.model.is_some()
+        || named("model", micro_config::MODEL_ENV)
+        || (names_provider && model.is_none_or(|model| !model.contains('/')))
 }
 
 /// What a user settled once and left alone.
@@ -795,7 +799,7 @@ async fn run(mut cli: Cli) -> Result<()> {
     let selection = Selection {
         resources: resources.clone(),
         model: settings.model.clone(),
-        model_origin: match names_a_model(&cli) {
+        model_origin: match names_a_model(&cli, settings.model.as_deref()) {
             true => ModelOrigin::Named,
             false => ModelOrigin::Configured,
         },

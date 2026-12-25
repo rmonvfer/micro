@@ -136,7 +136,10 @@ impl UsageReport {
 /// Reads and prices every session active in the window. Reads the network
 /// for live model listings, so run it on the engine's runtime.
 pub async fn load(store: SessionStore) -> Result<UsageHistory, String> {
-    let catalog = Arc::new(engine::full_catalog().await);
+    let catalog = engine::full_catalog()
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    let catalog = Arc::new(catalog);
     let now = micro_types::now_ms();
     let today = local_day(now);
     // A day of slack covers a local midnight that falls before the UTC one.

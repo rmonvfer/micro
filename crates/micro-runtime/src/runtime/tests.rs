@@ -80,7 +80,7 @@ mod chosen_model {
         for gone in ["router/free", "router/fusion", "router/auto"] {
             assert!(listed_model(&catalog, &held(gone)).is_err(), "{gone}");
             assert!(assumed_model(&catalog, &held(gone)).is_none(), "{gone}");
-            assert!(may_give_way(&catalog, &held(gone)), "{gone}");
+            assert_eq!(may_give_way(&catalog, &held(gone)).as_deref(), Some(gone));
         }
         assert!(pick_model(&catalog, &held("router/free")).is_ok());
         assert_eq!(
@@ -102,7 +102,10 @@ mod chosen_model {
         };
 
         assert!(listed_model(&catalog, &configured("router/free")).is_err());
-        assert!(may_give_way(&catalog, &configured("router/free")));
+        assert_eq!(
+            may_give_way(&catalog, &configured("router/free")).as_deref(),
+            Some("router/free")
+        );
 
         let by_vendor = catalog
             .by_provider("openrouter")
@@ -117,8 +120,11 @@ mod chosen_model {
         let ambiguous = configured("claude-sonnet-5");
         let error = listed_model(&catalog, &ambiguous).unwrap_err().to_string();
         assert!(error.contains("anthropic/claude-sonnet-5"), "{error}");
-        assert!(!may_give_way(&catalog, &ambiguous));
-        assert!(!may_give_way(&catalog, &selection("router/free", None)));
+        assert_eq!(may_give_way(&catalog, &ambiguous), None);
+        assert_eq!(
+            may_give_way(&catalog, &selection("router/free", None)),
+            None
+        );
     }
 
     #[test]

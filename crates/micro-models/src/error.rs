@@ -10,6 +10,10 @@ pub enum Error {
     #[error("failed to parse model catalog: {0}")]
     Parse(#[from] serde_json::Error),
 
+    /// The user's own catalog does not parse, or does not say enough to reach a model it adds.
+    #[error("cannot use {path}: {reason}")]
+    UserCatalog { path: PathBuf, reason: Box<Error> },
+
     #[error("failed to read {path}")]
     Read {
         path: PathBuf,

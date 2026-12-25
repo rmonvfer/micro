@@ -166,6 +166,16 @@ pub struct AuthTarget {
     pub model: Option<String>,
 }
 
+/// The catalog an auth command looks names up in. A credential belongs to a provider, and micro
+/// knows its providers without the user's own catalog, so one that does not load is reported and
+/// signing in can still be looked into.
+fn catalog_for_credentials() -> Catalog {
+    Catalog::load().unwrap_or_else(|error| {
+        eprintln!("note: {error}");
+        Catalog::bundled()
+    })
+}
+
 /// The provider an auth command is about.
 fn resolve_target(target: &AuthTarget, catalog: &Catalog, store: &AuthStore) -> Result<String> {
     let known = |name: &str| {
@@ -307,7 +317,7 @@ pub async fn auth_check(target: &AuthTarget, options: CheckOptions) -> i32 {
         .unwrap_or_default();
     let result = match AuthStore::open() {
         Ok(store) => {
-            let catalog = Catalog::load().unwrap_or_else(|_| Catalog::bundled());
+            let catalog = catalog_for_credentials();
             match resolve_target(target, &catalog, &store) {
                 Ok(provider) => check(&store, provider, options).await,
                 Err(error) if error.to_string().starts_with("unknown provider") => {
@@ -363,7 +373,7 @@ async fn check(store: &AuthStore, provider: String, options: CheckOptions) -> Ch
 /// Print the API key a provider resolves to.
 pub async fn auth_print_api_key(target: &AuthTarget) -> Result<()> {
     let store = AuthStore::open()?;
-    let catalog = Catalog::load().unwrap_or_else(|_| Catalog::bundled());
+    let catalog = catalog_for_credentials();
     let provider = resolve_target(target, &catalog, &store)?;
     if matches!(store.get(&provider), Some(Credential::OAuth(_))) {
         bail!("{provider} is configured with OAuth, not an API key; use print-bearer-token");
@@ -387,7 +397,7 @@ pub async fn auth_print_bearer_token(target: &AuthTarget, min_expiry: Option<&st
         None => DEFAULT_MIN_EXPIRY_MS,
     };
     let store = AuthStore::open()?;
-    let catalog = Catalog::load().unwrap_or_else(|_| Catalog::bundled());
+    let catalog = catalog_for_credentials();
     let provider = resolve_target(target, &catalog, &store)?;
     match store.resolve_valid_for(&provider, min_validity_ms).await? {
         Credential::OAuth(oauth) if !oauth.access_token.trim().is_empty() => {
@@ -424,7 +434,7 @@ pub async fn models(query: Option<&str>, live: bool, kind: &str) -> Result<()> {
     let Some(kind) = micro_models::ModelType::parse(kind) else {
         bail!("there are chat, image and classifier models, not {kind} models");
     };
-    let mut catalog = Catalog::load().unwrap_or_else(|_| Catalog::bundled());
+    let mut catalog = Catalog::load()?;
     let store = AuthStore::open()?;
     if live
         && let Err(error) = micro_runtime::runtime::merge_live_listings(&mut catalog, &store).await
@@ -556,7 +566,7 @@ pub async fn sessions_export(id: &str) -> Result<()> {
 
 pub async fn bill(id: &str, diff: Option<u64>) -> Result<()> {
     let store = SessionStore::from_env()?;
-    let catalog = Catalog::load().unwrap_or_else(|_| Catalog::bundled());
+    let catalog = Catalog::load()?;
     let billed = micro_commands::bill(&store, &catalog, id)
         .await
         .map_err(|reason| anyhow::anyhow!(reason))?;
@@ -684,7 +694,7 @@ fn print_request(id: &str, turn: &micro_session::ReconstructedTurn) -> Result<()
         return Ok(());
     }
 
-    let catalog = Catalog::load().unwrap_or_else(|_| Catalog::bundled());
+    let catalog = Catalog::load()?;
     let model = catalog.get(&turn.provider, &turn.model_id).ok_or_else(|| {
         anyhow::anyhow!(
             "{}/{} is not in the catalog any more, so its request shape is not known",

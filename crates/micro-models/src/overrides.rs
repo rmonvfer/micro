@@ -27,7 +27,12 @@ impl Catalog {
     pub fn load_from(path: &Path) -> Result<Catalog> {
         let mut catalog = Catalog::bundled();
         if let Some(json) = read_optional(path)? {
-            catalog.apply_overrides(&json)?;
+            catalog
+                .apply_overrides(&json)
+                .map_err(|reason| Error::UserCatalog {
+                    path: path.to_path_buf(),
+                    reason: Box::new(reason),
+                })?;
         }
         Ok(catalog)
     }
@@ -156,12 +161,12 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_user_catalog_is_reported() {
+    fn a_malformed_user_catalog_is_reported_with_its_path() {
         let dir = TempDir::new();
         let path = dir.write(USER_CATALOG_FILE, "{ not json");
         let error = Catalog::load_from(&path).unwrap_err();
         assert!(
-            matches!(error, Error::Parse(_)),
+            matches!(error, Error::UserCatalog { ref path, .. } if path.ends_with(USER_CATALOG_FILE)),
             "unexpected error: {error}"
         );
     }
