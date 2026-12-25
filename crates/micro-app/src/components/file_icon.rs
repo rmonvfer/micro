@@ -41,7 +41,7 @@ pub fn tree_row_icon(path: &str, expanded: Option<bool>, theme: &Theme) -> AnyEl
     if let Some(expanded) = expanded {
         return asset("file-tree-icon-chevron", size, theme.text_muted)
             .when(!expanded, |arrow| {
-                arrow.with_transformation(Transformation::rotate(percentage(-0.25)))
+                arrow.with_transformation(Transformation::rotate(percentage(0.75)))
             })
             .into_any_element();
     }
