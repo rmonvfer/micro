@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Micro: one harness behind every model</title>
+<meta name="description" content="Micro is a Mac app for coding agents with one harness behind every model. Change the model and nothing else moves: same tools, same rules, same history.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Shippori+Mincho:wght@500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --indigo: #1e2a6e;
+    --indigo-deep: #151d52;
+    --indigo-line: rgba(174, 184, 230, .22);
+    --rice: #f3f5fa;
+    --mist: #aeb8e6;
+    --yuzu: #f4d03f;
+    --paper: #f2f1ea;
+    --ink: #10163f;
+    --ink-soft: #4a5182;
+    --win: #0b0c10;
+    --display: "Shippori Mincho", "Hiragino Mincho ProN", Georgia, serif;
+    --sans: "IBM Plex Sans", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+    --measure: 34rem;
+    --gutter: clamp(1.25rem, 4vw, 3.5rem);
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    font: 400 1.0625rem/1.55 var(--sans);
+    color: var(--rice);
+    background-color: var(--indigo);
+    /* The weave of dyed cloth: two fine thread directions over the ground colour. */
+    background-image:
+      repeating-linear-gradient(0deg, rgba(255,255,255,.022) 0 1px, transparent 1px 3px),
+      repeating-linear-gradient(90deg, rgba(10,14,50,.10) 0 1px, transparent 1px 4px),
+      radial-gradient(120% 70% at 80% 0%, #2a3a8f 0%, transparent 60%);
+    background-attachment: fixed;
+  }
+  a { color: inherit; }
+  img { display: block; max-width: 100%; height: auto; }
+  :focus-visible { outline: 2px solid var(--yuzu); outline-offset: 3px; border-radius: 4px; }
+  .wrap { max-width: 86rem; margin: 0 auto; padding: 0 var(--gutter); }
+  h1, h2, h3 { font-family: var(--display); font-weight: 500; margin: 0; letter-spacing: -.015em; }
+  h1 { font-size: clamp(2.75rem, 6.2vw, 5.25rem); line-height: 1.02; }
+  h2 { font-size: clamp(2rem, 3.6vw, 3rem); line-height: 1.08; }
+  h3 { font-size: 1.375rem; line-height: 1.2; letter-spacing: -.005em; }
+  .quiet { color: var(--mist); }
+  p { margin: 0; max-width: var(--measure); }
+  code, .mono { font-family: var(--mono); font-size: .86em; }
+
+  /* Top bar */
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-block: 1.25rem; }
+  .brand { display: inline-flex; align-items: center; gap: .6rem; text-decoration: none; font: 600 1.125rem/1 var(--sans); letter-spacing: -.01em; }
+  .brand svg { width: 28px; height: 28px; }
+  .top nav { display: flex; align-items: center; gap: clamp(.9rem, 2.4vw, 1.9rem); font-size: .95rem; }
+  .top nav a { text-decoration: none; color: var(--mist); }
+  .top nav a:hover { color: var(--rice); }
+  .btn {
+    display: inline-flex; align-items: center; gap: .5rem; text-decoration: none; cursor: pointer;
+    font: 500 1rem/1 var(--sans); padding: .85rem 1.2rem; border-radius: 999px; border: 1px solid transparent;
+    background: var(--yuzu); color: var(--ink);
+  }
+  .btn:hover { background: #ffe066; }
+  .btn.ghost { background: transparent; color: var(--rice); border-color: var(--indigo-line); }
+  .btn.ghost:hover { border-color: var(--mist); background: transparent; }
+  .top nav a.btn { color: var(--ink); padding: .6rem 1rem; font-size: .95rem; }
+
+  /* A real frame of the app, with the window buttons macOS draws over it */
+  .shot { position: relative; margin: 0; border-radius: clamp(6px, 1vw, 13px); overflow: hidden; background: var(--win);
+    border: 1px solid rgba(190, 198, 240, .28);
+    box-shadow: 0 50px 100px -40px rgba(5, 8, 40, .85), 0 16px 32px -16px rgba(5, 8, 40, .6); }
+  .shot img { width: 100%; }
+  .shot.lit::before {
+    content: ""; position: absolute; z-index: 1; left: 1%; top: 1.45%; width: .8%; aspect-ratio: 1; border-radius: 50%;
+    background: #ff5f57; box-shadow: 1.55cqw 0 #febc2e, 3.1cqw 0 #28c840;
+  }
+  .shot.lit { container-type: inline-size; }
+  .shot.pale { border-color: rgba(16, 22, 63, .25); }
+
+  /* Hero */
+  .hero { padding-block: clamp(2.5rem, 6vw, 4.5rem) clamp(3rem, 7vw, 6rem); }
+  .hero h1 span { display: block; }
+  .hero-copy { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: clamp(1.5rem, 4vw, 4rem); align-items: end; margin-top: clamp(1.25rem, 2.5vw, 2rem); }
+  .hero .lede { font-size: 1.1875rem; color: var(--mist); max-width: 38rem; }
+  .hero .lede strong { color: var(--rice); font-weight: 500; }
+  .hero .cta { display: flex; flex-wrap: wrap; gap: .75rem; justify-content: flex-end; }
+  .hero .shot { margin-top: clamp(2rem, 4vw, 3.25rem); }
+  .caption { margin-top: 1.1rem; display: flex; flex-wrap: wrap; gap: .35rem 1.75rem; font-size: .95rem; color: var(--mist); }
+  .caption b { color: var(--rice); font-weight: 500; }
+
+  section { padding-block: clamp(3.5rem, 8vw, 7rem); border-top: 1px solid var(--indigo-line); }
+  .head { display: grid; gap: 1rem; margin-bottom: clamp(2rem, 4vw, 3.25rem); }
+  .head p { color: var(--mist); font-size: 1.125rem; }
+
+  /* The set: a course list that switches the frame below it */
+  .courses { display: flex; flex-wrap: wrap; gap: 0 clamp(1.25rem, 2.6vw, 2.5rem); border-bottom: 1px solid var(--indigo-line); }
+  .courses button {
+    all: unset; cursor: pointer; padding: .2rem 0 .85rem; margin-bottom: -1px;
+    font: 500 clamp(1.15rem, 1.7vw, 1.5rem)/1.2 var(--display); color: var(--mist); border-bottom: 2px solid transparent;
+  }
+  .courses button:hover { color: var(--rice); }
+  .courses button[aria-selected="true"] { color: var(--rice); border-bottom-color: var(--yuzu); }
+  .courses button:focus-visible { outline: 2px solid var(--yuzu); outline-offset: 3px; }
+  .course { display: grid; gap: 1.5rem; padding-top: 1.5rem; }
+  .course[hidden] { display: none; }
+  .course p { color: var(--mist); font-size: 1.125rem; max-width: 46rem; }
+  .course p b { color: var(--rice); font-weight: 500; }
+
+  /* Also in the set: the printed card */
+  .menu-row { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: clamp(1.5rem, 4vw, 4rem); align-items: start; margin-top: clamp(3rem, 6vw, 5rem); }
+  .menu-row h3 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
+  .menu-row > div > p { color: var(--mist); margin-top: .8rem; }
+  .menu { background: var(--paper); color: var(--ink); border-radius: 4px; padding: clamp(1.5rem, 3.5vw, 2.75rem); box-shadow: 0 30px 60px -30px rgba(5,8,40,.7); }
+  .menu dl { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.4rem clamp(1.5rem, 3vw, 3rem); }
+  .menu dt { display: flex; align-items: baseline; gap: .6rem; font: 500 1.2rem/1.25 var(--display); }
+  .menu dt::after { content: ""; flex: 1; border-bottom: 1px dotted rgba(16,22,63,.45); transform: translateY(-.25em); }
+  .menu dd { margin: .25rem 0 0; color: var(--ink-soft); font-size: .97rem; }
+
+  /* Subtraction */
+  .ledger { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: clamp(1.5rem, 3vw, 3rem); align-items: start; }
+  .pile { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--indigo-line); border: 1px solid var(--indigo-line); border-radius: 12px; overflow: hidden; }
+  .pile div { background: var(--indigo-deep); padding: 1.1rem 1.2rem; }
+  .pile h3 { font: 500 1rem/1.3 var(--sans); letter-spacing: 0; margin-bottom: .5rem; color: var(--mist); }
+  .pile ul, .one ul { list-style: none; margin: 0; padding: 0; font-family: var(--mono); font-size: .8rem; line-height: 1.9; }
+  .pile li { color: #8d97c9; text-decoration: line-through; text-decoration-color: rgba(174,184,230,.45); }
+  .one { background: var(--rice); color: var(--ink); border-radius: 12px; padding: 1.4rem 1.5rem 1.5rem; }
+  .one h3 { font: 600 1rem/1.3 var(--sans); letter-spacing: 0; margin-bottom: .6rem; }
+  .one li { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 1px solid rgba(16,22,63,.12); padding: .15rem 0; }
+  .one li span { font-family: var(--sans); color: var(--ink-soft); font-size: .82rem; text-align: right; }
+  .one p { margin-top: 1rem; font-size: .95rem; color: var(--ink-soft); }
+
+  /* Opinions */
+  .calls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(1.5rem, 3vw, 3rem); }
+  .calls h3 { margin-bottom: .7rem; }
+  .calls p { color: var(--mist); }
+
+  /* Season to taste */
+  .taste { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: clamp(1rem, 2vw, 1.5rem); align-items: stretch; }
+  .swatches { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(1rem, 2vw, 1.5rem); align-content: start; }
+  .swatches figcaption, .taste > figure > figcaption { position: absolute; left: .7rem; bottom: .6rem; font-size: .8rem; padding: .2rem .55rem; border-radius: 999px; background: rgba(11,12,16,.72); color: var(--rice); }
+  .season { margin-top: clamp(2rem, 4vw, 3rem); list-style: none; padding: 0; columns: 3; column-gap: 2.5rem; color: var(--mist); }
+  .season li { break-inside: avoid; padding: .45rem 0; border-bottom: 1px solid var(--indigo-line); }
+  .season li b { color: var(--rice); font-weight: 500; }
+
+  /* Providers */
+  .bringing { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--indigo-line); border: 1px solid var(--indigo-line); border-radius: 12px; overflow: hidden; }
+  .bringing div { background: var(--indigo-deep); padding: 1.5rem; }
+  .bringing h3 { font: 500 1rem/1.3 var(--sans); letter-spacing: 0; color: var(--mist); margin-bottom: .9rem; }
+  .bringing ul { list-style: none; margin: 0; padding: 0; font-size: 1.0625rem; line-height: 1.85; }
+  .bringing .more { color: var(--mist); font-size: .95rem; line-height: 1.6; margin-top: .6rem; }
+  .note { margin-top: 1rem; font-size: .9rem; color: var(--mist); max-width: 46rem; }
+
+  /* Get it */
+  .get { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(1.5rem, 4vw, 4rem); align-items: center; }
+  .term { background: var(--win); border: 1px solid #2c3040; border-radius: 12px; padding: 1.1rem 1.25rem; font-family: var(--mono); font-size: .85rem; line-height: 1.9; color: #ededed; overflow-x: auto; position: relative; }
+  .term .p { color: #8f94a3; user-select: none; }
+  .term button { position: absolute; top: .7rem; right: .7rem; font: 500 .8rem/1 var(--sans); color: #ededed; background: #15171d; border: 1px solid #24272f; border-radius: 7px; padding: .45rem .7rem; cursor: pointer; }
+  .get .fine { margin-top: 1rem; color: var(--mist); font-size: .95rem; }
+  footer { border-top: 1px solid var(--indigo-line); padding-block: 2rem 3rem; color: var(--mist); font-size: .9rem; display: flex; flex-wrap: wrap; gap: .5rem 2rem; justify-content: space-between; }
+  footer a { text-decoration: none; } footer a:hover { color: var(--rice); }
+
+  @media (max-width: 60rem) {
+    .hero-copy, .ledger, .menu-row, .get, .taste { grid-template-columns: minmax(0, 1fr); }
+    .hero .cta { justify-content: flex-start; }
+    .calls, .bringing { grid-template-columns: minmax(0, 1fr); }
+    .season { columns: 2; }
+  }
+  @media (max-width: 40rem) {
+    .top nav a:not(.btn) { display: none; }
+    .pile, .menu dl { grid-template-columns: minmax(0, 1fr); }
+    .season { columns: 1; }
+    .courses { flex-wrap: nowrap; overflow-x: auto; }
+    .courses button { white-space: nowrap; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="#top" aria-label="Micro">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#151d52"/><path d="M9.5 8.5h3.600v8.200c0 2.200.8 3.100 2.400 3.100 2.600 0 4-2 4-5.400V8.500h3.600v9.300c0 1.300.4 1.800 1.500 1.800v3.100c-2.400.5-4-.2-4.500-2.300-1.300 1.800-2.900 2.600-5 2.600-.9 0-1.700-.2-2.200-.7l.7 3.500H9.100c.3-2.100.4-4 .4-6.100z" fill="#f3f5fa"/></svg>
+      Micro
+    </a>
+    <nav>
+      <a href="#set">The set</a>
+      <a href="#taste">Themes</a>
+      <a href="#bring">Providers</a>
+      <a href="https://github.com/rmonvfer/micro">GitHub</a>
+      <a class="btn" href="#get">Get Micro</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <div class="hero">
+      <h1><span>Change the model.</span> <span class="quiet">Nothing else moves.</span></h1>
+      <div class="hero-copy">
+        <p class="lede">Micro is a Mac app for coding agents with <strong>one harness behind every model</strong>. The tools, the rules, the shortcuts and the history stay put whether the next turn goes to GPT, Grok, Gemini or Claude.</p>
+        <div class="cta">
+          <a class="btn" href="#get">Get Micro for macOS</a>
+          <a class="btn ghost" href="#set">See what's in the set</a>
+        </div>
+      </div>
+      <figure class="shot lit">
+        <img src="assets/shots/review.webp" width="2880" height="1800" alt="The Micro window. A sidebar lists threads across three projects. In the conversation, GPT-5.6 Sol fixed a flaky test, a Grok subagent searched for similar bugs, and the thread then switched to Gemini 4 Argon for a second opinion. The diff of the three changed files is open beside it.">
+      </figure>
+      <div class="caption">
+        <span><b>One thread, three models.</b> GPT fixed it, Grok searched, Gemini reviewed.</span>
+        <span>Same tools, same AGENTS.md, same diff.</span>
+      </div>
+    </div>
+
+    <section id="set">
+      <div class="head">
+        <h2>Omakase. <span class="quiet">We chose, so you don't assemble.</span></h2>
+        <p>Everything here ships in the app and is tested together. There is nothing to install next to it.</p>
+      </div>
+      <div class="courses" role="tablist" aria-label="What is in the set">
+        <button type="button" role="tab" aria-selected="true" aria-controls="course-work" id="tab-work">Every step</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="course-picker" id="tab-picker" tabindex="-1">Any model</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="course-split" id="tab-split" tabindex="-1">Side by side</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="course-terminal" id="tab-terminal" tabindex="-1">Terminal</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="course-usage" id="tab-usage" tabindex="-1">One bill</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="course-palette" id="tab-palette" tabindex="-1">Keyboard</button>
+      </div>
+      <div class="course" role="tabpanel" id="course-work" aria-labelledby="tab-work">
+        <p><b>See every step, or none of them.</b> Thoughts, commands and edits as they happened, including the subagent that ran on another model. Switch to Zen and only the answers remain.</p>
+        <figure class="shot lit"><img loading="lazy" src="assets/shots/work.webp" width="2880" height="1800" alt="A conversation in verbose mode: a Grok subagent row marked completed, the switch from GPT-5.6 Sol to Gemini 4 Argon, a thought, and the commands the agent ran with their output."></figure>
+      </div>
+      <div class="course" role="tabpanel" id="course-picker" aria-labelledby="tab-picker" hidden>
+        <p><b>Pick the model for the next turn.</b> Providers down the left, models in the middle, effort on the right. The first nine have a shortcut.</p>
+        <figure class="shot lit"><img loading="lazy" src="assets/shots/picker.webp" width="2880" height="1800" alt="The model picker open over the composer, with a rail of providers, a searchable list of models and an effort menu."></figure>
+      </div>
+      <div class="course" role="tabpanel" id="course-split" aria-labelledby="tab-split" hidden>
+        <p><b>Two conversations, two models, one window.</b> Gemini reviews a fix on the left while Grok plans the next change on the right.</p>
+        <figure class="shot lit"><img loading="lazy" src="assets/shots/split.webp" width="2880" height="1800" alt="Two conversations side by side, each with its own composer: one on Gemini 4 Argon, one on Grok 4.7."></figure>
+      </div>
+      <div class="course" role="tabpanel" id="course-terminal" aria-labelledby="tab-terminal" hidden>
+        <p><b>A real terminal beside the agent.</b> Run the tests yourself without leaving the thread. Diff and files sit in the same panel.</p>
+        <figure class="shot lit"><img loading="lazy" src="assets/shots/terminal.webp" width="2880" height="1800" alt="A terminal panel beside the conversation showing a passing test run."></figure>
+      </div>
+      <div class="course" role="tabpanel" id="course-usage" aria-labelledby="tab-usage" hidden>
+        <p><b>One usage page for everything you brought.</b> Cost and tokens by provider, by model, by day and by session.</p>
+        <figure class="shot"><img loading="lazy" src="assets/shots/usage.webp" width="2880" height="1800" alt="The usage page: cost per provider across five providers, a daily cost chart, token totals and a per-model breakdown."></figure>
+      </div>
+      <div class="course" role="tabpanel" id="course-palette" aria-labelledby="tab-palette" hidden>
+        <p><b>Everything from the keyboard.</b> One palette for actions, threads, projects, settings and files, and every shortcut can be rebound.</p>
+        <figure class="shot lit"><img loading="lazy" src="assets/shots/palette.webp" width="2880" height="1800" alt="The command palette listing actions with their shortcuts."></figure>
+      </div>
+
+      <div class="menu-row">
+        <div>
+          <h3>Also in the set</h3>
+          <p>Not pictured, still included.</p>
+        </div>
+        <div class="menu">
+          <dl>
+            <div><dt>A browser the agent can drive</dt><dd>It opens your app, clicks through it, and can record what it did.</dd></div>
+            <div><dt>iOS Simulator and Android</dt><dd>A device panel beside the conversation, for the agent and for you.</dd></div>
+            <div><dt>A checkpoint every turn</dt><dd>Reject one turn's changes, or fork the conversation from any turn.</dd></div>
+            <div><dt>Worktree threads</dt><dd>Give a thread its own copy of the repository, then merge it, open a pull request, or discard it.</dd></div>
+            <div><dt>Scheduled tasks</dt><dd>Run a prompt on a schedule, in a worktree if you like.</dd></div>
+            <div><dt>Side chats</dt><dd>Ask a question about the work without adding it to the thread.</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section id="one">
+      <div class="head">
+        <h2>Four subscriptions used to mean four harnesses.</h2>
+        <p>Every vendor ships its own agent, with its own instruction file, settings, tool names and habits. Other apps put a window around all of them. Micro replaces them with one.</p>
+      </div>
+      <div class="ledger">
+        <div class="pile" aria-label="What you keep in sync today">
+          <div><h3>Claude Code</h3><ul><li>CLAUDE.md</li><li>~/.claude/settings.json</li><li>.mcp.json</li></ul></div>
+          <div><h3>Codex</h3><ul><li>AGENTS.md</li><li>~/.codex/config.toml</li></ul></div>
+          <div><h3>Gemini CLI</h3><ul><li>GEMINI.md</li><li>~/.gemini/settings.json</li></ul></div>
+          <div><h3>Copilot CLI</h3><ul><li>.github/copilot-instructions.md</li><li>~/.copilot/config.json</li></ul></div>
+        </div>
+        <div class="one">
+          <h3>Micro</h3>
+          <ul>
+            <li>AGENTS.md <span>your rules, for every model</span></li>
+            <li>config.json <span>your defaults</span></li>
+            <li>mcp.json <span>your servers</span></li>
+            <li>.agents/skills <span>your skills</span></li>
+          </ul>
+          <p>Already have a CLAUDE.md? Micro reads that too.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="calls">
+      <div class="head">
+        <h2>The calls we made for you.</h2>
+        <p>An opinionated tool should say what its opinions are.</p>
+      </div>
+      <div class="calls">
+        <div><h3>It doesn't stop to ask.</h3><p>Agents run with your access and are not interrupted by approval prompts. The safety net is the checkpoint: every turn can be rejected after the fact.</p></div>
+        <div><h3>There is no plugin API.</h3><p>Nothing to wire up, nothing that breaks on update. What a model can do in Micro is what is in the set, plus your MCP servers and skills.</p></div>
+        <div><h3>Your sessions stay on your disk.</h3><p>Every request, tool call and token count is written to a local log you can read. Micro collects no telemetry.</p></div>
+      </div>
+    </section>
+
+    <section id="taste">
+      <div class="head">
+        <h2>Season to taste.</h2>
+        <p>The set is fixed. How it looks and feels is yours.</p>
+      </div>
+      <div class="taste">
+        <figure class="shot pale"><img loading="lazy" src="assets/shots/light.webp" width="2880" height="1800" alt="The same workspace in the light theme, with the diff open."><figcaption>Light</figcaption></figure>
+        <div class="swatches">
+          <figure class="shot"><img loading="lazy" src="assets/shots/theme-ocean.webp" width="2400" height="1520" alt="The workspace in the Ocean dark theme."><figcaption>Ocean</figcaption></figure>
+          <figure class="shot"><img loading="lazy" src="assets/shots/theme-ember.webp" width="2400" height="1520" alt="The workspace in the Ember dark theme."><figcaption>Ember</figcaption></figure>
+          <figure class="shot pale"><img loading="lazy" src="assets/shots/theme-iris.webp" width="2400" height="1520" alt="The workspace in the Iris light theme."><figcaption>Iris</figcaption></figure>
+          <figure class="shot pale"><img loading="lazy" src="assets/shots/theme-grove.webp" width="2400" height="1520" alt="The workspace in the Grove light theme."><figcaption>Grove</figcaption></figure>
+        </div>
+      </div>
+      <ul class="season">
+        <li><b>Dozens of themes</b>, light and dark, with density</li>
+        <li><b>Keybindings</b> you can rebind</li>
+        <li><b>Transcript modes</b>: Verbose, Auto or Zen</li>
+        <li><b>Skills and prompt templates</b> as slash commands</li>
+        <li><b>MCP servers</b> from one mcp.json</li>
+        <li><b>Your own endpoints</b> in models.json</li>
+      </ul>
+    </section>
+
+    <section id="bring">
+      <div class="head">
+        <h2>Bring what you already pay for.</h2>
+        <p>Sign in once per provider. Then switch between them from the composer, mid-thread.</p>
+      </div>
+      <div class="bringing">
+        <div>
+          <h3>Sign in with a subscription</h3>
+          <ul><li>ChatGPT Plus and Pro</li><li>SuperGrok and X Premium</li><li>GitHub Copilot</li><li>OpenRouter account</li></ul>
+        </div>
+        <div>
+          <h3>Paste an API key</h3>
+          <ul><li>Anthropic</li><li>OpenAI</li><li>Google Gemini</li><li>xAI</li></ul>
+          <p class="more">Also Amazon Bedrock, Azure OpenAI, Vertex, Mistral, DeepSeek, Groq, Cerebras, Fireworks, Together and more: over thirty providers in all.</p>
+        </div>
+        <div>
+          <h3>Point at your own server</h3>
+          <ul><li>Any OpenAI-compatible endpoint</li><li>Ollama and other local servers</li></ul>
+          <p class="more">Added in models.json.</p>
+        </div>
+      </div>
+      <p class="note">Each provider decides what its subscription may be used for. Micro signs in the way each provider offers.</p>
+    </section>
+
+    <section id="get">
+      <div class="get">
+        <div>
+          <h2>Take a seat.</h2>
+          <p class="fine">Micro for macOS 13 or later builds from source today.</p>
+        </div>
+        <div>
+          <div class="term">
+            <button type="button" id="copy">Copy</button>
+            <div><span class="p">$ </span>git clone https://github.com/rmonvfer/micro</div>
+            <div><span class="p">$ </span>cd micro &amp;&amp; scripts/bundle-mac</div>
+            <div><span class="p">$ </span>open target/release/Harness.app</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>Micro is open source under the MIT licence. Screenshots show a demo workspace.</span>
+    <span><a href="https://github.com/rmonvfer/micro">GitHub</a></span>
+  </footer>
+</div>
+
+<script>
+  const tabs = [...document.querySelectorAll('.courses [role="tab"]')];
+
+  function show(tab) {
+    tabs.forEach(other => {
+      const selected = other === tab;
+      other.setAttribute('aria-selected', String(selected));
+      other.tabIndex = selected ? 0 : -1;
+      document.getElementById(other.getAttribute('aria-controls')).hidden = !selected;
+    });
+  }
+
+  tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => show(tab));
+    tab.addEventListener('keydown', event => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      if (!step) return;
+      const next = tabs[(index + step + tabs.length) % tabs.length];
+      show(next);
+      next.focus();
+    });
+  });
+
+  document.getElementById('copy').addEventListener('click', async event => {
+    const text = 'git clone https://github.com/rmonvfer/micro\ncd micro && scripts/bundle-mac\nopen target/release/Harness.app';
+    try { await navigator.clipboard.writeText(text); event.target.textContent = 'Copied'; }
+    catch { event.target.textContent = 'Select and copy'; }
+  });
+</script>
+</body>
+</html>
