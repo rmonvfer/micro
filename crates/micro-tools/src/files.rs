@@ -15,6 +15,17 @@ use std::path::PathBuf;
 /// How many entries a listing returns when the caller does not say.
 const DEFAULT_LS_LIMIT: usize = 500;
 
+/// Refuse a path whose contents may have no end, or may never arrive, such as a device or a pipe.
+/// A directory and a path that cannot be looked at are left to the error opening them gives.
+async fn refuse_special_file(path: &Path) -> Result<(), String> {
+    match tokio::fs::metadata(path).await {
+        Ok(found) if !found.is_file() && !found.is_dir() => {
+            Err(format!("{} is not a regular file", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub struct Read {
     root: PathBuf,
 }
@@ -54,6 +65,7 @@ impl Tool for Read {
         let path = resolve(&self.root, &required_str(arguments, "path")?)?;
 
         if let Some(mime_type) = image_mime_type(&path) {
+            refuse_special_file(&path).await?;
             let bytes = tokio::fs::read(&path)
                 .await
                 .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -76,6 +88,7 @@ impl Tool for Read {
 
     async fn execute(&self, arguments: &Value) -> Result<String, String> {
         let path = resolve(&self.root, &required_str(arguments, "path")?)?;
+        refuse_special_file(&path).await?;
         let contents = tokio::fs::read_to_string(&path)
             .await
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -139,6 +152,7 @@ impl Tool for Write {
         let path = resolve(&self.root, &required_str(arguments, "path")?)?;
         let content = required_str(arguments, "content")?;
         let _held = crate::mutations::hold(&path).await;
+        refuse_special_file(&path).await?;
 
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
@@ -198,6 +212,7 @@ impl Tool for Edit {
         }
 
         let _held = crate::mutations::hold(&path).await;
+        refuse_special_file(&path).await?;
         let contents = tokio::fs::read_to_string(&path)
             .await
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -289,6 +304,7 @@ impl Tool for MultiEdit {
         }
 
         let _held = crate::mutations::hold(&path).await;
+        refuse_special_file(&path).await?;
         let contents = tokio::fs::read_to_string(&path)
             .await
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -724,6 +740,98 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(listed, "note.txt");
+    }
+
+    /// Opening a pipe nobody writes to never returns, so a refusal that comes late is a hang.
+    #[cfg(unix)]
+    async fn answer(tool: &dyn Tool, arguments: Value) -> Result<String, String> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), tool.execute(&arguments))
+            .await
+            .unwrap_or_else(|_| Err("no answer".to_string()))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_refused_without_being_opened() {
+        let root = scratch("pipe").canonicalize().unwrap();
+        let pipe = root.join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let expected = format!("{} is not a regular file", pipe.display());
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let answers = runtime.block_on(async {
+            let edit = json!({ "old_string": "a", "new_string": "b" });
+            [
+                answer(&Read::new(root.clone()), json!({ "path": "pipe" })).await,
+                answer(
+                    &Edit::new(root.clone()),
+                    json!({ "path": "pipe", "old_string": "a", "new_string": "b" }),
+                )
+                .await,
+                answer(
+                    &MultiEdit::new(root.clone()),
+                    json!({ "path": "pipe", "edits": [edit] }),
+                )
+                .await,
+                answer(
+                    &Write::new(root.clone()),
+                    json!({ "path": "pipe", "content": "x" }),
+                )
+                .await,
+            ]
+        });
+        // A read stuck on the pipe holds its thread, and dropping the runtime would wait for it.
+        runtime.shutdown_background();
+
+        for answered in answers {
+            assert_eq!(answered.unwrap_err(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_device_is_refused() {
+        let read = Read::new(scratch("device"));
+        let arguments = json!({ "path": "/dev/null" });
+        let expected = "/dev/null is not a regular file";
+
+        assert_eq!(read.execute(&arguments).await.unwrap_err(), expected);
+        assert_eq!(
+            read.execute_content(&arguments, &crate::Progress::default())
+                .await
+                .unwrap_err(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn a_directory_is_neither_read_nor_written() {
+        let root = scratch("directory");
+
+        let read = Read::new(root.clone())
+            .execute(&json!({ "path": "." }))
+            .await
+            .unwrap_err();
+        assert!(read.contains("directory (os error"), "{read}");
+        let written = Write::new(root)
+            .execute(&json!({ "path": ".", "content": "x" }))
+            .await
+            .unwrap_err();
+        assert!(written.contains("directory (os error"), "{written}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_cannot_be_read() {
+        let error = Read::new(scratch("missing"))
+            .execute(&json!({ "path": "absent.txt" }))
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("cannot read "), "{error}");
+        assert!(error.contains("No such file"), "{error}");
     }
 }
 
